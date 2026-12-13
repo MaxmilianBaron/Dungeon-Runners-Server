@@ -69,7 +69,6 @@ namespace DungeonRunners.Combat
         public uint Generate()
         {
             uint y;
-            uint[] mag01 = { 0, MATRIX_A };
 
             if (_mti >= N)
             {
@@ -83,17 +82,17 @@ namespace DungeonRunners.Combat
                 for (kk = 0; kk < N - M; kk++)
                 {
                     y = (_mt[kk] & UPPER_MASK) | (_mt[kk + 1] & LOWER_MASK);
-                    _mt[kk] = _mt[kk + M] ^ (y >> 1) ^ mag01[y & 1];
+                    _mt[kk] = _mt[kk + M] ^ (y >> 1) ^ ((y & 1u) == 0 ? 0u : MATRIX_A);
                 }
 
                 for (; kk < N - 1; kk++)
                 {
                     y = (_mt[kk] & UPPER_MASK) | (_mt[kk + 1] & LOWER_MASK);
-                    _mt[kk] = _mt[kk + (M - N)] ^ (y >> 1) ^ mag01[y & 1];
+                    _mt[kk] = _mt[kk + (M - N)] ^ (y >> 1) ^ ((y & 1u) == 0 ? 0u : MATRIX_A);
                 }
 
                 y = (_mt[N - 1] & UPPER_MASK) | (_mt[0] & LOWER_MASK);
-                _mt[N - 1] = _mt[M - 1] ^ (y >> 1) ^ mag01[y & 1];
+                _mt[N - 1] = _mt[M - 1] ^ (y >> 1) ^ ((y & 1u) == 0 ? 0u : MATRIX_A);
 
                 _mti = 0;
             }

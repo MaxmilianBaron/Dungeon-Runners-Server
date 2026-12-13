@@ -259,6 +259,21 @@ public partial class GameServer
                         byte spellSessionID = reader.Remaining >= 1 ? reader.ReadByte() : (byte)0;
                         byte slotID = reader.Remaining >= 1 ? reader.ReadByte() : (byte)0;
                         Debug.LogError($"[SPELL-0x52] action=selfCast sessionId={spellSessionID} slotId={slotID} componentId={componentId} remaining={reader.Remaining}");
+                        // A success response starts the effect on the client. Never acknowledge
+                        // a self cast which the simulation will reject at admission.
+                        if (componentIsPlayerOwned)
+                        {
+                            var spell = ResolveSpellFromManip(conn, slotID);
+                            if (!SupportsSelfCast(spell, out string rejection))
+                            {
+                                SkillEffectTracker.RecordPlayerGraph(conn.Avatar?.Id ?? 0, 0, spell?.SkillId, spell?.TargetType,
+                                    spell?.OrderedEffects?.Count ?? 0, "rejected", rejection, _combatTick);
+                                SendUseTargetActionFailure(conn, componentId, responseId, rejection,
+                                    instanceKey: ResolveConnectionInstanceKey(conn));
+                                Debug.LogError($"[SPELL-0x52] action=rejected slot={slotID} reason={rejection}");
+                                return;
+                            }
+                        }
                         ClearZoneSpawnInvulnerability(conn, $"ACTION-0x{actionType:X2}");
                         conn.MessageQueue.EnqueueDeferred(
                             () => BuildPlayerSelfCastActionResponse(conn, componentId, responseId, spellSessionID, slotID),
@@ -795,7 +810,7 @@ public partial class GameServer
                                 byte[] hotbarRemovePrefix = hotbarRemoveMessage.ToArray();
                                 hotbarRemoveQueued = IsPassiveSkill(removedSkill)
                                     ? QueueHotbarPassiveResponse(conn, hotbarRemovePrefix, manipulatorsComponentId, savedChar)
-                                    : QueueClientEntityStream(conn, BuildHotbarResponse(conn, hotbarRemovePrefix));
+                                    : QueueSimulationComponentUpdate(conn, manipulatorsComponentId, () => BuildHotbarResponse(conn, hotbarRemovePrefix));
                             }
                             Debug.LogError($"[HOTBAR-MANIP] Queued={hotbarRemoveQueued} Remove slot={slot} '{removedSkill}'");
                         }
@@ -903,7 +918,7 @@ public partial class GameServer
                                     byte[] hotbarAddPrefix = hotbarAddMessage.ToArray();
                                     hotbarAddQueued = skillIsPassive || IsPassiveSkill(displacedSkill)
                                         ? QueueHotbarPassiveResponse(conn, hotbarAddPrefix, manipulatorsComponentId, savedChar)
-                                        : QueueClientEntityStream(conn, BuildHotbarResponse(conn, hotbarAddPrefix));
+                                        : QueueSimulationComponentUpdate(conn, manipulatorsComponentId, () => BuildHotbarResponse(conn, hotbarAddPrefix));
                                 }
                                 Debug.LogError($"[HOTBAR-MANIP] Queued={hotbarAddQueued} Add '{skillGcClass}' slot={slot} level={skillLevel} manipulatorsComponent=0x{manipulatorsComponentId:X4}");
                             }

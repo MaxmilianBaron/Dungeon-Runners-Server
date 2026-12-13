@@ -167,6 +167,11 @@ namespace DungeonRunners.Networking
             return dueTick;
         }
 
+        // The autosave list can outlive a zone transition. Only a spawned character
+        // has completed inventory initialization. Zone and disconnect saves are separate.
+        internal static bool CanAutoSave(RRConnection conn) =>
+            conn is { IsConnected: true, IsSpawned: true } && !string.IsNullOrEmpty(conn.LoginName);
+
         private void ProcessSimulationMaintenance(uint tickIndex)
         {
             if (!_maintenanceScheduleInitialized)
@@ -215,7 +220,7 @@ namespace DungeonRunners.Networking
             if (_pendingAutoSaveConnectionIndex < _pendingAutoSaveConnections.Count)
             {
                 RRConnection conn = _pendingAutoSaveConnections[_pendingAutoSaveConnectionIndex++];
-                if (conn != null && conn.IsConnected && !string.IsNullOrEmpty(conn.LoginName))
+                if (CanAutoSave(conn))
                     SavePlayerLevel(conn);
                 if (_pendingAutoSaveConnectionIndex >= _pendingAutoSaveConnections.Count)
                 {

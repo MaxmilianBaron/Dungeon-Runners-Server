@@ -25,6 +25,7 @@ namespace DungeonRunners.Combat
         public string GCType;
         public string BehaviourType;
         public string SpawnBehaviourType;
+        public bool PlainUnitBehavior;
         public string Name;
         public string Faction;
         public int FactionID;
@@ -484,6 +485,20 @@ namespace DungeonRunners.Combat
         public ushort CooldownTicks;
         public ushort CooldownRemainingTicks;
         public uint CooldownLastTick;
+
+        // Only the child update owns the tick stamp. Starting a cast during the
+        // preceding behavior update must not consume this frame's decrement.
+        internal void StartCooldown() => CooldownRemainingTicks = CooldownTicks;
+
+        internal bool AdvanceCooldown(uint tick)
+        {
+            if (CooldownLastTick == tick) return false;
+            CooldownLastTick = tick;
+            if (CooldownRemainingTicks == 0) return false;
+            CooldownRemainingTicks--;
+            return true;
+        }
+
         public ushort DelayBeforeUseTicks;
         public uint ManaCostWire;
         public byte SkillLevel = 1;

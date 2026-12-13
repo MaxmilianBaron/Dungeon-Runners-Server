@@ -886,7 +886,7 @@ public partial class CombatRuntime
             return true;
         }
 
-        private void ProcessMonsterMovement(uint playerEntityId, Monster onlyMonster, bool emitPositionChanged)
+        private void ProcessMonsterMovement(uint playerEntityId, Monster onlyMonster, bool emitPositionChanged, int? approachSpeed)
         {
             foreach (var monster in SelectMonsters(onlyMonster))
             {
@@ -970,7 +970,7 @@ public partial class CombatRuntime
                     continue;
                 }
 
-                int speedFixed = ResolveMonsterMovementSpeedFixed(monster);
+                int speedFixed = useTargetMove && approachSpeed.HasValue ? approachSpeed.Value : ResolveMonsterMovementSpeedFixed(monster);
                 if (speedFixed <= 0)
                 {
                     monster.State = MonsterState.Chase;
@@ -1168,17 +1168,8 @@ public partial class CombatRuntime
         {
             if (monster == null || skill == null)
                 return;
-            if (skill.CooldownRemainingTicks == 0)
-            {
-                skill.CooldownLastTick = CombatTick;
-                return;
-            }
-            if (skill.CooldownLastTick == CombatTick)
-                return;
-            skill.CooldownLastTick = CombatTick;
             ushort oldTicks = skill.CooldownRemainingTicks;
-            skill.CooldownRemainingTicks = (ushort)(oldTicks - 1);
-            if (oldTicks != skill.CooldownRemainingTicks)
+            if (skill.AdvanceCooldown(CombatTick) && VerboseMonsterDiag)
                 Debug.LogError($"[MON-SKILL-CD] advance {monster.Name}#{monster.EntityId} skill={skill.Path ?? "none"} ticks={oldTicks}->{skill.CooldownRemainingTicks}");
         }
 

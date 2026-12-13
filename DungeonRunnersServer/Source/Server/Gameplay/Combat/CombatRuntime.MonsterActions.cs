@@ -249,8 +249,7 @@ public partial class CombatRuntime
             monster.ActiveSkillUseCommittedThisAttack = true;
             if (!cooldownStartedAtInit)
             {
-                selected.CooldownRemainingTicks = selected.CooldownTicks;
-                selected.CooldownLastTick = CombatTick;
+                selected.StartCooldown();
             }
             uint oldManaWire = monster.CurrentManaWire;
             monster.CurrentManaWire = oldManaWire - selected.ManaCostWire;

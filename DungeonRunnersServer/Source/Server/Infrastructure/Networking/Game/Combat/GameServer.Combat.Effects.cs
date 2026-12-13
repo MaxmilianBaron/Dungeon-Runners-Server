@@ -138,15 +138,22 @@ public partial class GameServer
                 && IsPendingConnectionInstanceCurrent(pending.Conn, pending.InstanceKey);
         }
 
+        internal static bool SupportsSelfCast(Combat.SpellData spell, out string reason)
+            => Combat.SpellDatabase.TryValidatePlayerSelfRuntime(spell, out reason)
+                && Combat.SpellDatabase.TryValidatePlayerResourceCommitRuntime(spell, out reason);
+
         private bool CanAdmitSelfCastBehaviorAction(PendingSelfCastAction pending)
         {
             if (!IsSelfCastActionCurrent(pending) || pending.State.CurrentHPWire == 0)
                 return false;
             Combat.SpellData spell = ResolveSpellFromManip(pending.Conn, pending.SlotId);
-            return spell != null
-                && Combat.SpellDatabase.TryValidatePlayerSelfRuntime(spell, out _)
-                && Combat.SpellDatabase.TryValidatePlayerResourceCommitRuntime(spell, out _)
-                && !IsActiveSkillCooldown(pending.Conn, spell, pending.SlotId, out _)
+            if (!SupportsSelfCast(spell, out string reason))
+            {
+                SkillEffectTracker.RecordPlayerGraph(pending.PlayerEntityId, 0, spell?.SkillId, spell?.TargetType,
+                    spell?.OrderedEffects?.Count ?? 0, "rejected", reason, _combatTick);
+                return false;
+            }
+            return !IsActiveSkillCooldown(pending.Conn, spell, pending.SlotId, out _)
                 && pending.State.CurrentManaWire >= Combat.SpellDatabase.GetManaCost(spell, GetPlayerSkillLevel(pending.Conn, spell), 0);
         }
 

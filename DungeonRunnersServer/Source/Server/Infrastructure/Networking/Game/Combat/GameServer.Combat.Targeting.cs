@@ -599,6 +599,22 @@ public partial class GameServer
             return discardedRecords;
         }
 
+        private void CompleteInRangeActivationMovement(RRConnection conn, int targetFixedX, int targetFixedY)
+        {
+            // Activate::States enters state 3 even when no path was needed. StopMoving
+            // ends FollowClient once. A preceding MoveToPoint already did this on approach.
+            if (conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode)
+                StopFollowingClientAtCurrentPosition(conn, conn.UseTargetMovingFixedX,
+                    conn.UseTargetMovingFixedY, conn.UseTargetMovingFixedZ,
+                    conn.UseTargetMovingHeadingFixed, "Activate::States/StopMoving");
+
+            PrimeUseTargetMovingHeading(conn, targetFixedX, targetFixedY);
+            SendUseTargetMovingTerminal(conn);
+            CancelUseTargetMoving(conn, "activate-range", false);
+            if (conn.UnitFollowClientClientControlEnabled)
+                RemarryAvatarMovementLanes(conn, "Activate::States", ResolveCanonicalUnitFollowClientViewer(conn) == null);
+        }
+
         private void StopFollowingClientForActionMoveToPoint(RRConnection conn)
         {
             if (conn == null || !conn.UseTargetMovingHasFixedState)
@@ -1936,9 +1952,7 @@ public partial class GameServer
                 ZonePortal portal = null;
                 bool completePortal = conn.PendingPortalTargetEntityId == targetId
                     && _portalEntities.TryGetValue(targetId, out portal);
-                PrimeUseTargetMovingHeading(conn, targetFixedX, targetFixedY);
-                SendUseTargetMovingTerminal(conn);
-                CancelUseTargetMoving(conn, "activate-range", false);
+                CompleteInRangeActivationMovement(conn, targetFixedX, targetFixedY);
                 Debug.LogError($"[ACTIVATE-MOVING] state=3 conn={conn.ConnId} target={targetId} tick={tickIndex} distanceSq={distanceSqFixed} rangeSq={rangeSqFixed} sourceFunction=Activate::isWithinActivationRange@0x005228A0");
                 if (completeDroppedItem)
                     HandleItemRightClickPickup(conn, droppedItemComponentId, targetId, droppedItemResponseId, droppedItemSessionId, false);

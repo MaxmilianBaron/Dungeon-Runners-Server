@@ -618,8 +618,14 @@ namespace DungeonRunners.Gameplay
                 return false;
 
             GCNode world = GCDatabase.Instance.ResolveWithInheritance(document.GcPath);
-            if (world == null || !world.GetBool("Generated", false))
+            if (world == null)
                 return false;
+            if (!world.GetBool("Generated", false))
+            {
+                // A fixed world contributes one scene in world coordinates.
+                var scene = new MazeGenerator.MazeCell { TileType = document.GcPath };
+                return TryMeasureMinimap(baseZone, new[] { scene }, true, out exploredBitCount);
+            }
 
             int mazeWidth = world.GetInt("MazeWidth", 0);
             int mazeHeight = world.GetInt("MazeHeight", 0);
@@ -646,21 +652,28 @@ namespace DungeonRunners.Gameplay
             exploredBitCount = 0;
             if (snapshot?.Cells == null || snapshot.Cells.Count == 0)
                 return false;
+            return TryMeasureMinimap(snapshot.ZoneName, snapshot.Cells, false, out exploredBitCount);
+        }
 
+        private static bool TryMeasureMinimap(string zoneName, IReadOnlyList<MazeGenerator.MazeCell> cells,
+            bool staticWorld, out ushort exploredBitCount)
+        {
+            exploredBitCount = 0;
             int minX = 0;
             int minY = 0;
             int maxX = 0;
             int maxY = 0;
             bool hasMinimapObject = false;
-            for (int cellIndex = 0; cellIndex < snapshot.Cells.Count; cellIndex++)
+            for (int cellIndex = 0; cellIndex < cells.Count; cellIndex++)
             {
-                MazeGenerator.MazeCell cell = snapshot.Cells[cellIndex];
+                MazeGenerator.MazeCell cell = cells[cellIndex];
                 if (cell == null || string.IsNullOrWhiteSpace(cell.TileType))
                     continue;
                 TileLayout layout;
                 try
                 {
-                    layout = TileLayoutLoader.LoadAuthored(cell.TileType);
+                    layout = staticWorld ? TileLayoutLoader.LoadAuthoredClientScene(cell.TileType)
+                        : TileLayoutLoader.LoadAuthored(cell.TileType);
                 }
                 catch (Exception)
                 {
@@ -703,7 +716,7 @@ namespace DungeonRunners.Gameplay
                 return false;
 
             exploredBitCount = (ushort)count;
-            Debug.LogError($"[MINIMAP] zone='{snapshot.ZoneName ?? ""}' bounds=({minX},{minY})-({maxX},{maxY}) padding=128 cells=({xCells},{yCells}) wordsPerRow={wordsPerRow} exploredBitCount={exploredBitCount} sourceFunction=MiniMap::init@0x004BD980 MiniMapExplored::ReadExploredBits@0x004C1600");
+            Debug.LogError($"[MINIMAP] zone='{zoneName ?? ""}' bounds=({minX},{minY})-({maxX},{maxY}) padding=128 cells=({xCells},{yCells}) wordsPerRow={wordsPerRow} exploredBitCount={exploredBitCount} sourceFunction=MiniMap::init@0x004BD980 MiniMapExplored::ReadExploredBits@0x004C1600");
             return true;
         }
 

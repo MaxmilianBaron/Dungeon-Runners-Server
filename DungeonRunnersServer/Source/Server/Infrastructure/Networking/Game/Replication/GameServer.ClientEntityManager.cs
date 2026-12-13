@@ -1029,6 +1029,38 @@ namespace DungeonRunners.Networking
             HandlePlayerDamageResolved(monster, target, damaged, hpWire, string.IsNullOrWhiteSpace(source) ? (damaged ? "PLAYER-DAMAGE-RESOLVE-HIT" : "PLAYER-DAMAGE-RESOLVE-NO-DAMAGE") : source);
         }
 
+        // A component's HP suffix describes the simulation just before the client
+        // processes its message. Build it in the writer phase, after intervening ticks.
+        internal static bool QueueSimulationComponentUpdate(RRConnection conn, ushort componentId, Func<byte[]> build)
+        {
+            if (conn?.Avatar == null || componentId == 0 || conn.PortalClientEntityEpochClosing)
+                return false;
+
+            uint avatarId = conn.Avatar.Id;
+            string instanceKey = ResolveConnectionInstanceKey(conn);
+            conn.MessageQueue.EnqueueDeferred(() =>
+            {
+                if (conn.Avatar?.Id != avatarId || conn.PortalClientEntityEpochClosing
+                    || !IsPendingConnectionInstanceCurrent(conn, instanceKey))
+                    return Array.Empty<byte>();
+                return build();
+            }, componentId: componentId);
+            return true;
+        }
+
+        internal static bool QueuePlayerStunAction(RRConnection conn, ushort componentId,
+            CombatRuntime.PlayerStunActionResolved action, Func<byte[]> build)
+        {
+            if (!QueueSimulationComponentUpdate(conn, componentId, build))
+                return false;
+
+            // The local skill effect starts movement on the next simulation step.
+            // Serializing the action on a later network update must not restart it.
+            if (action.ActionClassId == 0x0A)
+                conn.Knockback = new KnockbackMotion(action.HeadingWire, action.StrengthWire);
+            return true;
+        }
+
         private void OnPlayerStunActionResolved(Monster monster, CombatPlayer target, CombatRuntime.PlayerStunActionResolved action)
         {
             if (target == null || action == null)
@@ -1052,15 +1084,19 @@ namespace DungeonRunners.Networking
                 Debug.LogError($"[PLAYER-STUN-ACTION] not-sent reason=missing-behavior-component player={target.Name}#{target.EntityId} action={action.ActionClassName} actionId=0x{action.ActionClassId:X2}");
                 return;
             }
-            if (!ResolveEntitySynchInfoForComponent(targetConn, componentId, 0x04, EntitySynchInfoContext.PlayerActionResponse, target.EntityId, "PLAYER-STUN-ACTION", out EntitySynchInfoDecision decision))
+            QueuePlayerStunAction(targetConn, componentId, action, () =>
             {
-                Debug.LogError($"[PLAYER-STUN-ACTION] not-sent reason=entity-synch-info-decision player={target.Name}#{target.EntityId} action={action.ActionClassName} actionId=0x{action.ActionClassId:X2} decision={decision.Reason ?? "none"}");
-                return;
-            }
-            ResolvedEntitySynchInfo entitySynchInfo = decision.ToResolved(target.EntityId, componentId, 0x04, "PLAYER-STUN-ACTION sourceFunction=KnockBack::writeData@0x0052A320");
-            byte[] packet = CombatPackets.BuildPlayerStunActionPacket(componentId, action.ActionClassId, action.HeadingWire, action.StrengthWire, entitySynchInfo);
-            bool sent = QueueClientEntityStream(targetConn, packet);
-            Debug.LogError($"[PLAYER-STUN-ACTION] sent={sent} monster={monster?.Name ?? "monster"}#{monster?.EntityId ?? 0} player={target.Name}#{target.EntityId} component=0x{componentId:X4} action={action.ActionClassName} actionId=0x{action.ActionClassId:X2} heading={action.HeadingWire} strengthWire={action.StrengthWire} authoredStrength={action.AuthoredStrength} usesKnockDownAction={action.UsesKnockDownAction} hp={entitySynchInfo.HPWire} chanceRaw=0x{action.ChanceRaw:X8} chanceRoll={action.ChanceRoll} stunResistWire={action.StunResistWire} stunRaw=0x{action.StunRaw:X8} stunRoll={action.StunRoll} source={action.Source ?? "unknown"} sourceFunction=Behavior::processUpdate@0x00515620 KnockBack::writeData@0x0052A320");
+                if (!ResolveEntitySynchInfoForComponent(targetConn, componentId, 0x04, EntitySynchInfoContext.PlayerActionResponse,
+                    target.EntityId, "PLAYER-STUN-ACTION", out EntitySynchInfoDecision decision))
+                {
+                    Debug.LogError($"[PLAYER-STUN-ACTION] not-sent reason={decision.Reason} entity={target.EntityId}");
+                    return Array.Empty<byte>();
+                }
+                ResolvedEntitySynchInfo info = decision.ToResolved(target.EntityId, componentId, 0x04, "PLAYER-STUN-ACTION");
+                byte[] packet = CombatPackets.BuildPlayerStunActionPacket(componentId, action.ActionClassId, action.HeadingWire, action.StrengthWire, info);
+                Debug.LogError($"[PLAYER-STUN-ACTION] entity={target.EntityId} action={action.ActionClassName} heading={action.HeadingWire} strengthWire={action.StrengthWire} tick={_combatTick}");
+                return StripClientEntityStreamEnvelope(packet);
+            });
         }
 
         private void OnPlayerModifierNetworkEvent(Monster monster, CombatTarget target, CombatRuntime.PlayerModifierNetworkEvent mod)
@@ -2368,6 +2404,9 @@ namespace DungeonRunners.Networking
         {
             if (CombatRuntime.Instance.ResolveMonsterDifficulty == ResolveSpawnDifficulty)
                 CombatRuntime.Instance.ResolveMonsterDifficulty = null;
+            CombatRuntime.Instance.OnMonsterSpawned -= OnMonsterSpawned;
+            CombatRuntime.Instance.OnMonsterDespawned -= OnMonsterDespawned;
+            DungeonRunners.Talkback.TalkbackServer.Instance.ResolveMemberFlag = null;
             CombatRuntime.Instance.OnMonsterAttackStarted -= OnMonsterAttackStarted;
             CombatRuntime.Instance.OnMonsterFollowReachedNearStop -= OnMonsterFollowReachedNearStop;
             CombatRuntime.Instance.OnMonsterAttackResolved -= OnMonsterAttackResolved;
@@ -3594,6 +3633,7 @@ namespace DungeonRunners.Networking
         {
             public uint Id;
             public uint UnitBehaviorId;
+            public bool IsInteractiveObject;
             public string GCClass;
             public string Name;
             public int PosFixedX;
@@ -3740,7 +3780,7 @@ namespace DungeonRunners.Networking
 
             foreach (var npcData in AuthoredGameplayCatalog.TownNPCs)
             {
-                var npc = CreateStartupZoneNpc(npcData);
+                var npc = CreateZoneNpc(npcData);
 
                 _zoneNPCs[zoneId].Add(npc);
                 string tags = (npc.IsMerchant ? " merchant=true" : "") + (npc.IsTrainer ? $" trainerId={npc.TrainerId}" : "") + (npc.IsBank ? $" bankId={npc.BankComponentId}" : "") + (npc.IsPosseMagnate ? $" posseId={npc.PosseOptionComponentId}" : "");
@@ -3756,7 +3796,7 @@ namespace DungeonRunners.Networking
                 {
                     foreach (var npcData in AuthoredGameplayCatalog.TutorialNPCs)
                     {
-                        var npc = CreateStartupZoneNpc(npcData);
+                        var npc = CreateZoneNpc(npcData);
 
                         _zoneNPCs[tutorialZoneId].Add(npc);
                         string tags = (npc.IsMerchant ? " merchant=true" : "") + (npc.IsTrainer ? $" trainerId={npc.TrainerId}" : "") + (npc.IsBank ? $" bankId={npc.BankComponentId}" : "") + (npc.IsPosseMagnate ? $" posseId={npc.PosseOptionComponentId}" : "");
@@ -3779,7 +3819,7 @@ namespace DungeonRunners.Networking
                 {
                     bool isPvpNpc = npcData.gcType.IndexOf("L33tenant", StringComparison.OrdinalIgnoreCase) >= 0
                                  || npcData.name.IndexOf("L33tenant", StringComparison.OrdinalIgnoreCase) >= 0;
-                    var npc = CreateStartupZoneNpc(npcData);
+                    var npc = CreateZoneNpc(npcData);
 
                     _zoneNPCs[pvpZoneId].Add(npc);
                     Debug.LogError($"[INIT-PVP-NPCS] create name='{npc.Name}' id={npc.Id} pvpQueue={isPvpNpc}");
@@ -3789,15 +3829,17 @@ namespace DungeonRunners.Networking
             InitializeAuthoredZoneNPCs();
         }
 
-        private ZoneNPC CreateStartupZoneNpc(NPCData npcData)
+        private ZoneNPC CreateZoneNpc(NPCData npcData, bool? merchant = null)
         {
-            bool isMerchant = MerchantRuntime.IsMerchant(npcData.gcType);
+            bool isMerchant = merchant ?? MerchantRuntime.IsMerchant(npcData.gcType);
             bool isTrainer = npcData.gcType.IndexOf("Trainer", StringComparison.OrdinalIgnoreCase) >= 0;
             bool isBank = npcData.gcType.EndsWith(".Bank", StringComparison.OrdinalIgnoreCase);
             bool isPosseMagnate = npcData.gcType.EndsWith(".PosseMagnate", StringComparison.OrdinalIgnoreCase);
             return new ZoneNPC
             {
                 GCClass = npcData.gcType,
+                IsInteractiveObject = NativeAuthoredClasses.IsDerivedFrom(
+                    GCDatabase.Instance.ResolveWithInheritance(npcData.gcType)?.NativeClassName, "NonCombatInteractive"),
                 Name = npcData.name,
                 PosFixedX = npcData.PosFixedX,
                 PosFixedY = npcData.PosFixedY,
@@ -3829,30 +3871,7 @@ namespace DungeonRunners.Networking
                 foreach (NPCData definition in definitions)
                 {
                     bool merchant = AuthoredGameplayCatalog.Merchants.Any(entry => string.Equals(entry.npcGcType, definition.gcType, StringComparison.OrdinalIgnoreCase));
-                    bool trainer = definition.gcType.IndexOf("Trainer", StringComparison.OrdinalIgnoreCase) >= 0;
-                    bool bank = definition.gcType.EndsWith(".Bank", StringComparison.OrdinalIgnoreCase);
-                    bool posseMagnate = definition.gcType.EndsWith(".PosseMagnate", StringComparison.OrdinalIgnoreCase);
-                    npcs.Add(new ZoneNPC
-                    {
-                        GCClass = definition.gcType,
-                        Name = definition.name,
-                        PosFixedX = definition.PosFixedX,
-                        PosFixedY = definition.PosFixedY,
-                        PosFixedZ = definition.PosFixedZ,
-                        HeadingFixed = definition.HeadingFixed,
-                        HasFixedPosition = true,
-                        Id = AllocateGeneralEntityId(),
-                        UnitBehaviorId = AllocateGeneralEntityId(),
-                        IsMerchant = merchant,
-                        MerchantId = merchant ? AllocateGeneralEntityId() : 0,
-                        IsTrainer = trainer,
-                        TrainerId = trainer ? AllocateGeneralEntityId() : 0,
-                        TrainerSkills = trainer ? GetTrainerSkillList(definition.gcType) : null,
-                        IsBank = bank,
-                        BankComponentId = bank ? AllocateGeneralEntityId() : 0,
-                        IsPosseMagnate = posseMagnate,
-                        PosseOptionComponentId = posseMagnate ? AllocateGeneralEntityId() : 0
-                    });
+                    npcs.Add(CreateZoneNpc(definition, merchant));
                 }
                 _zoneNPCs.Add(zone.id, npcs);
             }
@@ -3868,6 +3887,24 @@ namespace DungeonRunners.Networking
             var roots = new List<ClientEntityRootRecord>(npcs.Count);
             foreach (ZoneNPC npc in npcs)
             {
+                // Some quest givers are objects. Preserve their NPC identity for
+                // quest routing but use the component layout of their actual class.
+                if (npc.IsInteractiveObject)
+                {
+                    roots.Add(WorldEntitySpawner.BuildEntityRootRecord((ushort)npc.Id, (ushort)npc.UnitBehaviorId,
+                        new WorldEntityData
+                        {
+                            GCType = npc.GCClass,
+                            EntityType = "npc",
+                            Flags = 0x06,
+                            PosFixedX = npc.PosFixedX,
+                            PosFixedY = npc.PosFixedY,
+                            PosFixedZ = npc.PosFixedZ,
+                            HeadingFixed = npc.HeadingFixed
+                        }));
+                    continue;
+                }
+
                 ushort skillsId = (ushort)AllocateGeneralEntityId();
                 ushort manipulatorsId = (ushort)AllocateGeneralEntityId();
                 ushort modifiersId = (ushort)AllocateGeneralEntityId();
@@ -3886,7 +3923,10 @@ namespace DungeonRunners.Networking
             writer.WriteByte(0x07);
             ClientEntityRootRecord.WriteSnapshot(writer, roots);
             foreach (ZoneNPC npc in npcs)
-                WriteNpcPlacementUpdate(writer, npc, npc.HitPointsWire);
+            {
+                if (!npc.IsInteractiveObject)
+                    WriteNpcPlacementUpdate(writer, npc, npc.HitPointsWire);
+            }
             writer.WriteByte(0x06);
             byte[] packetData = writer.ToArray();
             SendCompressedA(conn, 0x01, 0x0f, packetData);

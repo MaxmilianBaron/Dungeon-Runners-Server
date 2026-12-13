@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Reflection;
 using System.Threading;
 using DungeonRunners.Combat;
 using DungeonRunners.Engine;
@@ -45,7 +44,7 @@ namespace DungeonRunners
 
                 var rootGo = new GameObject("ServerHost");
                 var serverHost = rootGo.AddComponent<ServerHost>();
-                InjectPrivateField(serverHost, "serverConfig", config);
+                serverHost.Configure(config);
                 Talkback.TalkbackServer.Instance.Start();
 
                 bool quitRequested = false;
@@ -89,6 +88,7 @@ namespace DungeonRunners
             }
             finally
             {
+                Talkback.TalkbackServer.Instance.Stop();
                 try { EngineRuntime.Shutdown(); }
                 catch (Exception ex)
                 {
@@ -115,7 +115,7 @@ namespace DungeonRunners
         {
             var config = ScriptableObject.CreateInstance<ServerConfig>();
             config.name = "ServerConfig";
-            config.authServerIP = "0.0.0.0";
+            config.authServerIP = "127.0.0.1";
             config.authServerPort = 2110;
             config.gameServerIP = "127.0.0.1";
             config.gameServerPort = 2603;
@@ -127,13 +127,6 @@ namespace DungeonRunners
             config.enableDebugLogging = ServerDiagnostics.Enabled;
             config.defaultWorldId = 1;
             return config;
-        }
-
-        private static void InjectPrivateField(object target, string fieldName, object value)
-        {
-            var fieldInfo = target.GetType().GetField(fieldName, BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Public);
-            if (fieldInfo != null) fieldInfo.SetValue(target, value);
-            else Debug.LogError($"[BOOT] field '{fieldName}' not found on {target.GetType().Name}");
         }
 
         private static string ResolveDataPath()

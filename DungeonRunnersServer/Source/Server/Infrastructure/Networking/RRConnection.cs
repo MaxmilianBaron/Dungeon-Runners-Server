@@ -66,6 +66,7 @@ namespace DungeonRunners.Networking
         public bool UnitFollowClientActionActive { get; set; }
         public byte AvatarSpawnUpdatesRemaining { get; set; }
         internal uint GroupGotoWarpLifecycle { get; set; }
+        internal Combat.KnockbackMotion Knockback;
         public bool HasReflectedAvatarPosition { get; set; }
         public int ReflectedAvatarPosFixedX { get; set; }
         public int ReflectedAvatarPosFixedY { get; set; }

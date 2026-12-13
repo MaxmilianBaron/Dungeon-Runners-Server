@@ -1183,7 +1183,7 @@ namespace DungeonRunners.Networking
             if (characterId == 0)
                 return;
             var affectedLogins = new List<string>();
-            List<RRConnection> connections = GetConnectionInsertionOrderSnapshot();
+            var connections = GetConnectionInsertionOrderSnapshot();
             if (conn != null && !string.IsNullOrEmpty(conn.LoginName)
                 && (conn.CharSqlId == characterId || HasCharacterRuntimeState(conn.LoginName, characterId)))
                 affectedLogins.Add(conn.LoginName);

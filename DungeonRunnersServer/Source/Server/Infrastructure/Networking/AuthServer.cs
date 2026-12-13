@@ -21,6 +21,9 @@ namespace DungeonRunners.Networking
         private static uint _pendingQueueToken = 0;
         private static string _pendingQueueAdvertisedServerIP = null;
 
+        internal void Configure(ServerConfig settings) =>
+            config = settings ?? throw new ArgumentNullException(nameof(settings));
+
         void Start()
         {
             if (config == null)
@@ -52,15 +55,11 @@ namespace DungeonRunners.Networking
             _listener?.Stop();
             _queueListener?.Stop();
 
-            foreach (var conn in _connections)
+            foreach (var conn in _connections.ToArray())
             {
                 conn.Disconnect();
             }
             _connections.Clear();
-        }
-
-        void Update()
-        {
         }
 
         public static void SetPendingQueueUser(string username, uint token = 0, string advertisedServerIP = null)
@@ -76,9 +75,8 @@ namespace DungeonRunners.Networking
 
             var connection = new AuthConnection(client, config);
             connection.OnDisconnected += () => OnConnectionDisconnected(connection);
-            connection.StartReceiving(this);
-
             _connections.Add(connection);
+            connection.StartReceiving(this);
         }
 
         private void OnConnectionDisconnected(AuthConnection connection)
@@ -107,14 +105,15 @@ namespace DungeonRunners.Networking
             var queueConn = new AuthConnection(client, config);
             queueConn.SetSessionToken(queueToken);
             queueConn.SetAdvertisedServerIP(queueAdvertisedServerIP);
-            queueConn.StartQueueMode(this, queueUser);
+            queueConn.OnDisconnected += () => OnConnectionDisconnected(queueConn);
             _connections.Add(queueConn);
+            queueConn.StartQueueMode(this, queueUser);
         }
     }
 
     public class AuthConnection
     {
-        private ClientConnection _client;
+        private bool _disconnected;
         private ServerConfig _config;
         private TcpClient _tcpClient;
         private NetworkStream _stream;
@@ -132,8 +131,8 @@ namespace DungeonRunners.Networking
             if (!string.IsNullOrWhiteSpace(advertisedServerIP))
                 _advertisedServerIP = advertisedServerIP;
         }
-        private MonoBehaviour _coroutineRunner;
         private bool _handoffSent = false;
+        private readonly BlowfishEncryption _authCipher;
 
         public event Action OnDisconnected;
 
@@ -142,25 +141,33 @@ namespace DungeonRunners.Networking
             _tcpClient = client;
             _stream = client.GetStream();
             _config = config;
-            _client = new ClientConnection(client);
+            // ncAuth uses the full fixed-width C string, including the trailing NUL.
+            _authCipher = new BlowfishEncryption(config.blowfishKey + '\0');
             _advertisedServerIP = ResolveAdvertisedServerIP(client, config.gameServerIP);
             Debug.LogError($"[AUTH-NET] remote={GetEndpointIP(client?.Client?.RemoteEndPoint) ?? "unknown"} local={GetEndpointIP(client?.Client?.LocalEndPoint) ?? "unknown"} configured={config.gameServerIP} advertised={_advertisedServerIP}");
 
-            _client.OnDisconnected += () => OnDisconnected?.Invoke();
         }
 
         public void StartReceiving(MonoBehaviour coroutineRunner)
         {
-            _coroutineRunner = coroutineRunner;
-
-            SendWelcomePacket();
-
-            coroutineRunner.StartCoroutine(ReceiveLoop());
+            try
+            {
+                SendWelcomePacket();
+                coroutineRunner.StartCoroutine(ReceiveLoop());
+            }
+            catch
+            {
+                Disconnect();
+                throw;
+            }
         }
 
         public void Disconnect()
         {
-            _client.Disconnect();
+            if (_disconnected) return;
+            _disconnected = true;
+            try { _tcpClient.Dispose(); }
+            finally { OnDisconnected?.Invoke(); }
         }
 
         private void SendWelcomePacket()
@@ -172,105 +179,81 @@ namespace DungeonRunners.Networking
 
         private IEnumerator ReceiveLoop()
         {
-            byte[] buffer = new byte[4096];
-            bool hasError = false;
-
-            while (_tcpClient.Connected && !hasError)
+            // Poll signals both readable data and EOF, including EOF midway through a frame.
+            byte[] frame = new byte[4096];
+            int filled = 0;
+            int required = 2;
+            try
             {
-                int headerBytesRead = 0;
-                while (headerBytesRead < 2 && _tcpClient.Connected)
+                while (!_disconnected)
                 {
-                    if (!_stream.DataAvailable)
+                    if (!TryReadFrameBytes(frame, ref filled, required))
+                        yield break;
+                    if (filled < required)
                     {
-                        yield return new WaitForSeconds(0.01f);
+                        yield return null;
+                        continue;
+                    }
+                    if (required == 2)
+                    {
+                        required = frame[0] | (frame[1] << 8);
+                        if (required < 4 || required > frame.Length)
+                        {
+                            Debug.LogWarning($"Bad frame length: {required}");
+                            yield break;
+                        }
                         continue;
                     }
 
-                    int bytesRead = _stream.Read(buffer, headerBytesRead, 2 - headerBytesRead);
-                    if (bytesRead == 0)
+                    try
                     {
-                        hasError = true;
-                        break;
+                        byte[] plainBody = DecryptBlowfishEndian(frame, required - 2, 2);
+                        if (plainBody.Length > 0)
+                        {
+                            Debug.Log($"[AUTH-RX] type=0x{plainBody[0]:X2} bodyLen={plainBody.Length - 1}");
+                            ProcessMessage(plainBody[0], plainBody);
+                        }
                     }
-                    headerBytesRead += bytesRead;
-                }
-
-                if (hasError || headerBytesRead < 2) break;
-
-                ushort totalLen = (ushort)(buffer[0] | (buffer[1] << 8));
-                if (totalLen < 4)
-                {
-                    Debug.LogWarning($"Bad frame length: {totalLen}");
-                    break;
-                }
-                if (totalLen > buffer.Length)
-                {
-                    Debug.LogWarning($"Bad frame length too large: {totalLen}");
-                    break;
-                }
-
-                int bytesToRead = totalLen - 2;
-                int bytesReadTotal = 0;
-
-                while (bytesReadTotal < bytesToRead && _tcpClient.Connected)
-                {
-                    if (!_stream.DataAvailable)
+                    catch (Exception ex)
                     {
-                        yield return new WaitForSeconds(0.01f);
-                        continue;
+                        Debug.LogError($"[AUTH] process state=failed message='{ex.Message}'");
+                        yield break;
                     }
-
-                    int bytesRead = _stream.Read(buffer, 2 + bytesReadTotal, bytesToRead - bytesReadTotal);
-                    if (bytesRead == 0)
-                    {
-                        hasError = true;
-                        break;
-                    }
-                    bytesReadTotal += bytesRead;
-                }
-
-                if (hasError || bytesReadTotal < bytesToRead) break;
-
-                byte[] rest = new byte[bytesReadTotal];
-                Array.Copy(buffer, 2, rest, 0, bytesReadTotal);
-
-                try
-                {
-                    byte[] plainBody = DecryptBlowfishEndian(rest, bytesReadTotal);
-
-                    if (plainBody.Length > 0)
-                    {
-                        byte msgType = plainBody[0];
-                        Debug.Log($"[AUTH-RX] type=0x{msgType:X2} bodyLen={plainBody.Length - 1}");
-
-                        ProcessMessage(msgType, plainBody);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogError($"[AUTH] process state=failed message='{ex.Message}'");
-                    hasError = true;
+                    filled = 0;
+                    required = 2;
                 }
             }
-
-            Debug.Log("Receive loop ended");
-            OnDisconnected?.Invoke();
+            finally { Disconnect(); }
         }
 
-        private byte[] DecryptBlowfishEndian(byte[] encryptedData, int encryptedSize)
+        private bool TryReadFrameBytes(byte[] frame, ref int filled, int required)
+        {
+            try
+            {
+                if (!_tcpClient.Client.Poll(0, SelectMode.SelectRead)) return true;
+                int count = _stream.Read(frame, filled, required - filled);
+                filled += count;
+                return count != 0;
+            }
+            catch (Exception ex) when (ex is SocketException or System.IO.IOException or ObjectDisposedException)
+            {
+                return false;
+            }
+        }
+
+        private byte[] DecryptBlowfishEndian(byte[] encryptedData, int encryptedSize, int offset = 0)
         {
             try
             {
                 int numBlocks = encryptedSize / 8;
                 byte[] decrypted = new byte[encryptedSize];
 
-                var blowfish = new BlowfishEncryption(_config.blowfishKey);
 
                 for (int blockIndex = 0; blockIndex < numBlocks; blockIndex++)
                 {
                     int start = blockIndex * 8;
                     byte[] block = new byte[8];
-                    Array.Copy(encryptedData, start, block, 0, 8);
+                    Array.Copy(encryptedData, offset + start, block, 0, 8);
 
                     uint v1 = BitConverter.ToUInt32(block, 0);
                     uint v2 = BitConverter.ToUInt32(block, 4);
@@ -285,7 +268,7 @@ namespace DungeonRunners.Networking
                     bigEndianBlock[6] = (byte)((v2 >> 8) & 0xFF);
                     bigEndianBlock[7] = (byte)(v2 & 0xFF);
 
-                    byte[] decryptedBlock = blowfish.Decrypt(bigEndianBlock);
+                    byte[] decryptedBlock = _authCipher.Decrypt(bigEndianBlock);
 
                     uint ev1 = (uint)((decryptedBlock[0] << 24) | (decryptedBlock[1] << 16) | (decryptedBlock[2] << 8) | decryptedBlock[3]);
                     uint ev2 = (uint)((decryptedBlock[4] << 24) | (decryptedBlock[5] << 16) | (decryptedBlock[6] << 8) | decryptedBlock[7]);
@@ -544,6 +527,20 @@ namespace DungeonRunners.Networking
         private uint _queuePeerId = 0;
 
         private IEnumerator QueueReceiveAndHandoff()
+        {
+            using var exchange = QueueExchange();
+            try
+            {
+                while (exchange.MoveNext())
+                    yield return exchange.Current;
+            }
+            finally
+            {
+                Disconnect();
+            }
+        }
+
+        private IEnumerator<object> QueueExchange()
         {
             byte[] buffer = new byte[4096];
 
@@ -846,7 +843,6 @@ namespace DungeonRunners.Networking
                 int numBlocks = length / 8;
                 byte[] encrypted = new byte[length];
 
-                var blowfish = new BlowfishEncryption(_config.blowfishKey);
 
                 for (int blockIndex = 0; blockIndex < numBlocks; blockIndex++)
                 {
@@ -867,7 +863,7 @@ namespace DungeonRunners.Networking
                     bigEndianBlock[6] = (byte)((v2 >> 8) & 0xFF);
                     bigEndianBlock[7] = (byte)(v2 & 0xFF);
 
-                    byte[] encryptedBlock = blowfish.Encrypt(bigEndianBlock);
+                    byte[] encryptedBlock = _authCipher.Encrypt(bigEndianBlock);
 
                     uint ev1 = (uint)((encryptedBlock[0] << 24) | (encryptedBlock[1] << 16) | (encryptedBlock[2] << 8) | encryptedBlock[3]);
                     uint ev2 = (uint)((encryptedBlock[4] << 24) | (encryptedBlock[5] << 16) | (encryptedBlock[6] << 8) | encryptedBlock[7]);

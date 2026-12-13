@@ -166,6 +166,13 @@ namespace DungeonRunners.Combat
 
         private void InitializeMonsterClientSimulation(Monster monster)
         {
+            if (monster.PlainUnitBehavior)
+            {
+                monster.UnitFlags |= 0x404;
+                monster.StockUnitState = 8;
+                InitializeMonsterStockUnitLifespan(monster);
+                return;
+            }
             MersenneTwister rng = GetRoomRngForMonster(monster);
             monster.Behavior.EnterSimulation(BuildMeleeBehaviorContext(rng, monster, null, int.MaxValue,
                 ResolveMonsterEffectiveAttackRangeFixed(monster)));

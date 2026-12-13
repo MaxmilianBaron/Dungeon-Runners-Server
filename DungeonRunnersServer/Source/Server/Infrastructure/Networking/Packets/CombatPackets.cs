@@ -408,6 +408,9 @@ namespace DungeonRunners.Combat
                 writer.WriteInt32(snapshot.TargetFixedY);
             }
             WriteUnitBehaviorReadInitNoClientControl(writer);
+            // UnitBehavior::readInit ends here. Only MonsterBehavior2 reads the extra behavior state.
+            if (monster.PlainUnitBehavior)
+                return;
             WriteStateMachineSnapshot(
                 writer,
                 snapshot.TopPreviousState,
@@ -600,8 +603,11 @@ namespace DungeonRunners.Combat
                 WriteBehaviorReadInitNoActions(writer, 0x00);
                 WriteMonsterUnitMoverReadInit(writer);
                 WriteUnitBehaviorReadInitNoClientControl(writer);
-                WriteStateMachineReadMessageHeader(writer, 0x0F, 0xFFFF, 0xFFFF, 0xFFFF);
-                WriteMonsterBehavior2ReadInit(writer, 0x00, monster.SpawnPosFixedX, monster.SpawnPosFixedY);
+                if (!monster.PlainUnitBehavior)
+                {
+                    WriteStateMachineReadMessageHeader(writer, 0x0F, 0xFFFF, 0xFFFF, 0xFFFF);
+                    WriteMonsterBehavior2ReadInit(writer, 0x00, monster.SpawnPosFixedX, monster.SpawnPosFixedY);
+                }
             }
 
             ClientEntityRootRecord.Component skills = root.AddComponent((ushort)skillsId, true);

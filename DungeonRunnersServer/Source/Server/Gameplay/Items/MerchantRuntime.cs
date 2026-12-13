@@ -749,6 +749,8 @@ namespace DungeonRunners.Gameplay
             bool[,] occupied = new bool[gridWidth, gridHeight];
             var random = CreateMerchantRandom();
             int placementAttempts = Math.Max(1, checked(gridWidth * gridHeight * 16 + 64));
+            // Keep every authored roll in order. Aggregate repeated failures per stock batch.
+            Dictionary<string, int> missingPrices = null;
             for (int attempt = 0; attempt < placementAttempts; attempt++)
             {
                 int stockLevel = RollMerchantStockLevel(runtimeInv, random);
@@ -782,7 +784,8 @@ namespace DungeonRunners.Gameplay
 
                 if (!RPGSettings.TryGetBaseGoldValue(drop.GCType, out float baseGoldValue))
                 {
-                    Debug.LogError($"[MERCHANT-GENERATE] generator='{itemGeneratorType}' item={drop.GCType} reason=missing-authored-gold-value state=skipped");
+                    missingPrices ??= new(StringComparer.Ordinal);
+                    missingPrices[drop.GCType] = missingPrices.GetValueOrDefault(drop.GCType) + 1;
                     continue;
                 }
 
@@ -812,6 +815,10 @@ namespace DungeonRunners.Gameplay
                     itemModifiers = modifiers
                 });
             }
+
+            if (missingPrices != null)
+                foreach (var (item, count) in missingPrices)
+                    Debug.LogError($"[MERCHANT-GENERATE] generator='{itemGeneratorType}' item={item} reason=missing-authored-gold-value state=skipped count={count}");
 
             Debug.LogError($"[MERCHANT-RUNTIME] generated authored inv='{runtimeInv.name}' generator='{itemGeneratorType}' items={runtimeInv.items.Count}");
         }

@@ -950,28 +950,17 @@ public partial class CombatRuntime
             return GetAuthoredBool(creatureDesc, property, fallback);
         }
 
-        private bool ShouldRegisterWander(string idleAction, int wanderRangeF32, string zoneName)
+        internal static bool ShouldRegisterWander(string idleAction, int wanderRangeF32)
         {
-            string action = NormalizeAuthoredEnumToken(idleAction);
-            if (!string.IsNullOrEmpty(action))
-            {
-                if (IsWanderIdleAction(action))
-                    return true;
-                if (action.Equals("FOLLOW", StringComparison.OrdinalIgnoreCase))
-                    return false;
-                if (action.Equals("GUARD", StringComparison.OrdinalIgnoreCase))
-                    return true;
-                if (action.Equals("NOTHING", StringComparison.OrdinalIgnoreCase))
-                    return false;
-            }
-            return wanderRangeF32 > 0;
-        }
+            // The wire radius is an integral world distance. Stationary guards
+            // have no Wander action, and a zero-width random span is invalid.
+            if (wanderRangeF32 <= 0 || GCDatabase.RoundFixed32ToInt(wanderRangeF32) <= 0)
+                return false;
 
-        private static bool IsWanderIdleAction(string idleAction)
-        {
             string action = NormalizeAuthoredEnumToken(idleAction);
-            return action.Equals("WANDER", StringComparison.OrdinalIgnoreCase) ||
-                   action.Equals("3", StringComparison.OrdinalIgnoreCase);
+            return string.IsNullOrEmpty(action)
+                || action.Equals("WANDER", StringComparison.OrdinalIgnoreCase)
+                || action == "1";
         }
 
         private static string NormalizeAuthoredEnumToken(string value)

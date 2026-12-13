@@ -15,7 +15,7 @@ namespace DungeonRunners.Networking
         {
             if (!SimulationParityLedger.ShouldCaptureTick(simulationTick))
                 return;
-            List<RRConnection> connections = GetConnectionInsertionOrderSnapshot();
+            var connections = GetConnectionInsertionOrderSnapshot();
             List<uint> rootOrder = CombatRuntime.Instance.GetEntityUpdateOrderSnapshot(simulationTick);
             if (SimulationParityLedger.GnomeRngCapture)
             {
@@ -35,7 +35,7 @@ namespace DungeonRunners.Networking
             SimulationParityLedger.EnqueueFrame(simulationTick, views);
         }
 
-        private void CaptureGnomeRngTick(uint tick, List<RRConnection> connections, List<uint> rootOrder)
+        private void CaptureGnomeRngTick(uint tick, IReadOnlyList<RRConnection> connections, List<uint> rootOrder)
         {
             var rng = new List<SimulationParityTickRng>();
             var instances = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -70,7 +70,7 @@ namespace DungeonRunners.Networking
             SimulationParityLedger.EnqueueTickDigest(tick, null, null, null, entities, rng, null, null);
         }
 
-        private void CaptureSimulationParityTickDigest(uint simulationTick, List<RRConnection> connections, List<uint> rootOrder)
+        private void CaptureSimulationParityTickDigest(uint simulationTick, IReadOnlyList<RRConnection> connections, List<uint> rootOrder)
         {
             var inputs = new List<SimulationParityTickInput>();
             var entities = new List<SimulationParityTickEntity>();
@@ -166,7 +166,7 @@ namespace DungeonRunners.Networking
                 stateHash);
         }
 
-        private SimulationParityTickEntity CaptureSimulationParityTickEntity(uint entityId, int rootOrdinal, List<RRConnection> connections)
+        private SimulationParityTickEntity CaptureSimulationParityTickEntity(uint entityId, int rootOrdinal, IReadOnlyList<RRConnection> connections)
         {
             if (CombatRuntime.Instance.IsPlayerEntity(entityId))
             {
@@ -442,7 +442,7 @@ namespace DungeonRunners.Networking
             }
         }
 
-        private SimulationParityServerView CaptureSimulationParityView(RRConnection viewer, List<RRConnection> connections, uint simulationTick)
+        private SimulationParityServerView CaptureSimulationParityView(RRConnection viewer, IReadOnlyList<RRConnection> connections, uint simulationTick)
         {
             string viewerInstance = RoomRuntime.NormalizeInstanceKey(GetInstanceZoneKey(viewer));
             var view = new SimulationParityServerView
@@ -509,7 +509,7 @@ namespace DungeonRunners.Networking
                 StringComparison.OrdinalIgnoreCase);
         }
 
-        private static RRConnection FindSimulationParityPlayerOwner(List<RRConnection> connections, uint entityId)
+        private static RRConnection FindSimulationParityPlayerOwner(IReadOnlyList<RRConnection> connections, uint entityId)
         {
             foreach (RRConnection connection in connections)
             {

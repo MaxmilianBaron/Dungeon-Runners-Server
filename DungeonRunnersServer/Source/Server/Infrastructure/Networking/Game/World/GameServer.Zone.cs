@@ -253,7 +253,7 @@ namespace DungeonRunners.Networking
                 if (!RemoveDroppedItemWithLifetime(expired.EntityId, out DroppedItemInfo removedInfo)
                     || !ReferenceEquals(removedInfo, expired.Info))
                     continue;
-                List<RRConnection> recipients = GetConnectionInsertionOrderSnapshot();
+                var recipients = GetConnectionInsertionOrderSnapshot();
                 foreach (RRConnection other in recipients)
                 {
                     if (other.IsSpawned && DroppedItemMatchesConnection(other, expired.Info))
@@ -1377,13 +1377,11 @@ namespace DungeonRunners.Networking
         {
             try
             {
-                _listener = new TcpListener(IPAddress.Any, ServerSettings.Get("gamePort", 2603));
+                _listener = new TcpListener(ServerSettings.GameBindAddress, ServerSettings.Get("gamePort", 2603));
                 _listener.Start();
                 _isRunning = true;
 
-                string localIP = GetLocalIPAddress();
-                int gamePort = ServerSettings.Get("gamePort", 2603);
-                StartupLog.Service("Game", $"0.0.0.0:{gamePort} | local={localIP}:{gamePort}");
+                StartupLog.Service("Game", _listener.LocalEndpoint.ToString());
             }
             catch (Exception ex)
             {
@@ -5550,33 +5548,7 @@ namespace DungeonRunners.Networking
 
                 if (validChildren.Count > 0 || passiveCount > 0)
                 {
-                    var startingSlotMap = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
-                    string playerClass = savedChar.className.ToLower();
-                    if (playerClass.Contains("fight") || playerClass.Contains("warrior"))
-                    {
-                        startingSlotMap["skills.generic.Stomp"] = 100;
-                        startingSlotMap["skills.generic.Butcher"] = 105;
-                    }
-                    else if (playerClass.Contains("ranger"))
-                    {
-                        startingSlotMap["skills.generic.PoisonBlastRadius"] = 100;
-                        startingSlotMap["skills.generic.PoisonShot"] = 105;
-                    }
-                    else
-                    {
-                        startingSlotMap["skills.generic.ShadowLightning"] = 100;
-                        startingSlotMap["skills.generic.FireBolt"] = 105;
-                    }
-                    Debug.LogError($"[OP4-SLOTS] Class={playerClass}, starting slots: {string.Join(", ", startingSlotMap.Select(slotEntry => $"{slotEntry.Key}->{slotEntry.Value}"))}");
-
-                    if (savedChar.hotbarSlots != null)
-                        foreach (var hotbarSlot in savedChar.hotbarSlots)
-                        {
-                            startingSlotMap[hotbarSlot.skill] = hotbarSlot.slot;
-                            Debug.LogError($"[OP4-HOTBAR] Loaded saved slot: {hotbarSlot.skill} -> {hotbarSlot.slot}");
-                        }
-
-                    uint nonSlotIdCounter = 200;
+                    var slots = new SkillSlotMap(savedChar.className, savedChar.hotbarSlots);
                     byte writeIndex = 0;
                     string connKey = conn.ConnId.ToString();
                     _playerSpellSlots[connKey] = new HashSet<byte>();
@@ -5595,18 +5567,7 @@ namespace DungeonRunners.Networking
 
                         if (!isEquipment)
                         {
-                            uint skillId;
-                            if (startingSlotMap.TryGetValue(child.GCClass, out uint slotId))
-                            {
-                                skillId = slotId;
-                                Debug.LogError($"[OP4-SKILL] {child.GCClass} -> STARTING SLOT {skillId}");
-                            }
-                            else
-                            {
-                                skillId = nonSlotIdCounter++;
-                                Debug.LogError($"[OP4-SKILL] {child.GCClass} -> UNASSIGNED (id={skillId}, no hotbar slot)");
-                            }
-
+                            uint skillId = slots.Assign(child.GCClass);
                             _playerSpellSlots[connKey].Add(writeIndex);
                             SetPlayerManipulator(connKey, skillId, child.GCClass);
                             Debug.LogError($"[OP4-SKILL] Slot {writeIndex} = SPELL: {child.GCClass} -> manipId={skillId}");
@@ -7176,7 +7137,7 @@ namespace DungeonRunners.Networking
 
 
 
-        public Dictionary<int, RRConnection> GetConnections() => _connections;
+        public IReadOnlyDictionary<int, RRConnection> GetConnections() => _connections.ById;
 
         public List<string> GetZoneNames()
         {
@@ -7277,33 +7238,27 @@ namespace DungeonRunners.Networking
                 }
                 catch { }
 
-                var grantSkillMessage = new LEWriter();
-                grantSkillMessage.WriteByte(0x07);
+                if (!QueueSimulationComponentUpdate(conn, skillsCid, () =>
+                {
+                    var writer = new LEWriter();
+                    writer.WriteByte(0x35);
+                    writer.WriteUInt16(skillsCid);
+                    writer.WriteByte(0x33);
+                    writer.WriteUInt32(currentGold);
+                    if (!WritePlayerEntitySynch(conn, writer))
+                        throw new InvalidOperationException("Skill grant gold synchronization failed");
 
-                grantSkillMessage.WriteByte(0x35);
-                grantSkillMessage.WriteUInt16(skillsCid);
-                grantSkillMessage.WriteByte(0x33);
-                grantSkillMessage.WriteUInt32(currentGold);
-                if (!WritePlayerEntitySynch(conn, grantSkillMessage))
-                    throw new InvalidOperationException("Skill grant gold synchronization failed");
-
-                grantSkillMessage.WriteByte(0x35);
-                grantSkillMessage.WriteUInt16(skillsCid);
-                grantSkillMessage.WriteByte(0x32);
-                grantSkillMessage.WriteByte(0xFF);
-                grantSkillMessage.WriteCString(skillGcClass);
-                grantSkillMessage.WriteByte(0x01);
-                if (!WritePlayerEntitySynch(conn, grantSkillMessage))
-                    throw new InvalidOperationException("Skill grant component synchronization failed");
-
-                grantSkillMessage.WriteByte(0x06);
-
-                byte[] packet = grantSkillMessage.ToArray();
-                Debug.LogError($"[GRANT-SKILL-HEX] ({packet.Length}b) {BitConverter.ToString(packet)}");
-                Debug.LogError($"[GRANT-SKILL-ANNOT] 07 | 35 cid=0x{skillsCid:X4} 33 gold={currentGold} 00 | 35 cid=0x{skillsCid:X4} 32 FF \"{skillGcClass}\"+00 level=1 00 | 06");
-
-                SendCompressedE(conn, packet);
-                Debug.LogError($"[GRANT-SKILL] Sent combined 0x33+0x32 (trainer-shape) for '{skillGcClass}'");
+                    writer.WriteByte(0x35);
+                    writer.WriteUInt16(skillsCid);
+                    writer.WriteByte(0x32);
+                    writer.WriteByte(0xFF);
+                    writer.WriteCString(skillGcClass);
+                    writer.WriteByte(0x01);
+                    if (!WritePlayerEntitySynch(conn, writer))
+                        throw new InvalidOperationException("Skill grant component synchronization failed");
+                    return writer.ToArray();
+                }))
+                    throw new InvalidOperationException("Skill grant could not enter the current entity stream");
             }
             else
             {
@@ -7345,7 +7300,7 @@ namespace DungeonRunners.Networking
         public RRConnection FindConnectionByName(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
-            List<RRConnection> connections = GetConnectionInsertionOrderSnapshot();
+            var connections = GetConnectionInsertionOrderSnapshot();
             foreach (RRConnection conn in connections)
             {
                 if (conn.IsConnected && conn.LoginName != null

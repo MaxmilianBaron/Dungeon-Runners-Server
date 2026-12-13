@@ -18,6 +18,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="ServerRegression" />
     <Compile Include="Source\**\*.cs" />
   </ItemGroup>
 

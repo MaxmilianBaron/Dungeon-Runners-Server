@@ -119,6 +119,11 @@ namespace DungeonRunners.Runtime
     public static class EngineRuntime
     {
         private static readonly object _gate = new object();
+        // The simulation thread takes a stable snapshot before invoking callbacks.
+        // On the next pass re-evaluate enabled/active flags, retaining only capacity.
+        private static readonly List<Component> _updateTargets = new();
+        private static readonly List<Component> _fixedTargets = new();
+        private static readonly List<Coroutine> _coroutineBatch = new();
         private static readonly List<GameObject> _objects = new List<GameObject>();
         private static readonly List<Component> _pendingAwake = new List<Component>();
         private static readonly List<Component> _pendingStart = new List<Component>();
@@ -221,20 +226,20 @@ namespace DungeonRunners.Runtime
             lock (_gate) { startBatch = _pendingStart.ToArray(); _pendingStart.Clear(); }
             foreach (var c in startBatch) Invoke(c, GetHooks(c.GetType()).Start);
 
-            Component[] updateTargets;
-            lock (_gate) { updateTargets = CollectActive(); }
-            foreach (var c in updateTargets) Invoke(c, GetHooks(c.GetType()).Update);
+            CollectActive(_updateTargets);
+            foreach (var c in _updateTargets) Invoke(c, GetHooks(c.GetType()).Update);
 
             PumpCoroutines();
 
-            foreach (var c in updateTargets) Invoke(c, GetHooks(c.GetType()).LateUpdate);
+            foreach (var c in _updateTargets) Invoke(c, GetHooks(c.GetType()).LateUpdate);
+            _updateTargets.Clear();
         }
 
         public static void FixedTick()
         {
-            Component[] targets;
-            lock (_gate) { targets = CollectActive(); }
-            foreach (var c in targets) Invoke(c, GetHooks(c.GetType()).FixedUpdate);
+            CollectActive(_fixedTargets);
+            foreach (var c in _fixedTargets) Invoke(c, GetHooks(c.GetType()).FixedUpdate);
+            _fixedTargets.Clear();
         }
 
         public static void Shutdown()
@@ -253,28 +258,38 @@ namespace DungeonRunners.Runtime
             foreach (var c in all) Invoke(c, GetHooks(c.GetType()).OnDestroy);
         }
 
-        private static Component[] CollectActive()
+        private static void CollectActive(List<Component> targets)
         {
-            var list = new List<Component>();
-            foreach (var go in _objects)
+            lock (_gate)
             {
-                if (!go.activeInHierarchy) continue;
-                foreach (var c in go._components)
-                    if (c is MonoBehaviour mb && mb.enabled) list.Add(c);
+                targets.Clear();
+                foreach (var go in _objects)
+                {
+                    if (!go.activeInHierarchy) continue;
+                    foreach (var c in go._components)
+                        if (c is MonoBehaviour mb && mb.enabled) targets.Add(c);
+                }
             }
-            return list.ToArray();
         }
 
         private static void PumpCoroutines()
         {
-            lock (_gate) { if (_coroutinesToAdd.Count > 0) { _coroutines.AddRange(_coroutinesToAdd); _coroutinesToAdd.Clear(); } }
-            Coroutine[] active;
-            lock (_gate) active = _coroutines.ToArray();
-            foreach (var co in active)
+            lock (_gate)
+            {
+                if (_coroutinesToAdd.Count > 0)
+                {
+                    _coroutines.AddRange(_coroutinesToAdd);
+                    _coroutinesToAdd.Clear();
+                }
+                _coroutineBatch.Clear();
+                _coroutineBatch.AddRange(_coroutines);
+            }
+            foreach (var co in _coroutineBatch)
             {
                 if (co.ResumeAt > Time) continue;
                 if (!Step(co)) lock (_gate) { _coroutines.Remove(co); }
             }
+            _coroutineBatch.Clear();
         }
 
         private static bool Step(Coroutine co)

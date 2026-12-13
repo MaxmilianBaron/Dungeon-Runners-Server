@@ -38,23 +38,7 @@ namespace DungeonRunners.Networking
             }
             npcs = new List<ZoneNPC>();
             foreach (NPCData definition in snapshot.Npcs)
-            {
-                bool merchant = MerchantRuntime.IsMerchant(definition.gcType);
-                bool trainer = definition.gcType.IndexOf("Trainer", StringComparison.OrdinalIgnoreCase) >= 0;
-                bool bank = definition.gcType.EndsWith(".Bank", StringComparison.OrdinalIgnoreCase);
-                bool posse = definition.gcType.EndsWith(".PosseMagnate", StringComparison.OrdinalIgnoreCase);
-                npcs.Add(new ZoneNPC
-                {
-                    GCClass = definition.gcType, Name = definition.name, PosFixedX = definition.PosFixedX, PosFixedY = definition.PosFixedY,
-                    PosFixedZ = definition.PosFixedZ, HeadingFixed = definition.HeadingFixed, HasFixedPosition = true,
-                    Id = AllocateGeneralEntityId(), UnitBehaviorId = AllocateGeneralEntityId(),
-                    IsMerchant = merchant, MerchantId = merchant ? AllocateGeneralEntityId() : 0,
-                    IsTrainer = trainer, TrainerId = trainer ? AllocateGeneralEntityId() : 0,
-                    TrainerSkills = trainer ? GetTrainerSkillList(definition.gcType) : null,
-                    IsBank = bank, BankComponentId = bank ? AllocateGeneralEntityId() : 0,
-                    IsPosseMagnate = posse, PosseOptionComponentId = posse ? AllocateGeneralEntityId() : 0
-                });
-            }
+                npcs.Add(CreateZoneNpc(definition));
             _authoredNpcsBySnapshot.Add(snapshot, npcs);
             return true;
         }

@@ -1734,6 +1734,23 @@ namespace DungeonRunners.Combat
                 int modifierNodeCount = spell.OrderedEffects.Count(node => string.Equals(node?.Family, "SpellModEffect", StringComparison.Ordinal));
                 int knockDownCount = spell.OrderedEffects.Count(node => string.Equals(node?.Family, "SpellKnockDownEffect", StringComparison.Ordinal));
                 int modifierCount = spell.ModifierEffects?.Count ?? 0;
+                // Area spells can attach a timed effect to each target instead of
+                // dealing damage on cast. The damage node then belongs to the modifier.
+                if (aoeCount == 1 && spell.HasAoEEffect && modifierNodeCount == 1 && modifierCount == 1
+                    && damageCount == 0 && !spell.HasDirectDamageEffect && !spell.HasImmediateWeaponDamageEffect
+                    && knockDownCount == 0 && !spell.HasSpellKnockDownEffect && spell.HasDeferredProjectileModifierDamage)
+                {
+                    var area = spell.OrderedEffects.First(node => node.Family == "SpellAOEEffect");
+                    var effect = spell.OrderedEffects.First(node => node.Family == "SpellModEffect");
+                    if (area.ChanceF32 != 0x6400 || effect.ChanceF32 != 0x6400
+                        || effect.Depth != area.Depth + 1 || !area.Children.Contains(effect))
+                    {
+                        reason = "unsupported-self-aoe-periodic-target";
+                        return false;
+                    }
+                    return TryValidatePlayerReferencedEffectModifierRuntime(spell, effect, out reason,
+                        allowSourceStacking: true, areaChild: true);
+                }
                 if (aoeCount != 1 || damageCount != 1 || modifierNodeCount != 1 || !spell.HasAoEEffect || !spell.HasDirectDamageEffect || modifierCount != 1)
                 {
                     reason = $"unsupported-self-aoe-shape:aoe={aoeCount},damage={damageCount},modifierNodes={modifierNodeCount},modifiers={modifierCount}";
@@ -2417,7 +2434,7 @@ namespace DungeonRunners.Combat
                         break;
                     case "SpellModEffect":
                         effectModifierCount++;
-                        if (!TryValidatePlayerWeaponReferencedEffectModifierRuntime(spell, node, out reason, allowSourceStacking))
+                        if (!TryValidatePlayerReferencedEffectModifierRuntime(spell, node, out reason, allowSourceStacking))
                             return false;
                         break;
                     default:
@@ -2435,11 +2452,12 @@ namespace DungeonRunners.Combat
             return true;
         }
 
-        private static bool TryValidatePlayerWeaponReferencedEffectModifierRuntime(
+        private static bool TryValidatePlayerReferencedEffectModifierRuntime(
             SpellData spell,
             SpellEffectNodeData modifierNode,
             out string reason,
-            bool allowSourceStacking = false)
+            bool allowSourceStacking,
+            bool areaChild = false)
         {
             reason = null;
             if (spell == null
@@ -2468,9 +2486,9 @@ namespace DungeonRunners.Combat
             long frequencyTicks = ((long)modifier.FrequencyF32 * 30L) >> 8;
             long durationTicks = ((long)modifier.DurationF32 * 30L + 0x100L) >> 8;
             if (!string.Equals(modifier.ModifierFamily, "EffectMod", StringComparison.Ordinal)
-                || modifier.EffectOrder != -1
+                || modifier.EffectOrder != (areaChild ? modifierNode.Order : -1)
                 || modifier.DurationF32 <= 0
-                || modifier.DurationIncF32 != 0
+                || (areaChild ? modifier.DurationIncF32 < 0 : modifier.DurationIncF32 != 0)
                 || modifier.FrequencyF32 <= 0
                 || !string.Equals(modifier.StackRule, "UNIQUEBYTYPE", StringComparison.OrdinalIgnoreCase)
                     && !(allowSourceStacking && string.Equals(modifier.StackRule, "UNIQUEBYSOURCE", StringComparison.OrdinalIgnoreCase))

@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using DungeonRunners.Engine;
 
 namespace DungeonRunners.Core
@@ -7,8 +7,7 @@ namespace DungeonRunners.Core
     public class MainThreadDispatcher : MonoBehaviour
     {
         private static MainThreadDispatcher _instance;
-        private static readonly Queue<Action> _executionQueue = new Queue<Action>();
-        private static readonly object _lock = new object();
+        private static readonly ConcurrentQueue<Action> _executionQueue = new();
 
         public static MainThreadDispatcher Instance
         {
@@ -39,18 +38,13 @@ namespace DungeonRunners.Core
 
         void Update()
         {
-            lock (_lock)
+            // A callback may enqueue more work or wait on a producer. Never call it under a queue lock.
+            while (_executionQueue.TryDequeue(out var callback))
             {
-                while (_executionQueue.Count > 0)
+                try { callback(); }
+                catch (Exception ex)
                 {
-                    try
-                    {
-                        _executionQueue.Dequeue().Invoke();
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogError($"[MAIN-THREAD-DISPATCHER] state=failed message='{ex}'");
-                    }
+                    Debug.LogError($"[MAIN-THREAD-DISPATCHER] state=failed message='{ex}'");
                 }
             }
         }
@@ -59,10 +53,7 @@ namespace DungeonRunners.Core
         {
             if (action == null) return;
 
-            lock (_lock)
-            {
-                _executionQueue.Enqueue(action);
-            }
+            _executionQueue.Enqueue(action);
         }
 
     }

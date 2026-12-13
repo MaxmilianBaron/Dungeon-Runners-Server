@@ -1083,33 +1083,9 @@ namespace DungeonRunners.Networking
             }
         }
 
-        private string GetLocalIPAddress()
-        {
-            var host = Dns.GetHostEntry(Dns.GetHostName());
-            foreach (var ip in host.AddressList)
-            {
-                if (ip.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    string ipStr = ip.ToString();
-                    if (ipStr.StartsWith("10."))
-                    {
-                        return ipStr;
-                    }
-                }
-            }
-            foreach (var ip in host.AddressList)
-            {
-                if (ip.AddressFamily == AddressFamily.InterNetwork)
-                {
-                    return ip.ToString();
-                }
-            }
-            return "127.0.0.1";
-        }
-
         private bool StopServer()
         {
-            List<RRConnection> shutdownConnections = GetConnectionInsertionOrderSnapshot();
+            var shutdownConnections = GetConnectionInsertionOrderSnapshot();
             DrainPendingDisconnectedCharacterSaves();
             foreach (RRConnection conn in shutdownConnections)
             {
@@ -1555,7 +1531,7 @@ namespace DungeonRunners.Networking
                     var conn = new RRConnection(connId, client, stream);
                     if (queueUser != null)
                         conn.LoginName = queueUser;
-                    _connections[connId] = conn;
+                    _connections.Add(conn);
                     Debug.Log($"Client {connId} connected from {client.Client.RemoteEndPoint}");
                     ServerRuntime.RunRoutine(this, HandleClientCoroutine(conn));
                 }
@@ -1770,14 +1746,16 @@ namespace DungeonRunners.Networking
             conn.Disconnect();
         }
 
+        private readonly byte[] _receiveBuffer = new byte[8192];
+
         private void DrainLiveClientInputBeforeNativeServerTick()
         {
             DrainPendingDisconnectedCharacterSaves();
             DrainPendingInitialLoginAdmissions();
-            if (_connections == null || _connections.Count == 0)
+            if (_connections.Count == 0)
                 return;
 
-            byte[] buffer = new byte[8192];
+            byte[] buffer = _receiveBuffer;
             foreach (RRConnection conn in GetConnectionInsertionOrderSnapshot())
             {
                 if (conn == null || !conn.IsConnected || conn.Client == null || conn.Stream == null)
@@ -1787,15 +1765,13 @@ namespace DungeonRunners.Networking
 
                 try
                 {
-                    while (conn.Stream.DataAvailable)
+                    while (!conn.LoginAdmissionPending && conn.Stream.DataAvailable)
                     {
                         int bytesRead = conn.Stream.Read(buffer, 0, buffer.Length);
                         if (bytesRead <= 0)
                             break;
 
-                        byte[] data = new byte[bytesRead];
-                        Array.Copy(buffer, data, bytesRead);
-                        ProcessReceivedBytes(conn, data);
+                        ProcessReceivedBytes(conn, buffer.AsSpan(0, bytesRead));
                     }
                 }
                 catch (Exception ex)
@@ -1810,84 +1786,37 @@ namespace DungeonRunners.Networking
             ProcessReceivedBytes(conn, data);
         }
 
-        private void ProcessReceivedBytes(RRConnection conn, byte[] data)
+        private void ProcessReceivedBytes(RRConnection conn, ReadOnlySpan<byte> data)
         {
-            if (conn == null || data == null)
-                return;
-            if (data.Length > 0)
-                conn.InboundGameBytes.AddRange(data);
-
-            while (conn.InboundGameBytes.Count > 0)
+            if (conn == null) return;
+            var input = conn.InboundGameBytes;
+            input.AddRange(data);
+            int consumed = 0;
+            try
             {
-                int messageLen = CalculateBufferedMessageLength(conn.InboundGameBytes, 0);
-                if (messageLen == 0)
-                    break;
-                if (messageLen < 0 || messageLen > conn.InboundGameBytes.Count)
+                // A login waiting for its predecessor's save cannot admit later actions,
+                // even when a frame is split between multiple socket reads.
+                while (!conn.LoginAdmissionPending && consumed < input.Count)
                 {
-                    byte badType = conn.InboundGameBytes[0];
-                    conn.InboundGameBytes.RemoveAt(0);
-                    Debug.LogError($"[GAME-INPUT] Dropped invalid top-level byte 0x{badType:X2}; buffered={conn.InboundGameBytes.Count}");
-                    continue;
+                    int length = GameFrameReader.Length(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(input)[consumed..]);
+                    if (length == 0) break;
+                    if (length < 0)
+                    {
+                        byte badType = input[consumed++];
+                        Debug.LogError($"[GAME-INPUT] Dropped invalid top-level byte 0x{badType:X2}; buffered={input.Count - consumed}");
+                        continue;
+                    }
+                    var message = new byte[length];
+                    input.CopyTo(consumed, message, 0, length);
+                    consumed += length;
+                    ProcessSingleMessage(conn, message);
                 }
-
-                byte[] singleMessage = new byte[messageLen];
-                conn.InboundGameBytes.CopyTo(0, singleMessage, 0, messageLen);
-                conn.InboundGameBytes.RemoveRange(0, messageLen);
-                ProcessSingleMessage(conn, singleMessage);
-                if (conn.LoginAdmissionPending)
-                    break;
             }
-        }
-
-        private int CalculateBufferedMessageLength(List<byte> data, int offset)
-        {
-            int remaining = data.Count - offset;
-            if (remaining < 1)
-                return 0;
-
-            byte messageType = data[offset];
-            switch (messageType)
+            finally
             {
-                case 0x02:
-                    return 1;
-                case 0x03:
-                    return remaining >= 4 ? 4 : 0;
-                case 0x0A:
-                    if (remaining < 8) return 0;
-                    uint bodyLen = ReadBufferedUInt32(data, offset + 4);
-                    return CompleteBufferedLength(remaining, bodyLen, 8);
-                case 0x0E:
-                    if (remaining < 8) return 0;
-                    uint eBodyLen = ReadBufferedUInt24(data, offset + 4);
-                    return CompleteBufferedLength(remaining, eBodyLen, 8);
-                case 0x10:
-                    if (remaining < 8) return 0;
-                    uint directBodyLen = ReadBufferedUInt24(data, offset + 4);
-                    return CompleteBufferedLength(remaining, directBodyLen, 8);
-                default:
-                    return 1;
+                if (consumed != 0)
+                    input.RemoveRange(0, consumed);
             }
-        }
-
-        private static int CompleteBufferedLength(int remaining, uint bodyLen, int headerLen)
-        {
-            if (bodyLen > 1024 * 1024)
-                return -1;
-            int total = headerLen + (int)bodyLen;
-            return remaining >= total ? total : 0;
-        }
-
-        private static uint ReadBufferedUInt24(List<byte> data, int offset)
-        {
-            return (uint)(data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16));
-        }
-
-        private static uint ReadBufferedUInt32(List<byte> data, int offset)
-        {
-            return (uint)(data[offset]
-                | (data[offset + 1] << 8)
-                | (data[offset + 2] << 16)
-                | (data[offset + 3] << 24));
         }
 
         private void ProcessBufferedMessageBlock(RRConnection conn, byte[] data)

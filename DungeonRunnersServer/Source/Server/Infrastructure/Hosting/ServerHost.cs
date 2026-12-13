@@ -15,6 +15,9 @@ namespace DungeonRunners.Core
         private AuthServer _authServer;
         private GameServer _gameServer;
 
+        internal void Configure(ServerConfig config) =>
+            serverConfig = config ?? throw new System.ArgumentNullException(nameof(config));
+
         void Awake()
         {
             RuntimeEvidence.EnsureStarted();
@@ -60,10 +63,7 @@ namespace DungeonRunners.Core
             authGO.transform.SetParent(transform);
             _authServer = authGO.AddComponent<AuthServer>();
 
-            var field = typeof(AuthServer).GetField("config",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            field?.SetValue(_authServer, serverConfig);
-
+            _authServer.Configure(serverConfig);
         }
 
         private void StartGameServer()
@@ -71,10 +71,6 @@ namespace DungeonRunners.Core
             GameObject gameGO = new GameObject("GameServer");
             gameGO.transform.SetParent(transform);
             _gameServer = gameGO.AddComponent<GameServer>();
-
-            var field = typeof(GameServer).GetField("config",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            field?.SetValue(_gameServer, serverConfig);
 
         }
 

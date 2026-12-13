@@ -348,6 +348,14 @@ public partial class CombatRuntime
             return firstAggro;
         }
 
+        internal bool CanReceiveMonsterShout(Monster listener, uint simulationTick)
+        {
+            // A spawned unit enters the client's world at its first entity update.
+            // Earlier alerts must not seed its target before the client can hear them.
+            return IsMonsterEntityUpdateAdmitted(listener, simulationTick)
+                && listener.IsAlive && !listener.AggroTriggered && listener.TargetId == 0;
+        }
+
         private void PropagateMonsterShout(Monster source, CombatTarget player)
         {
             int shoutFixed = ResolveMonsterShoutRangeFixed(source);
@@ -357,7 +365,7 @@ public partial class CombatRuntime
             var ranked = new List<(Monster Monster, long DistanceSq)>();
             foreach (var monster in GetAllMonsters())
             {
-                if (monster == source || !monster.IsAlive || monster.AggroTriggered || monster.TargetId != 0) continue;
+                if (monster == source || !CanReceiveMonsterShout(monster, _combatTick)) continue;
                 if (!string.Equals(ResolveMonsterPathMapKey(monster), pathMapKey, StringComparison.OrdinalIgnoreCase)) continue;
 
                 int dx = monster.PosFixedX - source.PosFixedX;
@@ -756,7 +764,7 @@ public partial class CombatRuntime
                 : 0;
             AttackTiming attackTiming = ResolveAttackTiming(authoredDesc, weaponShotType != 0, spawnGcType ?? creatureData.gcType, projectileAnimationId);
             string attackType = GetAuthoredBehaviorString(authoredBehavior, authoredCreature, "AttackType", "0");
-            string idleAction = GetAuthoredBehaviorString(authoredBehavior, authoredCreature, "IdleAction", "3");
+            string idleAction = GetAuthoredBehaviorString(authoredBehavior, authoredCreature, "IdleAction", "WANDER");
             string logicType = GetAuthoredBehaviorString(authoredBehavior, authoredCreature, "LogicType", "0");
             string attackStyle = GetAuthoredBehaviorString(authoredBehavior, authoredCreature, "AttackStyle", "0");
             bool retreatable = GetAuthoredBehaviorBool(authoredBehavior, authoredCreature, "Retreatable", CLIENT_DEFAULT_MONSTER_RETREATABLE);
@@ -1021,7 +1029,9 @@ public partial class CombatRuntime
                 EntityUpdateAdmissionDelayTicks = entityUpdateAdmissionDelayTicks,
                 AuthoredArchetypeAncestry = BuildAuthoredArchetypeAncestry(spawnGcType, creatureData.gcType),
                 EncounterGroupKey = encounterGroupKey,
-                SpawnBehaviourType = spawnBehaviourType
+                SpawnBehaviourType = spawnBehaviourType,
+                PlainUnitBehavior = !isAlive && isOneHit && string.Equals(
+                    authoredCreature?.GetChild("Behavior")?.Extends, "UnitBehavior", StringComparison.OrdinalIgnoreCase)
             };
 
             if (NativeAuthoredClasses.IsDerivedFrom(authoredWeapon?.NativeClassName, "WeaponDesc"))

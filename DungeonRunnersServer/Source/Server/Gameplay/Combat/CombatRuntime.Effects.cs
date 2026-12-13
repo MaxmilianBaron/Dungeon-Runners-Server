@@ -936,7 +936,7 @@ public partial class CombatRuntime
             }
             public bool DamageReactionActionActiveAtTickEntry => DamageReactionActionActiveAtTickEntryValue;
             public bool DamageReactionActionActiveNow => DamageReactionActionActiveNowValue;
-            public bool UsesWanderIdleAction => Runtime?.ShouldRegisterWander(Monster?.IdleAction, Monster?.WanderRangeF32 ?? 0, Monster?.ZoneName) == true;
+            public bool UsesWanderIdleAction => Monster != null && ShouldRegisterWander(Monster.IdleAction, Monster.WanderRangeF32);
             public bool PrepareIdleFollow() => Runtime?.PrepareSummonIdleFollow(this) == true;
             public void UpdateWanderAction() => Runtime?.TickMonsterWanderAction(Monster);
             public bool ConsumeWanderActionTermination()

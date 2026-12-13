@@ -39,17 +39,22 @@ namespace DungeonRunners.Talkback
             if (_listener != null) return;
             try
             {
-                _listener = new TcpListener(IPAddress.Any, Port);
+                _listener = new TcpListener(ServerSettings.GameBindAddress, Port);
                 _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 _listener.Start();
                 _listener.BeginAcceptTcpClient(OnAccept, null);
-                StartupLog.Service("Talkback", $"0.0.0.0:{Port}");
+                StartupLog.Service("Talkback", _listener.LocalEndpoint.ToString());
             }
             catch (Exception ex)
             {
-                StartupLog.Warning("Talkback", $"0.0.0.0:{Port} unavailable: {ex.Message}");
+                StartupLog.Warning("Talkback", $"port {Port} unavailable: {ex.Message}");
                 _listener = null;
             }
+        }
+
+        public void Stop()
+        {
+            Interlocked.Exchange(ref _listener, null)?.Stop();
         }
 
         private void OnAccept(IAsyncResult ar)

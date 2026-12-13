@@ -26,7 +26,7 @@ namespace DungeonRunners.Networking
 {
     public partial class GameServer
     {
-        private Dictionary<int, RRConnection> _connections = new Dictionary<int, RRConnection>();
+        private readonly ConnectionRegistry _connections = new();
 
         private Dictionary<string, Dictionary<string, DateTime>> _debuffCooldowns
             = new Dictionary<string, Dictionary<string, DateTime>>(StringComparer.OrdinalIgnoreCase);
@@ -34,16 +34,7 @@ namespace DungeonRunners.Networking
         public RRConnection GetConnectionByConnId(int connId)
             => _connections.TryGetValue(connId, out var conn) ? conn : null;
 
-        private List<RRConnection> GetConnectionInsertionOrderSnapshot()
-        {
-            var connections = new List<RRConnection>(_connections.Count);
-            for (int connId = 1; connId < _nextConnId; connId++)
-            {
-                if (_connections.TryGetValue(connId, out RRConnection conn))
-                    connections.Add(conn);
-            }
-            return connections;
-        }
+        private RRConnection[] GetConnectionInsertionOrderSnapshot() => _connections.Snapshot();
 
         public List<RRConnection> GetInstancePeerConnections(RRConnection conn)
         {

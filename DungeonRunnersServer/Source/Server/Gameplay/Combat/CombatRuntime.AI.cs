@@ -1107,8 +1107,7 @@ public partial class CombatRuntime
 
             if (skill.InitUseResetsCooldown)
             {
-                skill.CooldownRemainingTicks = skill.CooldownTicks;
-                skill.CooldownLastTick = CombatTick;
+                skill.StartCooldown();
                 monster.PrimaryActiveSkillCooldownRemainingTicks = skill.CooldownRemainingTicks;
             }
             if (skill.AddModifierWhileClosing)
@@ -1556,7 +1555,8 @@ public partial class CombatRuntime
 
         public void TickMonsterBehaviorForEntity(uint entityId)
         {
-            if (!_activeMonsters.TryGetValue(entityId, out Monster monster) || monster == null || monster.ReturnRemovalPending)
+            if (!_activeMonsters.TryGetValue(entityId, out Monster monster) || monster == null
+                || monster.ReturnRemovalPending || monster.PlainUnitBehavior)
                 return;
             var rng = GetRoomRngForMonster(monster);
             if (rng == null) return;
@@ -1594,6 +1594,13 @@ public partial class CombatRuntime
                 monster.StockUnitState = 8;
             }
             bool spawning = monster.Behavior.SpawnActive;
+            // UnitMover uses the speed cached at the start of this update.
+            // UseTarget can install its closing modifier during UpdateActions.
+            int? approachSpeed = monster.UnitMoverPathOwner == MONSTER_MOVE_TO_POINT_USE_TARGET
+                && monster.SelectedActiveSkill?.AddModifierWhileClosing == true
+                && !monster.ActiveSkillCastModifierApplied
+                ? ResolveMonsterMovementSpeedFixed(monster)
+                : null;
             monster.Behavior.UpdateActions(behaviorContext);
             if (monster.StockUnitState == 4)
                 CompleteStockUnitSpawn(monster);
@@ -1613,7 +1620,7 @@ public partial class CombatRuntime
                 }
                 else
                     AdvanceMonsterUnitMoverFacing(monster);
-                ProcessMonsterMovement(0, monster, true);
+                ProcessMonsterMovement(0, monster, true, approachSpeed);
             }
             behaviorContext = BuildMeleeBehaviorContextForMonster(monster);
             behaviorContext.DamageReactionActionActiveAtTickEntryValue = damageReactionActionActiveAtTickEntry;
@@ -1621,12 +1628,12 @@ public partial class CombatRuntime
             monster.Behavior.UpdateStateMachine(behaviorContext);
             if (monster.Behavior.SpawnCompletedThisTick)
             {
-                bool registerWander = ShouldRegisterWander(monster.IdleAction, monster.WanderRangeF32, monster.ZoneName);
+                bool registerWander = ShouldRegisterWander(monster.IdleAction, monster.WanderRangeF32);
                 bool pendingWander = monster.Behavior.WanderActionPending;
                 Debug.LogError($"[MON-SPAWN-ACTION] {monster.Name}#{monster.EntityId} tick={_combatTick} phase={monster.Behavior.SpawnPhase} counter={monster.Behavior.SpawnCounter} registerWander={registerWander} pendingWander={pendingWander} sourceFunction=Spawn::update@0x0052F140->Spawn::terminate@0x0052C1C0->Behavior::update@0x005154B0");
             }
             bool promoteWander = monster.Behavior.TryPromotePendingWanderAction();
-            if (promoteWander && ShouldRegisterWander(monster.IdleAction, monster.WanderRangeF32, monster.ZoneName) && !WanderSimulator.Instance.IsRegisteredEntity(monster.EntityId))
+            if (promoteWander && ShouldRegisterWander(monster.IdleAction, monster.WanderRangeF32) && !WanderSimulator.Instance.IsRegisteredEntity(monster.EntityId))
             {
                 bool canWander = !string.IsNullOrWhiteSpace(monster.EncounterGroupKey);
                 Debug.LogError($"[WANDER-LEASH] {monster.Name}#{monster.EntityId} canWander={canWander} encGroup='{monster.EncounterGroupKey}' source=Unit+0x30c-EncounterObject");

@@ -102,6 +102,9 @@ namespace DungeonRunners.Core
             return defaultValue;
         }
 
+        public static System.Net.IPAddress GameBindAddress =>
+            System.Net.IPAddress.Parse(GetCfgString("gameBindIP", "127.0.0.1"));
+
         public static string GetCfgString(string key, string defaultValue = "")
         {
             EnsureCfgLoaded();

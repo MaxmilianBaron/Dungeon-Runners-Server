@@ -68,6 +68,38 @@ namespace DungeonRunners.Networking
             }
         }
 
+        private bool AdvancePlayerKnockback(RRConnection conn)
+        {
+            ResolveAuthoritativePlayerPositionFixed(conn, out int x, out int y, out int z);
+            var map = ResolveUseTargetMovingPathMap(conn);
+            if (map == null)
+            {
+                conn.Knockback = default;
+                return false;
+            }
+            if (conn.Knockback.Starting)
+            {
+                // EnterKnockBack stops the current FollowClient stream once.
+                StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed, "KnockBack::EnterKnockBack");
+                conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
+                conn.UnitFollowClientMovingThisFrame = false;
+            }
+            if (!conn.Knockback.TryStep(x, y, out int nextX, out int nextY))
+                return false;
+
+            map.CastGroundRayFixed(x, y, z, nextX, nextY, out int groundX, out int groundY, out int groundZ);
+            groundZ = ResolveConnectionGroundHeightFixed(conn, map, groundX, groundY, groundZ);
+            conn.PlayerPosFixedX = conn.LivePlayerPosFixedX = groundX;
+            conn.PlayerPosFixedY = conn.LivePlayerPosFixedY = groundY;
+            conn.PlayerPosFixedZ = conn.LivePlayerPosFixedZ = groundZ;
+            SetReflectedAvatarPosition(conn, groundX, groundY, groundZ, conn.PlayerHeadingFixed, false);
+            SetOwnerAckFollowClientPosition(conn, groundX, groundY, groundZ, conn.PlayerHeadingFixed, false);
+            SetUnitFollowClientPosition(conn, groundX, groundY, groundZ, conn.PlayerHeadingFixed, false);
+            CombatRuntime.Instance.UpdatePlayerPositionFixed(conn.Avatar.Id, groundX, groundY, groundZ);
+            SyncReflectedAvatarCombatPosition(conn);
+            return true;
+        }
+
         private void AdvanceReflectedAvatarMovementSamples()
         {
             foreach (var conn in GetConnectionInsertionOrderSnapshot())
@@ -75,6 +107,8 @@ namespace DungeonRunners.Networking
                 if (conn == null)
                     continue;
                 conn.ReflectedAvatarMovingThisFrame = false;
+                if (conn.Knockback.Active && conn.Avatar != null && AdvancePlayerKnockback(conn))
+                    continue;
                 SyncReflectedAvatarCombatPosition(conn);
                 if (conn.AvatarSpawnUpdatesRemaining != 0 || conn.OwnerUnitBehaviorMoverMode != UnitMover.FollowClientMode)
                     continue;
@@ -351,6 +385,7 @@ namespace DungeonRunners.Networking
         {
             if (conn == null)
                 return;
+            conn.Knockback = default;
             conn.AvatarSpawnUpdatesRemaining = 0;
             conn.UsePositionActionMirrored = false;
             conn.UsePositionActionStoppedFollowClient = false;

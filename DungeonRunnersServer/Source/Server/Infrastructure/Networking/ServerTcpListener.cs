@@ -1,95 +1,65 @@
 using System;
-using System.Collections;
-using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
 using DungeonRunners.Engine;
 
-namespace DungeonRunners.Networking
+namespace DungeonRunners.Networking;
+
+public sealed class ServerTcpListener
 {
-    public class ServerTcpListener
+    private TcpListener _listener;
+    public event Action<TcpClient> OnClientConnected;
+
+    public void Start(string ipAddress, int port)
     {
-        private TcpListener _listener;
-        private bool _isRunning;
-        private readonly Queue<TcpClient> _pendingClients = new Queue<TcpClient>();
-        private readonly object _lock = new object();
+        if (_listener != null)
+            throw new InvalidOperationException("TCP listener already running");
 
-        public event Action<TcpClient> OnClientConnected;
+        var listener = new TcpListener(IPAddress.Parse(ipAddress), port);
+        listener.Start();
+        _listener = listener;
+        _ = AcceptClientsAsync(listener);
+    }
 
-        public void Start(string ipAddress, int port)
+    public void Stop() => Interlocked.Exchange(ref _listener, null)?.Stop();
+
+    private async Task AcceptClientsAsync(TcpListener listener)
+    {
+        while (ReferenceEquals(listener, Volatile.Read(ref _listener)))
         {
-            if (_isRunning)
-            {
-                Debug.LogWarning("TCP Listener already running");
-                return;
-            }
-
             try
             {
-                IPAddress ip = IPAddress.Parse(ipAddress);
-                _listener = new TcpListener(ip, port);
-                _listener.Start();
-                _isRunning = true;
-
-                Debug.Log($"TCP Listener started on {ipAddress}:{port}");
-
-                System.Threading.ThreadPool.QueueUserWorkItem(_ => AcceptClientsLoop());
+                var client = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
+                Core.MainThreadDispatcher.Enqueue(() => Dispatch(listener, client));
+            }
+            catch (Exception) when (!ReferenceEquals(listener, Volatile.Read(ref _listener)))
+            {
+                return;
             }
             catch (Exception ex)
             {
-                Debug.LogError($"Failed to start TCP listener: {ex}");
-                throw;
+                Debug.LogError($"[TCP-LISTENER] accept state=failed message='{ex}'");
+                await Task.Delay(100).ConfigureAwait(false);
             }
         }
+    }
 
-        public void Stop()
+    private void Dispatch(TcpListener listener, TcpClient client)
+    {
+        var handler = OnClientConnected;
+        if (handler == null || !ReferenceEquals(listener, _listener))
         {
-            _isRunning = false;
-            _listener?.Stop();
-            Debug.Log("TCP Listener stopped");
+            client.Dispose();
+            return;
         }
 
-        private void AcceptClientsLoop()
+        try { handler(client); }
+        catch
         {
-            while (_isRunning)
-            {
-                try
-                {
-                    if (_listener.Pending())
-                    {
-                        TcpClient client = _listener.AcceptTcpClient();
-                        
-                        lock (_lock)
-                        {
-                            _pendingClients.Enqueue(client);
-                        }
-
-                        Core.MainThreadDispatcher.Enqueue(() =>
-                        {
-                            TcpClient pendingClient;
-                            lock (_lock)
-                            {
-                                if (_pendingClients.Count > 0)
-                                {
-                                    pendingClient = _pendingClients.Dequeue();
-                                    OnClientConnected?.Invoke(pendingClient);
-                                }
-                            }
-                        });
-                    }
-                    else
-                    {
-                        System.Threading.Thread.Sleep(10);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    if (_isRunning)
-                    {
-                        Debug.LogError($"[TCP-LISTENER] accept state=failed message='{ex}'");
-                    }
-                }
-            }
+            client.Dispose();
+            throw;
         }
     }
 }
