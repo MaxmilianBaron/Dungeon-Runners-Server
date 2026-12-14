@@ -1,18 +1,76 @@
+using System.IO.Compression;
 using DungeonRunners.Combat;
 using DungeonRunners.Data;
 using DungeonRunners.Runtime;
+using DungeonRunners.Gameplay;
 
 internal static class PlayerSkillCatalog
 {
+    private static void VerifyEquipmentPrice()
+    {
+        var shield = new MerchantItemRuntimeData
+        {
+            gcType = "items.pal.MageShieldPAL.Normal002",
+            level = 5,
+            rarity = ItemRarity.Normal,
+            goldValue = 2.5f,
+            hasGeneratedItemState = true,
+            itemModifiers = ["items.modpal.LevelPrefixModPAL.XXLight01.Mod1",
+                "items.modpal.MageModPal.Binder.Mod1", "items.modpal.MageModPal.Superior.Mod2"]
+        };
+        uint actual = shield.EquipmentBuyPrice(5, "member_");
+        if (actual != 70)
+            throw new InvalidOperationException($"Generated shield price {actual}, expected 70");
+        var inventory = shield.CreateInventoryItem(shield.gcType, "Armor");
+        inventory.GeneratedItemModifiers.Clear();
+        if (shield.itemModifiers.Count != 3)
+            throw new InvalidOperationException("Purchase mutated stock modifiers");
+    }
+
     // Run independently with --catalog <server directory> after extracting Database/data.zip.
     internal static void Verify(string root)
     {
-        EngineRuntime.DataPath = Path.GetFullPath(root);
-        if (!File.Exists(Path.Combine(EngineRuntime.DataPath, "Database", "authored.db")))
-            throw new FileNotFoundException("Missing authored skill database");
+        // Resolving item modifiers may rebuild the cache. Never attach the running world's databases.
+        string source = Path.Combine(Path.GetFullPath(root), "Database");
+        var fixture = Directory.CreateTempSubdirectory("dr-catalog-");
+        try
+        {
+            string database = fixture.CreateSubdirectory("Database").FullName;
+            File.Copy(Path.Combine(source, "authored.db"), Path.Combine(database, "authored.db"));
+            string archive = Path.Combine(source, "data.zip");
+            string cache = Path.Combine(database, "cache.db");
+            if (File.Exists(archive))
+            {
+                using var package = ZipFile.OpenRead(archive);
+                var entry = package.GetEntry("cache.db") ?? throw new InvalidDataException("Missing cache.db");
+                entry.ExtractToFile(cache);
+            }
+            else
+                File.Copy(Path.Combine(source, "cache.db"), cache);
+
+            EngineRuntime.DataPath = fixture.FullName;
+            VerifyCatalog();
+        }
+        finally
+        {
+            // The SQLite provider can retain native file handles until finalization on Windows.
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    private static void VerifyCatalog()
+    {
         GCDatabase.Instance.Load();
         AuthoredGameplayCatalog.LoadAll();
         SpellDatabase.Initialize();
+        ItemStatDatabase.Instance.Load();
+        VerifyEquipmentPrice();
+
+        if (!DungeonRunners.Gameplay.WorldEntitySpawner.TracksActivatingPlayers("world.dungeon00.data.Entity_HermitLockbox")
+            || DungeonRunners.Gameplay.WorldEntitySpawner.TracksActivatingPlayers("terrain.misc.interactives.chest"))
+            throw new InvalidOperationException("Chest activation layout differs from the authored description");
 
         const string catalog = """
             1HMeleeSpeedBuff 2HMeleeSpeedBuff AggroIncreaseModBuff Blight BlockKnockdownProcPassive
@@ -65,6 +123,10 @@ internal static class PlayerSkillCatalog
         if (passives != 18 || errors.Count != 0)
             throw new InvalidOperationException($"Passives {passives}, failures {string.Join(", ", errors)}");
 
+        var blast = SpellDatabase.GetSpell("skills.generic.PoisonBlastRadius");
+        var snap = blast.OrderedEffects.FindIndex(e => e.Family == "SpellSnapToGroundEffect" && e.ChanceF32 >= 25600);
+        if (snap < 0 || snap >= blast.OrderedEffects.FindIndex(e => e.Family == "SpellAOEEffect"))
+            throw new InvalidOperationException("Gaseous Blast must snap to ground before selecting enemies");
         var shield = SpellDatabase.GetSpell("skills.generic.ManaShield");
         var modifier = shield.ModifierEffects.Single(m => m.ModifierFamily == "ManaShieldModifier");
         var factors = PlayerEffectValues.Attributes(modifier, 1, shield.ResolvePowerLevelF32(1));

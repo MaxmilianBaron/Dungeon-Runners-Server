@@ -84,6 +84,9 @@ namespace DungeonRunners.Gameplay
             public readonly List<WorldEntityData> WorldEntities = new();
             public readonly List<ZonePortalData> Portals = new();
             public readonly List<ZoneWaypointData> Waypoints = new();
+
+            public ZoneWaypointData FindWaypoint(string name) =>
+                Waypoints.Find(point => string.Equals(point.name, name, StringComparison.OrdinalIgnoreCase));
             public readonly List<ZoneCheckpointData> Checkpoints = new();
             internal readonly List<(int X, int Y, int Radius)> ReservedSpaces = new();
             internal readonly List<(int X, int Y, int HalfX, int HalfY)> EncounterRegions = new();
@@ -818,7 +821,7 @@ namespace DungeonRunners.Gameplay
             if (snapshot == null || string.IsNullOrWhiteSpace(spawnPoint))
                 return false;
 
-            ZoneWaypointData authoredWaypoint = snapshot.Waypoints.Find(point => string.Equals(point.name, spawnPoint, StringComparison.OrdinalIgnoreCase));
+            ZoneWaypointData authoredWaypoint = snapshot.FindWaypoint(spawnPoint);
             if (authoredWaypoint != null)
             {
                 posFixedX = authoredWaypoint.PosFixedX; posFixedY = authoredWaypoint.PosFixedY; posFixedZ = authoredWaypoint.PosFixedZ;

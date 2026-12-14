@@ -599,6 +599,24 @@ public partial class GameServer
             return discardedRecords;
         }
 
+        private void CompleteImmediateActivation(RRConnection conn, byte[] message)
+        {
+            // Activate stops FollowClient even when the item was already in reach.
+            // Its response may contain the item removal in the same message.
+            if (conn.OwnerUnitBehaviorMoverMode != UnitMover.FollowClientMode
+                || !conn.UnitFollowClientClientControlEnabled || conn.UseTargetMovingActive)
+                return;
+            int x = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientPosFixedX : conn.PlayerPosFixedX;
+            int y = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientPosFixedY : conn.PlayerPosFixedY;
+            int z = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientPosFixedZ : conn.PlayerPosFixedZ;
+            int heading = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientHeadingFixed : conn.PlayerHeadingFixed;
+            // Activate::States calls FaceTarget immediately after stopping the mover.
+            if (_pickupPositions.TryGetValue(message, out var item) && (item.X != x || item.Y != y))
+                heading = UnitMover.VectorToHeadingFixed(item.X - x, item.Y - y);
+            StopFollowingClientAtCurrentPosition(conn, x, y, z, heading, "Activate::States/StopMoving");
+            RemarryAvatarMovementLanes(conn, "Activate::States", ResolveCanonicalUnitFollowClientViewer(conn) == null);
+        }
+
         private void CompleteInRangeActivationMovement(RRConnection conn, int targetFixedX, int targetFixedY)
         {
             // Activate::States enters state 3 even when no path was needed. StopMoving
@@ -1164,19 +1182,11 @@ public partial class GameServer
             int deltaX = unchecked(waypoint.X - conn.UseTargetMovingFixedX);
             int deltaY = unchecked(waypoint.Y - conn.UseTargetMovingFixedY);
             desiredHeading = UnitMover.VectorToHeadingFixed(deltaX, deltaY);
-            if (pathMap.CanReachPointFixed(
-                    conn.UseTargetMovingFixedX,
-                    conn.UseTargetMovingFixedY,
-                    waypoint.X,
-                    waypoint.Y))
-            {
-                conn.UseTargetMovingPathRetryCountdown = 0;
-            }
-            else if (conn.UseTargetMovingPathRetryCountdown == 0)
-            {
-                conn.UseTargetMovingPathRetryCountdown = 15;
-            }
-            else if (--conn.UseTargetMovingPathRetryCountdown == 0)
+            bool reachable = pathMap.CanReachPointFixed(conn.UseTargetMovingFixedX, conn.UseTargetMovingFixedY,
+                waypoint.X, waypoint.Y);
+            conn.UseTargetMovingPathRetryCountdown = UnitMover.UpdatePathRetry(
+                conn.UseTargetMovingPathRetryCountdown, reachable, out bool retry);
+            if (retry)
             {
                 int targetFixedX = conn.UseTargetMovingPathTargetFixedX;
                 int targetFixedY = conn.UseTargetMovingPathTargetFixedY;
@@ -2008,7 +2018,7 @@ public partial class GameServer
         private void TickUseTargetMoving(uint playerEntityId, uint tickIndex)
         {
             RRConnection conn = FindConnectionByAvatarEntityId(playerEntityId);
-            if (conn == null || !conn.IsSpawned || !conn.UseTargetMovingActive || conn.Knockback.Active) return;
+            if (conn == null || !conn.IsSpawned || !conn.UseTargetMovingActive || conn.Knockback.BlocksActions) return;
             if (conn.UseTargetMovingLastAdvancedTick == tickIndex) return;
             conn.UseTargetMovingLastAdvancedTick = tickIndex;
             if (!string.Equals(conn.UseTargetMovingInstanceKey ?? "", conn.RuntimeInstanceKey ?? "", StringComparison.OrdinalIgnoreCase))
@@ -2038,6 +2048,8 @@ public partial class GameServer
             }
             if (!TryResolveUseTargetMovingTargetFixedReadOnly(conn, out int targetFixedX, out int targetFixedY, out string lostReason))
             {
+                if (conn.UseTargetMovingUsing && IsCastingAtRemovedTarget(conn))
+                    return;
                 if (string.Equals(lostReason, "entity-dead", StringComparison.Ordinal))
                 {
                     var killedTarget = CombatRuntime.Instance.GetMonster(conn.ActiveUseTargetId)

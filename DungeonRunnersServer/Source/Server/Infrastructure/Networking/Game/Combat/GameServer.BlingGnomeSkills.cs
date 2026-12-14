@@ -89,6 +89,7 @@ namespace DungeonRunners.Networking
             {
                 CancelUseTargetMoving(conn, "use-ready");
                 conn.ActiveUseTargetInitUsePassed = true;
+                StopLogicalFollowClientForUseTarget(conn);
                 if (!TryBeginBlingGnomeSkill(conn, _combatTick, behaviorChildStart))
                     StopPlayerUseTargetActionSlot(conn, "BlingGnome-validateUse-failed");
             }

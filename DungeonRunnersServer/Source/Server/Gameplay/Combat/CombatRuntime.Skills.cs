@@ -223,8 +223,6 @@ public partial class CombatRuntime
             int sourceFixedY = monster?.PosFixedY ?? 0;
             if (monster != null)
                 TryGetMonsterClientVisiblePositionFixed(monster, target?.EntityId ?? 0, out sourceFixedX, out sourceFixedY);
-            int targetFixedX = target?.PosFixedX ?? sourceFixedX;
-            int targetFixedY = target?.PosFixedY ?? sourceFixedY;
             bool usesKnockDownAction;
             ushort strengthWire = ResolvePlayerStunActionStrengthWire(family, strength, out usesKnockDownAction);
             byte actionClassId = usesKnockDownAction
@@ -237,7 +235,7 @@ public partial class CombatRuntime
                 EffectFamily = family,
                 ActionClassName = usesKnockDownAction ? "KnockDown" : "KnockBack",
                 ActionClassId = actionClassId,
-                HeadingWire = ResolveDestHeadingWire(sourceFixedX, sourceFixedY, targetFixedX, targetFixedY),
+                HeadingWire = ResolveReactionHeading(sourceFixedX, sourceFixedY, target),
                 StrengthWire = strengthWire,
                 AuthoredStrength = strength,
                 ChanceWire = chanceWire,
@@ -260,9 +258,12 @@ public partial class CombatRuntime
             return (ushort)value;
         }
 
-        private static ushort ResolveDestHeadingWire(int sourceFixedX, int sourceFixedY, int targetFixedX, int targetFixedY)
+        internal static ushort ResolveReactionHeading(int sourceFixedX, int sourceFixedY, CombatTarget target)
         {
-            int headingFixed = UnitMover.VectorToHeadingFixed(targetFixedX - sourceFixedX, targetFixedY - sourceFixedY);
+            // GetDestHeading reads the target unit at effect time, after its movement for this tick.
+            if (target == null) return 0;
+            int headingFixed = UnitMover.VectorToHeadingFixed(
+                target.ClientSimulationPosFixedX - sourceFixedX, target.ClientSimulationPosFixedY - sourceFixedY);
             return (ushort)Math.Clamp(headingFixed >> 8, 0, 360);
         }
 
@@ -802,28 +803,15 @@ public partial class CombatRuntime
             bool currentReachable = pathMap != null
                 && pathMap.TryCanReachPointFixed(curFixedX, curFixedY, targetFixedX, targetFixedY, out bool currentReach)
                 && currentReach;
-            if (!currentReachable)
+            monster.UnitMoverPathRetryCountdown = UnitMover.UpdatePathRetry(
+                monster.UnitMoverPathRetryCountdown, currentReachable, out bool retry);
+            if (retry)
             {
-                if (monster.UnitMoverPathRetryCountdown == 0)
-                {
-                    monster.UnitMoverPathRetryCountdown = 15;
-                }
-                else
-                {
-                    monster.UnitMoverPathRetryCountdown--;
-                    if (monster.UnitMoverPathRetryCountdown == 0)
-                    {
-                        byte owner = monster.UnitMoverPathOwner;
-                        int finalTargetFixedX = monster.UnitMoverPathTargetFixedX;
-                        int finalTargetFixedY = monster.UnitMoverPathTargetFixedY;
-                        BeginMonsterMoveToPoint(monster, owner, finalTargetFixedX, finalTargetFixedY);
-                        hold = true;
-                        return true;
-                    }
-                }
+                BeginMonsterMoveToPoint(monster, monster.UnitMoverPathOwner,
+                    monster.UnitMoverPathTargetFixedX, monster.UnitMoverPathTargetFixedY);
+                hold = true;
+                return true;
             }
-            else
-                monster.UnitMoverPathRetryCountdown = 0;
             if (monster.UnitMoverPathIndex == monster.UnitMoverPathFixed.Count - 1)
             {
                 long terminalDeltaFixedX = (long)targetFixedX - curFixedX;

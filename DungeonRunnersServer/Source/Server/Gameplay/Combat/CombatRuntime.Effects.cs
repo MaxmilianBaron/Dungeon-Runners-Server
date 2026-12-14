@@ -76,15 +76,13 @@ public partial class CombatRuntime
             int sourceFixedY = attacker?.PosFixedY ?? 0;
             if (attacker != null)
                 TryGetMonsterClientVisiblePositionFixed(attacker, target?.EntityId ?? 0, out sourceFixedX, out sourceFixedY);
-            int targetFixedX = target?.PosFixedX ?? sourceFixedX;
-            int targetFixedY = target?.PosFixedY ?? sourceFixedY;
             bool positional = actionId == CLIENT_PLAYER_STUN_ACTION_KNOCKBACK_ID || actionId == CLIENT_PLAYER_STUN_ACTION_KNOCKDOWN_ID;
             return new PlayerStunActionResolved
             {
                 EffectFamily = "Unit::onApplyDamage",
                 ActionClassName = actionId == CLIENT_PLAYER_STUN_ACTION_KNOCKDOWN_ID ? "KnockDown" : actionId == CLIENT_PLAYER_STUN_ACTION_KNOCKBACK_ID ? "KnockBack" : "Stun",
                 ActionClassId = actionId,
-                HeadingWire = positional ? ResolveDestHeadingWire(sourceFixedX, sourceFixedY, targetFixedX, targetFixedY) : (ushort)0,
+                HeadingWire = positional ? ResolveReactionHeading(sourceFixedX, sourceFixedY, target) : (ushort)0,
                 StrengthWire = positional ? (ushort)60 : (ushort)0,
                 AuthoredStrength = positional ? 60 : 0,
                 ChanceWire = 1,
@@ -880,7 +878,7 @@ public partial class CombatRuntime
             public bool HasRetreatDistanceRange => Runtime != null && Runtime.ResolveMonsterSearchRetreatDistanceSpanFixed(Monster) > 0;
             public int ResolveRetreatDistance(uint raw) => Runtime?.ResolveMonsterSearchRetreatDistanceFixed(Monster, raw) ?? 0;
             public int ScoreCurrentAttackLocation() => Runtime?.ScoreMonsterCurrentAttackLocationFixed(Monster) ?? 0;
-            public void PrepareSearchAttackTargetActionUse() => Runtime?.PrepareMonsterSearchAttackTargetActionUse(Monster);
+            public void OnAttackPositionReached() => Runtime?.OnAttackPositionReached(Monster);
             public void FaceSearchTarget() => Runtime?.FaceMonsterSearchTarget(Monster);
             public int ScoreAttackLocation(int headingFixed, int distanceFixed, out int fixedX, out int fixedY)
             {

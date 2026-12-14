@@ -1300,8 +1300,9 @@ namespace DungeonRunners.Gameplay
                         {
                             if (item_final.goldValue > 0)
                             {
-                                price = RPGSettings.CalculatePriceWithGoldValue(
-                                    item_final.level, item_final.rarity, item_final.goldValue, memberPrefix);
+                                var observer = server.GetPlayerState(conn.ConnId.ToString());
+                                int observerLevel = observer?.Level > 0 ? observer.Level : Math.Max(1, (int)savedChar.level);
+                                price = item_final.EquipmentBuyPrice(observerLevel, memberPrefix);
                                 Debug.LogError($"[MERCHANT-BUY] equipmentPrice account={memberPrefix} level={item_final.level} rarity={item_final.rarity} goldValue={item_final.goldValue} price={price}");
                             }
                         }
@@ -1534,16 +1535,7 @@ namespace DungeonRunners.Gameplay
                                 }
 
                                 uint slot = server.GetNextInventorySlot(connId);
-                                var newItem = new DungeonRunners.Data.GCObject { GCClass = buyPacketGcType, DFCClass = dfcClass };
-                                newItem.PresetScaleMod = item_final.hasGeneratedItemState ? null : item_final.scaleMod;
-                                newItem.StoredRarity = (int)item_final.rarity;
-                                newItem.StoredLevel = item_final.level > 0 ? item_final.level : RPGSettings.GetItemLevel(buyGcType);
-                                newItem.HasGeneratedItemState = item_final.hasGeneratedItemState;
-                                newItem.RolledRequiresMembership = item_final.rolledRequiresMembership;
-                                newItem.GeneratedRequiresMembership = item_final.generatedRequiresMembership;
-                                newItem.GeneratedItemModifiers = item_final.itemModifiers == null
-                                    ? new List<string>()
-                                    : new List<string>(item_final.itemModifiers);
+                                var newItem = item_final.CreateInventoryItem(buyPacketGcType, dfcClass);
 
                                 var itemWriter = new LEWriter();
                                 itemWriter.WriteByte(0x07);
@@ -1551,8 +1543,7 @@ namespace DungeonRunners.Gameplay
                                 itemWriter.WriteUInt16(conn.UnitContainerId);
                                 itemWriter.WriteByte(0x1E);
                                 itemWriter.WriteByte(0x0B);
-                                int actualItemLevel = item_final.level > 0 ? item_final.level : RPGSettings.GetItemLevel(buyGcType);
-                                newItem.WriteInitForInventory(itemWriter, slotX, slotY, slot, actualItemLevel, (byte)Math.Min(buyQty, byte.MaxValue));
+                                newItem.WriteInitForInventory(itemWriter, slotX, slotY, slot, newItem.StoredLevel, (byte)Math.Min(buyQty, byte.MaxValue));
                                 server.WritePlayerEntitySynch(conn, itemWriter);
                                 itemWriter.WriteByte(0x06);
                                 purchasedItemPacket = itemWriter.ToArray();
@@ -2033,6 +2024,33 @@ namespace DungeonRunners.Gameplay
         public bool rolledRequiresMembership;
         public bool generatedRequiresMembership;
         public List<string> itemModifiers = new List<string>();
+
+        internal GCObject CreateInventoryItem(string packetClass, string dfcClass)
+        {
+            return new GCObject
+            {
+                GCClass = packetClass,
+                DFCClass = dfcClass,
+                PresetScaleMod = hasGeneratedItemState ? null : scaleMod,
+                StoredRarity = (int)rarity,
+                StoredLevel = level > 0 ? level : RPGSettings.GetItemLevel(gcType),
+                HasGeneratedItemState = hasGeneratedItemState,
+                RolledRequiresMembership = rolledRequiresMembership,
+                GeneratedRequiresMembership = generatedRequiresMembership,
+                GeneratedItemModifiers = itemModifiers == null ? new List<string>() : new List<string>(itemModifiers)
+            };
+        }
+
+        internal uint EquipmentBuyPrice(int observerLevel, string prefix)
+        {
+            if (!hasGeneratedItemState)
+                return RPGSettings.CalculatePriceWithGoldValue(level, rarity, goldValue, prefix);
+
+            // Merchant::getBuyValue asks the item for its value, including the generated modifiers.
+            var stock = CreateInventoryItem(GCObject.GetPacketGCClassFor(gcType), "Item");
+            uint value = RPGSettings.CalculateNativeItemValue(stock, observerLevel, capToObserverLevel: false);
+            return RPGSettings.ApplyBuyModifier(value, prefix);
+        }
     }
     public enum ItemRarity
     {
@@ -2483,6 +2501,13 @@ namespace DungeonRunners.Gameplay
 
             int qualityModFixed32 = GetQualityModFixed32(rarity, prefix);
 
+            int goldValueFixed32 = (int)Math.Round(goldValue * 256);
+            long numerator = (long)goldPerLevel * adjustedLevel * goldValueFixed32 * qualityModFixed32;
+            return ApplyBuyModifier(numerator / 65536, prefix);
+        }
+
+        internal static uint ApplyBuyModifier(long price, string prefix)
+        {
             string buyModifierText = (!string.IsNullOrEmpty(prefix))
                 ? (ServerSettings.GetString(prefix + "itemBuyValueModifier", null) ?? ServerSettings.GetString("itemBuyValueModifier", null))
                 : ServerSettings.GetString("itemBuyValueModifier", null);
@@ -2492,15 +2517,8 @@ namespace DungeonRunners.Gameplay
                 ? buyModifierParsed
                 : GCDatabase.Instance.GetRequiredKnobFixed32("ItemBuyValueModifier") / 256f;
 
-            int goldValueFixed32 = (int)Math.Round(goldValue * 256);
             int buyModFixed32 = (int)Math.Round(buyMod * 256);
-
-            long numerator = (long)goldPerLevel * adjustedLevel * goldValueFixed32 * qualityModFixed32;
-            long price = numerator / 65536;
-
-            price = (price * buyModFixed32) / 256;
-
-            return (uint)Math.Max(1, price);
+            return checked((uint)Math.Max(1, price * buyModFixed32 / 256));
         }
 
         private static int GetQualityModFixed32(ItemRarity rarity, string prefix = "")

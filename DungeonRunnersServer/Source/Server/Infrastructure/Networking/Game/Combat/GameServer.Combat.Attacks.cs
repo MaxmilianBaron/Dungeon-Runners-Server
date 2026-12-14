@@ -679,6 +679,21 @@ public partial class GameServer
             Debug.LogError($"[OWNER-ACK-FOLLOWCLIENT] state=remarry conn={conn.ConnId} tick={_combatTick} positionFixed=({fixedX},{fixedY},{fixedZ}) headingFixed={headingFixed} actionActive={conn.UnitFollowClientActionActive} clientControl={conn.UnitFollowClientClientControlEnabled} followingClient={conn.UnitFollowClientFollowingClient} source={source} sourceFunction=UnitBehavior::onActionStopped@0x005205E0->UnitBehavior::RemarryClientToLogicalMovement@0x00520890->UnitBehavior::FollowClient@0x005202F0");
         }
 
+        private bool IsCastingAtRemovedTarget(RRConnection conn)
+        {
+            return conn != null && conn.HasActiveUseTarget && conn.ActiveUseTargetFlags >= 100
+                && TryGetActiveSkillBusyUntilTick(conn, conn.ActiveUseTargetComponentId, conn.ActiveUseTargetFlags, out _);
+        }
+
+        private void ReleaseKilledTarget(RRConnection conn, string source)
+        {
+            // Damage can kill the target at the trigger frame. UseTarget still owns
+            // the mover until the active skill finishes its remaining frames.
+            if (IsCastingAtRemovedTarget(conn))
+                return;
+            ClearUseTargetAndReleaseControl(conn, source, sendClientControlReset: true, requireActiveUseTargetForReset: true);
+        }
+
         private void ClearUseTargetAndReleaseControl(RRConnection conn, string source = "unknown", ushort componentId = 0, bool sendClientControlReset = true, bool requireActiveUseTargetForReset = false, bool preserveActiveWeaponChild = false)
         {
             if (conn == null) return;
@@ -889,7 +904,7 @@ public partial class GameServer
         private void UpdatePlayerUseTargetBehaviorChild(uint playerEntityId, uint simulationTick)
         {
             RRConnection conn = FindConnectionByAvatarEntityId(playerEntityId);
-            if (conn?.Knockback.Active == true) return;
+            if (conn?.Knockback.BlocksActions == true) return;
             bool hadCurrentAction = conn != null && conn.HasActiveUseTarget;
             if (hadCurrentAction)
             {
@@ -1899,7 +1914,7 @@ public partial class GameServer
                     }
                     CombatRuntime.Instance.CancelMonsterPendingAttack(target, $"{tag}-weapon-kill");
                     if (IsUseTargetingMonster(conn, target))
-                        ClearUseTargetAndReleaseControl(conn, $"{tag}-weapon-kill", sendClientControlReset: true, requireActiveUseTargetForReset: true);
+                        ReleaseKilledTarget(conn, $"{tag}-weapon-kill");
                     return;
                 }
             }
@@ -2054,7 +2069,7 @@ public partial class GameServer
                 }
                 CombatRuntime.Instance.CancelMonsterPendingAttack(target, $"{tag}-kill");
                 if (IsUseTargetingMonster(conn, target))
-                    ClearUseTargetAndReleaseControl(conn, $"{tag}-kill", sendClientControlReset: true, requireActiveUseTargetForReset: true);
+                    ReleaseKilledTarget(conn, $"{tag}-kill");
                 return;
             }
         }

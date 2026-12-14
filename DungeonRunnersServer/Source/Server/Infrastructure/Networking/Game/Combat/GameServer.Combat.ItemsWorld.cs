@@ -65,6 +65,63 @@ public partial class GameServer
                 Debug.LogError($"[PICKUP] state=committed phase=world-remove-mismatch source={source ?? "unknown"} entity=0x{entityId:X4} dbId={expected?.DbId ?? 0}");
         }
 
+        private static byte[] BuildGoldPickup(uint amount)
+        {
+            var gold = new LEWriter();
+            gold.WriteByte(0x20);
+            gold.WriteUInt32(amount);
+            gold.WriteByte(0x00);
+            gold.WriteUInt32(0);
+            gold.WriteByte(0x01);
+            return gold.ToArray();
+        }
+
+        private sealed record PickupPosition(int X, int Y);
+        private readonly ConditionalWeakTable<byte[], PickupPosition> _pickupPositions = new();
+
+        // Item state belongs to the committed pickup. Each component's HP belongs
+        // to the simulation step immediately preceding the outgoing message.
+        internal bool QueuePickupUpdate(RRConnection conn, ushort behaviorId, ushort dropId,
+            byte responseId, byte sessionId, bool includeActivation, ushort containerId,
+            int dropX, int dropY, byte[] containerUpdate, Func<RRConnection, LEWriter, bool> writeSynch)
+        {
+            ushort componentId = includeActivation || containerId == 0 ? behaviorId : containerId;
+            return QueueSimulationComponentUpdate(conn, componentId, () =>
+            {
+                var writer = new LEWriter();
+                if (includeActivation)
+                {
+                    byte[] activation = BuildActivationResponse(conn, behaviorId, dropId, responseId, sessionId, writeSynch);
+                    if (activation.Length == 0) return Array.Empty<byte>();
+                    writer.WriteBytes(activation);
+                }
+
+                writer.WriteByte(0x05);
+                writer.WriteUInt16(dropId);
+                if (containerId != 0)
+                {
+                    if (containerUpdate[0] == 0x1E)
+                    {
+                        writer.WriteByte(0x35);
+                        writer.WriteUInt16(containerId);
+                        writer.WriteByte(0x29);
+                        if (!writeSynch(conn, writer)) return Array.Empty<byte>();
+                    }
+                    writer.WriteByte(0x35);
+                    writer.WriteUInt16(containerId);
+                    writer.WriteBytes(containerUpdate);
+                    if (!writeSynch(conn, writer)) return Array.Empty<byte>();
+                }
+
+                // The live drop is gone before Activate runs. Keep its position with
+                // this exact message so a reused entity ID cannot change the facing.
+                byte[] message = writer.ToArray();
+                if (includeActivation)
+                    _pickupPositions.Add(message, new PickupPosition(dropX, dropY));
+                return message;
+            });
+        }
+
         private void HandleItemPickup(RRConnection conn, ushort componentId, ushort targetEntityID, byte responseId, byte sessionID)
         {
             if (_droppedItems.TryGetValue(targetEntityID, out var goldCheck) && goldCheck.GoldAmount > 0)
@@ -101,23 +158,8 @@ public partial class GameServer
                     Debug.LogError($"[PICKUP] state=failed phase=gold-transaction target=0x{targetEntityID:X4}");
                     return;
                 }
-                var goldWriter = new LEWriter();
-                goldWriter.WriteByte(0x07);
-                goldWriter.WriteByte(0x05);
-                goldWriter.WriteUInt16(targetEntityID);
-                if (conn.UnitContainerId != 0)
-                {
-                    goldWriter.WriteByte(0x35);
-                    goldWriter.WriteUInt16(conn.UnitContainerId);
-                    goldWriter.WriteByte(0x20);
-                    goldWriter.WriteUInt32(goldPickupAmount);
-                    goldWriter.WriteByte(0x00);
-                    goldWriter.WriteUInt32(0x00000000);
-                    goldWriter.WriteByte(0x01);
-                    WritePlayerEntitySynch(conn, goldWriter);
-                }
-                goldWriter.WriteByte(0x06);
-                SendToClient(conn, goldWriter.ToArray());
+                QueuePickupUpdate(conn, componentId, targetEntityID, responseId, sessionID, false,
+                    conn.UnitContainerId, preInfo.PosFixedX, preInfo.PosFixedY, BuildGoldPickup(goldPickupAmount), WritePlayerEntitySynch);
                 foreach (var other in GetConnectionInsertionOrderSnapshot())
                 {
                     if (other == conn || !other.IsSpawned || !DroppedItemMatchesConnection(other, preInfo)) continue;
@@ -168,37 +210,12 @@ public partial class GameServer
             Debug.LogError($"[PICKUP] unitBehaviorId=0x{componentId:X4}");
             Debug.LogError($"[PICKUP] unitContainerId=0x{unitContainerId:X4}");
 
-            var writer = new LEWriter();
-            writer.WriteByte(0x07);
-
-            writer.WriteByte(0x35);
-            writer.WriteUInt16(componentId);
-            writer.WriteByte(0x01);
-            writer.WriteByte(responseId);
-            writer.WriteByte(0x06);
-            writer.WriteByte(sessionID);
-            writer.WriteUInt16(targetEntityID);
-            WritePlayerEntitySynch(conn, writer);
-            Debug.LogError($"[PICKUP]  Wrote Activate response");
-
-            writer.WriteByte(0x05);
-            writer.WriteUInt16(targetEntityID);
-            Debug.LogError($"[PICKUP]  Wrote Remove entity {targetEntityID}");
-
-            writer.WriteByte(0x35);
-            writer.WriteUInt16(unitContainerId);
-            writer.WriteByte(0x28);
+            var cursor = new LEWriter();
+            cursor.WriteByte(0x28);
             int pickupLevel = item.StoredLevel >= 0 ? item.StoredLevel : Math.Max(1, item.GetItemRequiredLevel());
-            item.WriteItemData(writer, 0, 0, 0, (byte)Math.Clamp(droppedQty, 1, byte.MaxValue), pickupLevel);
-            WritePlayerEntitySynch(conn, writer);
-
-            writer.WriteByte(0x06);
-
-            byte[] packet = writer.ToArray();
-            Debug.LogError($"[PICKUP] packetBytes={packet.Length}");
-            Debug.LogError($"[PICKUP] hex={BitConverter.ToString(packet)}");
-
-            SendToClient(conn, packet);
+            item.WriteItemData(cursor, 0, 0, 0, (byte)Math.Clamp(droppedQty, 1, byte.MaxValue), pickupLevel);
+            QueuePickupUpdate(conn, componentId, targetEntityID, responseId, sessionID, true,
+                unitContainerId, preInfo.PosFixedX, preInfo.PosFixedY, cursor.ToArray(), WritePlayerEntitySynch);
 
             foreach (var other in GetConnectionInsertionOrderSnapshot())
             {
@@ -260,31 +277,8 @@ public partial class GameServer
 
                 string connId2 = conn.ConnId.ToString();
                 ushort unitContainerId2 = GetUnitContainerComponentId(connId2);
-                var gw = new LEWriter();
-                gw.WriteByte(0x07);
-                if (includeActivateResponse)
-                {
-                    gw.WriteByte(0x35);
-                    gw.WriteUInt16(componentId);
-                    gw.WriteByte(0x01);
-                    gw.WriteByte(responseId);
-                    gw.WriteByte(0x06); gw.WriteByte(sessionID); gw.WriteUInt16(targetEntityID); WritePlayerEntitySynch(conn, gw);
-                }
-                gw.WriteByte(0x05);
-                gw.WriteUInt16(targetEntityID);
-                if (unitContainerId2 != 0)
-                {
-                    gw.WriteByte(0x35);
-                    gw.WriteUInt16(unitContainerId2);
-                    gw.WriteByte(0x20);
-                    gw.WriteUInt32(goldAmount);
-                    gw.WriteByte(0x00);
-                    gw.WriteUInt32(0x00000000);
-                    gw.WriteByte(0x01);
-                    WritePlayerEntitySynch(conn, gw);
-                }
-                gw.WriteByte(0x06);
-                SendToClient(conn, gw.ToArray());
+                QueuePickupUpdate(conn, componentId, targetEntityID, responseId, sessionID, includeActivateResponse,
+                    unitContainerId2, pickupInfo.PosFixedX, pickupInfo.PosFixedY, BuildGoldPickup(goldAmount), WritePlayerEntitySynch);
                 foreach (var other in GetConnectionInsertionOrderSnapshot())
                 {
                     if (other == conn || !other.IsSpawned || !DroppedItemMatchesConnection(other, pickupInfo)) continue;
@@ -339,31 +333,12 @@ public partial class GameServer
                         }
                         CompleteDroppedItemAcquisition(targetEntityID, pickupInfo, "item-pickup-stack-merge");
 
-                        var mWriter = new LEWriter();
-                        mWriter.WriteByte(0x07);
-
-                        if (includeActivateResponse)
-                        {
-                            mWriter.WriteByte(0x35);
-                            mWriter.WriteUInt16(componentId);
-                            mWriter.WriteByte(0x01);
-                            mWriter.WriteByte(responseId);
-                            mWriter.WriteByte(0x06); mWriter.WriteByte(sessionID); mWriter.WriteUInt16(targetEntityID); WritePlayerEntitySynch(conn, mWriter);
-                        }
-
-                        mWriter.WriteByte(0x05);
-                        mWriter.WriteUInt16(targetEntityID);
-
-                        mWriter.WriteByte(0x35);
-                        mWriter.WriteUInt16(unitContainerId);
-                        mWriter.WriteByte(0x22);
-                        mWriter.WriteUInt32(existingSlot);
-                        mWriter.WriteByte((byte)(newCount > 255 ? 255 : newCount));
-                        WritePlayerEntitySynch(conn, mWriter);
-
-                        mWriter.WriteByte(0x06);
-
-                        SendToClient(conn, mWriter.ToArray());
+                        var stack = new LEWriter();
+                        stack.WriteByte(0x22);
+                        stack.WriteUInt32(existingSlot);
+                        stack.WriteByte((byte)Math.Min(newCount, 255));
+                        QueuePickupUpdate(conn, componentId, targetEntityID, responseId, sessionID, includeActivateResponse,
+                            unitContainerId, pickupInfo.PosFixedX, pickupInfo.PosFixedY, stack.ToArray(), WritePlayerEntitySynch);
 
                         foreach (var other in GetConnectionInsertionOrderSnapshot())
                         {
@@ -391,18 +366,8 @@ public partial class GameServer
                 Debug.LogError($"[PICKUP-RC] Inventory full - leaving item on ground");
                 ReleaseDroppedItemAcquisition(targetEntityID);
                 SendSystemMessage(conn, "Your inventory is full!");
-                var fullWriter = new LEWriter();
-                fullWriter.WriteByte(0x07);
                 if (includeActivateResponse)
-                {
-                    fullWriter.WriteByte(0x35);
-                    fullWriter.WriteUInt16(componentId);
-                    fullWriter.WriteByte(0x01);
-                    fullWriter.WriteByte(responseId);
-                    fullWriter.WriteByte(0x06); fullWriter.WriteByte(sessionID); fullWriter.WriteUInt16(targetEntityID); WritePlayerEntitySynch(conn, fullWriter);
-                }
-                fullWriter.WriteByte(0x06);
-                SendToClient(conn, fullWriter.ToArray());
+                    QueueActivationResponse(conn, componentId, targetEntityID, responseId, sessionID, WritePlayerEntitySynch);
                 return;
             }
 
@@ -424,46 +389,13 @@ public partial class GameServer
             }
             CompleteDroppedItemAcquisition(targetEntityID, pickupInfo, "item-pickup-inventory");
 
-            var writer = new LEWriter();
-            writer.WriteByte(0x07);
-
-            if (includeActivateResponse)
-            {
-                writer.WriteByte(0x35);
-                writer.WriteUInt16(componentId);
-                writer.WriteByte(0x01);
-                writer.WriteByte(responseId);
-                writer.WriteByte(0x06); writer.WriteByte(sessionID); writer.WriteUInt16(targetEntityID); WritePlayerEntitySynch(conn, writer);
-            }
-
-            writer.WriteByte(0x05);
-            writer.WriteUInt16(targetEntityID);
-
-            writer.WriteByte(0x35);
-            writer.WriteUInt16(unitContainerId);
-            writer.WriteByte(0x29);
-            WritePlayerEntitySynch(conn, writer);
-
-            writer.WriteByte(0x35);
-            writer.WriteUInt16(unitContainerId);
-            writer.WriteByte(0x1E);
-            writer.WriteByte(0x0B);
-
-            string gcCheck = item.GCClass.ToLower();
+            var inventory = new LEWriter();
+            inventory.WriteByte(0x1E);
+            inventory.WriteByte(0x0B);
             int itemLevel = item.StoredLevel >= 0 ? item.StoredLevel : Math.Max(1, item.GetItemRequiredLevel());
-            item.WriteInitForInventory(writer, (byte)slotX, (byte)slotY, trackingSlot, itemLevel, (byte)Math.Clamp(droppedQty, 1, byte.MaxValue));
-            WritePlayerEntitySynch(conn, writer);
-
-            writer.WriteByte(0x06);
-
-            byte[] packet = writer.ToArray();
-            Debug.LogError($"[PICKUP-RC] packetBytes={packet.Length}");
-            if (gcCheck.Contains("skillbook") || gcCheck.Contains("voucher"))
-            {
-                Debug.LogError($"[PICKUP-RC] item={item.GCClass} gcPacket={GCObject.GetPacketGCClassFor(gcCheck)} trackingSlot={trackingSlot} slot=({slotX},{slotY}) qty={droppedQty}");
-                Debug.LogError($"[PICKUP-RC] hex={BitConverter.ToString(packet)}");
-            }
-            SendToClient(conn, packet);
+            item.WriteInitForInventory(inventory, (byte)slotX, (byte)slotY, trackingSlot, itemLevel, (byte)Math.Clamp(droppedQty, 1, byte.MaxValue));
+            QueuePickupUpdate(conn, componentId, targetEntityID, responseId, sessionID, includeActivateResponse,
+                unitContainerId, pickupInfo.PosFixedX, pickupInfo.PosFixedY, inventory.ToArray(), WritePlayerEntitySynch);
 
             foreach (var other in GetConnectionInsertionOrderSnapshot())
             {
@@ -851,24 +783,9 @@ public partial class GameServer
         private void QueueDroppedItemActivateResponse(RRConnection conn, ushort componentId, ushort targetEntityId, byte responseId, byte sessionId)
         {
             conn.MessageQueue.EnqueueDeferred(
-                () => BuildDroppedItemActivateResponse(conn, componentId, targetEntityId, responseId, sessionId),
+                () => BuildActivationResponse(conn, componentId, targetEntityId, responseId, sessionId, WritePlayerEntitySynch),
                 retryOnEmpty: true,
                 componentId: componentId);
-        }
-
-        private byte[] BuildDroppedItemActivateResponse(RRConnection conn, ushort componentId, ushort targetEntityId, byte responseId, byte sessionId)
-        {
-            var writer = new LEWriter();
-            writer.WriteByte(0x35);
-            writer.WriteUInt16(componentId);
-            writer.WriteByte(0x01);
-            writer.WriteByte(responseId);
-            writer.WriteByte(0x06);
-            writer.WriteByte(sessionId);
-            writer.WriteUInt16(targetEntityId);
-            if (!WritePlayerEntitySynch(conn, writer))
-                return Array.Empty<byte>();
-            return writer.ToArray();
         }
 
         private uint _lastMatchmakingTick;

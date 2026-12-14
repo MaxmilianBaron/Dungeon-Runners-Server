@@ -1441,10 +1441,13 @@ public partial class CombatRuntime
             return BeginMonsterRuntimeAttackAction(monster, target, false, "AttackTarget2::States@0x00523DA0");
         }
 
-        private void PrepareMonsterSearchAttackTargetActionUse(Monster monster)
+        internal void OnAttackPositionReached(Monster monster)
         {
             if (monster == null || !monster.IsAlive)
                 return;
+
+            // A valid attack position stops the unit mover, including any path inherited from wandering.
+            StopMonsterMoving(monster);
             if (!TryGetCombatTarget(monster.TargetId, out CombatTarget target) || target == null || !target.IsAlive)
                 return;
             if (monster.LocalAttackActionUsePending && monster.LocalAttackActionUseSuppressPacket)

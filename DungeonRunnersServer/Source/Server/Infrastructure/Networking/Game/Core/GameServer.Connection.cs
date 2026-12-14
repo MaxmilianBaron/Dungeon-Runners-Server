@@ -986,7 +986,7 @@ namespace DungeonRunners.Networking
 
             byte relayMoveCount = moveCount;
             byte[] relayData = rawMoveData;
-            if (!TryNormalizePeerUnitMoverUpdateData(relayMoveCount, relayData, out relayMoveCount, out relayData)) return;
+            if (!TryNormalizeUnitMoverUpdateData(relayMoveCount, relayData, out relayMoveCount, out relayData)) return;
             bool targetApproachRelay = IsClientDrivenTargetApproachActive(conn) || fromTargetBridge;
 
             foreach (RRConnection other in GetConnectionInsertionOrderSnapshot())

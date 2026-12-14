@@ -176,6 +176,15 @@ namespace DungeonRunners.Combat
             return (turnRateDegrees << 8) / 30;
         }
 
+        // UpdateSteering arms the counter on the first blocked sample and
+        // requests another path after fifteen more consecutive blocked samples.
+        internal static byte UpdatePathRetry(byte countdown, bool reachable, out bool retry)
+        {
+            retry = !reachable && countdown == 1;
+            if (reachable) return 0;
+            return countdown == 0 ? (byte)15 : (byte)(countdown - 1);
+        }
+
         public static int CacheSteeringArrivalDistance(int effectiveSpeedF32, int turnRatePerSecondF32)
         {
             if (turnRatePerSecondF32 == 0) return 0xC35000;

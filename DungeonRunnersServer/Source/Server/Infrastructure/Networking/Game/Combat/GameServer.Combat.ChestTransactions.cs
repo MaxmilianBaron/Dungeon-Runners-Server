@@ -425,24 +425,9 @@ namespace DungeonRunners.Networking
             byte sessionId,
             WorldEntityData chest)
         {
-            var ackMessage = new LEWriter();
-            ackMessage.WriteByte(0x35);
-            ackMessage.WriteUInt16(componentId);
-            ackMessage.WriteByte(0x01);
-            ackMessage.WriteByte(responseId);
-            ackMessage.WriteByte(0x06);
-            ackMessage.WriteByte(sessionId);
-            ackMessage.WriteUInt16(targetEntityId);
-            WritePlayerEntitySynch(conn, ackMessage);
-            conn.MessageQueue.Enqueue(ackMessage.ToArray());
+            QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "CHEST");
 
-            var nonCombatInteractiveMessage = new LEWriter();
-            nonCombatInteractiveMessage.WriteByte(0x03);
-            nonCombatInteractiveMessage.WriteUInt16(targetEntityId);
-            nonCombatInteractiveMessage.WriteByte(0x0A);
-            nonCombatInteractiveMessage.WriteUInt32(0x00000000);
-            WriteNonCombatInteractiveEntitySynchInfo(nonCombatInteractiveMessage, chest.GCType);
-            conn.MessageQueue.Enqueue(nonCombatInteractiveMessage.ToArray());
+            QueueInteractiveActivation(conn, targetEntityId, chest.GCType);
         }
 
         private void SendCommittedWorldChestDrops(RRConnection conn, WorldChestActivationPlan plan, bool questDrops)

@@ -1819,16 +1819,7 @@ namespace DungeonRunners.Networking
             Debug.LogError($"[TELEPORTER] {teleporter.Label} -> {teleporter.TargetZone} ({teleporter.TargetSpawn})");
             conn.SessionID = sessionId;
 
-            var teleporterActivationMessage = new LEWriter();
-            teleporterActivationMessage.WriteByte(0x35);
-            teleporterActivationMessage.WriteUInt16(componentId);
-            teleporterActivationMessage.WriteByte(0x01);
-            teleporterActivationMessage.WriteByte(responseId);
-            teleporterActivationMessage.WriteByte(0x06);
-            teleporterActivationMessage.WriteByte(sessionId);
-            teleporterActivationMessage.WriteUInt16(targetEntityId);
-            WritePlayerEntitySynch(conn, teleporterActivationMessage);
-            conn.MessageQueue.Enqueue(teleporterActivationMessage.ToArray());
+            QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "TELEPORTER");
             HandleQuestWorldEntityActivation(conn, teleporter);
 
             if (!string.IsNullOrEmpty(teleporter.TargetZone))

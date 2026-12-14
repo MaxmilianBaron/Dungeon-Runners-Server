@@ -88,6 +88,22 @@ namespace DungeonRunners.Combat.Behavior
             }
         }
 
+        // The dispatching message has already been unlinked. Only replace a queued
+        // timer, leaving the repeat of the current delivery intact.
+        internal void ReplaceRepeatingMessage(int id, int interval)
+        {
+            for (int i = 0; i < _messages.Count; i++)
+            {
+                Message queued = _messages[i];
+                if (!queued.Consumed && queued.Id == id && queued.Param == 0xffff)
+                {
+                    _messages.RemoveAt(i);
+                    break;
+                }
+            }
+            SendMessageA(id, interval, interval);
+        }
+
         public int GetMessageETA(int id, int param = 0xffff)
         {
             for (int messageIndex = 0; messageIndex < _messages.Count; messageIndex++)
@@ -116,6 +132,9 @@ namespace DungeonRunners.Combat.Behavior
         }
 
         public void DeliverMessages(Action<int, int> onMessage)
+            => DeliverMessages(onMessage, static (callback, id, param) => callback?.Invoke(id, param));
+
+        internal void DeliverMessages<T>(T context, Action<T, int, int> onMessage)
         {
             if (_messages.Count == 0)
                 return;
@@ -126,7 +145,7 @@ namespace DungeonRunners.Combat.Behavior
                 Message message = _messages[0];
                 _messages.RemoveAt(0);
                 if (!message.Consumed)
-                    onMessage?.Invoke(message.Id, message.Param);
+                    onMessage(context, message.Id, message.Param);
                 if (resetGeneration != _resetGeneration)
                     return;
                 if (message.Interval != 0)

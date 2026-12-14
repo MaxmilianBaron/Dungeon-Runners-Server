@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using DungeonRunners.Combat;
+using DungeonRunners.Combat.Behavior;
 using DungeonRunners.Core;
 using DungeonRunners.Data;
 using DungeonRunners.Engine;
@@ -51,13 +52,14 @@ namespace DungeonRunners.Networking
             public int FixedY;
             public int FixedZ;
             public int HeadingFixed;
-            public int BlingCounter;
+            public readonly StateMachine Timers = new StateMachine();
+            public int BlingCounter => Timers.Clock;
             public int BlingState = -1;
             public int BlingPreviousState = -1;
-            public int SearchDue;
+            public int SearchDue => BlingCounter + Timers.GetMessageETA(SearchMessage);
             public int SearchRepeat;
             public ulong SearchMessageOrder;
-            public int FidgetDue;
+            public int FidgetDue => BlingCounter + Timers.GetMessageETA(FidgetMessage);
             public int FidgetRepeat;
             public ulong FidgetMessageOrder;
             public ulong NextOuterMessageOrder;
@@ -68,7 +70,6 @@ namespace DungeonRunners.Networking
             public int FollowRepeat;
             public uint FollowStartedTick;
             public uint FollowMoverAdmissionTick = uint.MaxValue;
-            public bool FollowMoverTranslated;
             public bool FollowMoving;
             public bool FollowMoverMovingThisFrame;
             public int FollowMoverMode = 1;
@@ -84,6 +85,7 @@ namespace DungeonRunners.Networking
             public uint FollowPathReadyTick;
             public readonly List<(int FixedX, int FixedY)> FollowPathFixed = new List<(int FixedX, int FixedY)>();
             public int FollowPathIndex;
+            public byte PathRetryCountdown;
             public uint FollowTargetSnapshotTick = uint.MaxValue;
             public int FollowTargetSnapshotFixedX;
             public int FollowTargetSnapshotFixedY;
@@ -136,9 +138,9 @@ namespace DungeonRunners.Networking
         }
 
         private const int Fixed8 = 0x100;
-        private const int BlingSearchInitial = 30;
+        internal const int SearchMessage = 0x23;
+        private const int FidgetMessage = 0x0C;
         private const int BlingSearchRepeat = 30;
-        private const int BlingRetrieveSearchInitial = 15;
         private const int BlingRetrieveSearchRepeat = 15;
         private const int BlingFidgetBaseTicks = 2 * 30;
         private const int BlingFidgetVariableSeconds = 7;
@@ -524,30 +526,13 @@ namespace DungeonRunners.Networking
                 TickRetrieve(server, state, simulationTick);
             else if (!state.ConvertRequested && !state.ConvertActive && state.FollowStartedTick != simulationTick)
                 TickFollow(state, rng, simulationTick);
-            state.BlingCounter++;
-            bool searchDue = state.BlingCounter == state.SearchDue;
-            bool fidgetDue = state.BlingCounter == state.FidgetDue;
-            if (searchDue && fidgetDue)
+            state.Timers.DeliverMessages((server, state, rng, simulationTick), static (context, id, _) =>
             {
-                if (state.SearchMessageOrder < state.FidgetMessageOrder)
-                {
-                    DispatchSearch(server, state, rng, simulationTick);
-                    DispatchFidget(state, rng, simulationTick);
-                }
-                else
-                {
-                    DispatchFidget(state, rng, simulationTick);
-                    DispatchSearch(server, state, rng, simulationTick);
-                }
-            }
-            else if (searchDue)
-            {
-                DispatchSearch(server, state, rng, simulationTick);
-            }
-            else if (fidgetDue)
-            {
-                DispatchFidget(state, rng, simulationTick);
-            }
+                if (id == SearchMessage)
+                    DispatchSearch(context.server, context.state, context.rng, context.simulationTick);
+                else if (id == FidgetMessage)
+                    DispatchFidget(context.state, context.rng, context.simulationTick);
+            });
             BlingGnomeRuntime.Instance.AdvanceGnomeUnit(state.EntityId);
         }
 
@@ -768,10 +753,7 @@ namespace DungeonRunners.Networking
                 state.AnimationFramesRemaining--;
             if (state.AnimationFramesRemaining != 0)
                 return;
-            if (state.FollowMoving && state.FollowMoverTranslated)
-                SetMovementAnimation(state);
-            else
-                SetIdleAnimation(state);
+            SetIdleAnimation(state);
         }
 
         private static void Initialize(State state, MersenneTwister rng, uint simulationTick)
@@ -779,14 +761,14 @@ namespace DungeonRunners.Networking
             int beforeIdle = rng.CallsSinceReseed;
             uint idleRaw = RngLedger.Generate(rng, "room", "BlingGnomeBehavior::States:state0-idle-delay", $"{state.InstanceKey}:entity={state.EntityId}");
             int fidgetSeconds = 2 + (int)(idleRaw % BlingFidgetVariableSeconds);
-            state.BlingCounter = 0;
+            state.Timers.Reset();
             state.BlingPreviousState = 0;
             state.BlingState = 5;
-            state.SearchDue = BlingSearchInitial + 1;
+            state.Timers.SendMessageA(SearchMessage, BlingSearchRepeat, BlingSearchRepeat);
             state.SearchRepeat = BlingSearchRepeat;
             state.SearchMessageOrder = ++state.NextOuterMessageOrder;
             state.FidgetRepeat = fidgetSeconds * 30;
-            state.FidgetDue = state.FidgetRepeat + 1;
+            state.Timers.SendMessageA(FidgetMessage, state.FidgetRepeat, state.FidgetRepeat);
             state.FidgetMessageOrder = ++state.NextOuterMessageOrder;
             state.FollowCounter = 0;
             state.FollowPreviousState = -1;
@@ -826,6 +808,8 @@ namespace DungeonRunners.Networking
             {
                 state.FollowDue += state.FollowRepeat;
                 DeliverFollowMessage(state, rng, simulationTick);
+                if (ServerDiagnostics.IsEnabled("verboseSynchLogging"))
+                    Debug.LogError($"[GNOME-FOLLOW] entity={state.EntityId} tick={simulationTick} pos=({state.FixedX},{state.FixedY}) owner=({OwnerFixedX(state)},{OwnerFixedY(state)}) moving={OwnerMovingThisFrame(state)} mode={state.FollowMoverMode} speed={state.FollowSpeedMod} angle={state.FollowDirectionHeadingFixed} state={state.FollowState}");
             }
             MoveFollow(state, simulationTick);
         }
@@ -994,7 +978,6 @@ namespace DungeonRunners.Networking
             state.FollowMoving = true;
             state.FollowMoverMode = FollowMoverModePoint;
             state.FollowMoverAdmissionTick = simulationTick;
-            state.FollowMoverTranslated = false;
             BeginFollowPath(state, simulationTick);
             Debug.LogError($"[RNG-BLING] entity={state.EntityId} tick={simulationTick} event=follow-reposition rawHeading=0x{headingRaw:X8} rawRadius=0x{radiusRaw:X8} pos={before}->{rng.CallsSinceReseed} heading={headingDegrees} requestedDistanceFixed={requestedDistanceFixed} actualDistanceFixed={actualDistanceFixed} radiusDraws={radiusDraws} target=({targetX},{targetY}) sourceFunction=Follow::PickRandomNearbyPoint@0x00527D30 draws={rng.CallsSinceReseed - before}");
         }
@@ -1015,6 +998,7 @@ namespace DungeonRunners.Networking
             state.FollowPathRequestMap = null;
             state.FollowPathFixed.Clear();
             state.FollowPathIndex = 0;
+            state.PathRetryCountdown = 0;
         }
 
         internal bool ResetRoomEpochMover(uint entityId, string instanceKey, uint simulationTick)
@@ -1046,6 +1030,8 @@ namespace DungeonRunners.Networking
         private static void BeginFollowPath(State state, uint simulationTick, (int FixedX, int FixedY)? terminal = null)
         {
             ClearFollowPath(state);
+            // A pending path request does not translate on its admission frame.
+            state.FollowMoverMovingThisFrame = false;
             PathMap pathMap = ResolvePathMap(state);
             state.FollowPathRequestMap = pathMap;
             state.FollowPathRequestInstanceKey = state.InstanceKey;
@@ -1128,6 +1114,7 @@ namespace DungeonRunners.Networking
             state.FollowPathFixed.Clear();
             state.FollowPathFixed.AddRange(fixedPath);
             state.FollowPathIndex = 0;
+            state.PathRetryCountdown = 0;
             state.FollowPathReadyTick = simulationTick;
             if (fixedPath.Count == 0)
                 StopFollowMover(state);
@@ -1170,76 +1157,8 @@ namespace DungeonRunners.Networking
             {
                 if (state.FollowPathRequestId > 0)
                     return;
-                if (state.FollowPathIndex >= state.FollowPathFixed.Count)
-                {
-                    StopFollowMover(state);
-                    return;
-                }
-                while (state.FollowPathIndex < state.FollowPathFixed.Count)
-                {
-                    (int FixedX, int FixedY) waypoint = state.FollowPathFixed[state.FollowPathIndex];
-                    if (waypoint.FixedX != state.FixedX || waypoint.FixedY != state.FixedY)
-                        break;
-                    state.FollowPathIndex++;
-                }
-                if (state.FollowPathIndex >= state.FollowPathFixed.Count)
-                {
-                    StopFollowMover(state);
-                    return;
-                }
-                (int FixedX, int FixedY) target = state.FollowPathFixed[state.FollowPathIndex];
-                int beforePathIndex = state.FollowPathIndex;
-                int beforePathCount = state.FollowPathFixed.Count;
-                bool lookaheadAdvanced = false;
-                if (pathMap != null && state.FollowPathIndex + 1 < state.FollowPathFixed.Count)
-                {
-                    (int FixedX, int FixedY) nextWaypoint = state.FollowPathFixed[state.FollowPathIndex + 1];
-                    if (!pathMap.CastGroundRayBlockedFixed(state.FixedX, state.FixedY, nextWaypoint.FixedX, nextWaypoint.FixedY))
-                    {
-                        state.FollowPathIndex++;
-                        target = nextWaypoint;
-                        lookaheadAdvanced = true;
-                    }
-                }
-                int targetX = target.FixedX;
-                int targetY = target.FixedY;
-                int beforeFixedX = state.FixedX;
-                int beforeFixedY = state.FixedY;
-                int beforeFixedZ = state.FixedZ;
-                long targetDeltaX = (long)targetX - state.FixedX;
-                long targetDeltaY = (long)targetY - state.FixedY;
-                long targetDistanceSquared = targetDeltaX * targetDeltaX + targetDeltaY * targetDeltaY;
-                bool arrived = targetDistanceSquared <= (long)followStepFixed * followStepFixed
-                    && targetDistanceSquared <= (long)followStopRadiusFixed * followStopRadiusFixed;
-                int nextX;
-                int nextY;
-                int nextHeading;
-                if (arrived)
-                {
-                    nextX = targetX;
-                    nextY = targetY;
-                    nextHeading = state.HeadingFixed;
-                    if (state.FollowPathIndex + 1 < state.FollowPathFixed.Count)
-                    {
-                        int desiredHeading = UnitMover.VectorToHeadingFixed((int)targetDeltaX, (int)targetDeltaY);
-                        nextHeading = UnitMover.InterpolateHeading(state.HeadingFixed, desiredHeading, FollowTurnRateFixed);
-                    }
-                }
-                else
-                {
-                    UnitMover.StepTowardFixedHeading(state.FixedX, state.FixedY, state.HeadingFixed, targetX, targetY, followStepFixed, FollowTurnRateFixed, out nextX, out nextY, out nextHeading, out _);
-                }
-                state.FollowMoverMovingThisFrame = nextX != beforeFixedX || nextY != beforeFixedY;
-                UnitMover.ResolveMovement(pathMap, state.FixedX, state.FixedY, state.FixedZ, nextX, nextY, out state.FixedX, out state.FixedY, out state.FixedZ);
-                state.HeadingFixed = nextHeading;
-                ApplyMovementAnimationAfterTranslation(state, beforeFixedX, beforeFixedY, beforeFixedZ);
-                if (arrived)
-                {
-                    state.FollowPathIndex++;
-                    if (state.FollowPathIndex >= state.FollowPathFixed.Count)
-                        StopFollowMover(state);
-                }
-                Debug.LogError($"[GNOME-MOVETOPOINT-STEP] entity={state.EntityId} tick={simulationTick} pathIndex={beforePathIndex}->{state.FollowPathIndex} pathCount={beforePathCount} stopRadius={followStopRadiusFixed} lookahead={lookaheadAdvanced} start=({beforeFixedX},{beforeFixedY},{beforeFixedZ}) target=({targetX},{targetY}) candidate=({nextX},{nextY}) result=({state.FixedX},{state.FixedY},{state.FixedZ}) arrived={arrived} moving={state.FollowMoving} sourceFunction=UnitMover::UpdateSteering@0x00536380->UnitMover::MoveUnit@0x005366C0");
+                AdvancePath(state, pathMap, state.FollowPathFixed, ref state.FollowPathIndex,
+                    followStepFixed, followStopRadiusFixed, simulationTick);
             }
             else
             {
@@ -1248,32 +1167,103 @@ namespace DungeonRunners.Networking
             BlingGnomeRuntime.Instance.UpdateGnomeLockstepPose(state.Owner.ConnId, state.EntityId, state.FixedX, state.FixedY, state.FixedZ, state.HeadingFixed);
         }
 
+        private static void AdvancePath(State state, PathMap pathMap, List<(int FixedX, int FixedY)> path,
+            ref int index, int step, int stopRadius, uint simulationTick)
+        {
+            int x = state.FixedX, y = state.FixedY, z = state.FixedZ;
+            while (index < path.Count && DistanceSqFixed8(x, y, path[index].FixedX, path[index].FixedY) == 0)
+                index++;
+            if (index >= path.Count)
+            {
+                StopFollowMover(state);
+                return;
+            }
+
+            int before = index;
+            int count = path.Count;
+            var target = path[index];
+            bool reachable = pathMap != null && pathMap.CanReachPointFixed(x, y, target.FixedX, target.FixedY);
+            state.PathRetryCountdown = UnitMover.UpdatePathRetry(state.PathRetryCountdown, reachable, out bool retry);
+            if (retry)
+            {
+                var destination = path[^1];
+                if (state.RetrieveActive)
+                {
+                    ClearRetrievePath(state);
+                    _instance.BeginRetrievePath(state, simulationTick, destination);
+                }
+                else
+                    BeginFollowPath(state, simulationTick, destination);
+                return;
+            }
+            bool hasNext = index + 1 < count;
+            bool skip = hasNext && pathMap != null
+                && !pathMap.CastGroundRayBlockedFixed(x, y, path[index + 1].FixedX, path[index + 1].FixedY);
+            bool advance = StepPathPoint(x, y, state.HeadingFixed, target.FixedX, target.FixedY, step,
+                stopRadius, hasNext, skip, state.FollowMoverMovingThisFrame, out int nextX, out int nextY,
+                out int heading, out state.FollowMoverMovingThisFrame);
+            UnitMover.ResolveMovement(pathMap, x, y, z, nextX, nextY, out state.FixedX, out state.FixedY, out state.FixedZ);
+            state.HeadingFixed = heading;
+            ApplyMovementAnimationAfterTranslation(state, x, y, z);
+            if (advance)
+                index++;
+            int after = index;
+            if (index >= count)
+                StopFollowMover(state);
+            Debug.LogError($"[GNOME-MOVETOPOINT-STEP] entity={state.EntityId} tick={simulationTick} pathIndex={before}->{after} pathCount={count} stopRadius={stopRadius} lookahead={skip} start=({x},{y},{z}) target=({target.FixedX},{target.FixedY}) candidate=({nextX},{nextY}) result=({state.FixedX},{state.FixedY},{state.FixedZ}) arrived={advance && !skip} moving={state.FollowMoving} sourceFunction=UnitMover::UpdateSteering@0x00536380->UnitMover::MoveUnit@0x005366C0");
+        }
+
+        internal static bool StepPathPoint(int x, int y, int heading, int targetX, int targetY, int step,
+            int stopRadius, bool hasNext, bool skip, bool moving, out int nextX, out int nextY,
+            out int nextHeading, out bool nextMoving)
+        {
+            // UpdateSteering computes the heading before popping the waypoint. MoveUnit
+            // applies any remaining displacement in addition to this frame's velocity.
+            int distance = DistanceSqFixed8(x, y, targetX, targetY);
+            bool nearby = !skip && distance <= ((long)stopRadius * stopRadius >> 8);
+            bool reached = nearby && distance <= ((long)step * step >> 8);
+            if (reached && !hasNext)
+            {
+                nextX = targetX;
+                nextY = targetY;
+                nextHeading = heading;
+                nextMoving = false;
+                return true;
+            }
+
+            int direction = UnitMover.VectorToHeadingFixed(targetX - x, targetY - y);
+            UnitMover.StepInDirectionFixedHeading(reached ? targetX : x, reached ? targetY : y,
+                heading, direction, step, FollowTurnRateFixed, true, moving && (!nearby || reached),
+                out nextX, out nextY, out nextHeading, out nextMoving);
+            return skip || reached;
+        }
+
         private static bool TryMoveTowardOwner(State state, int ownerX, int ownerY)
         {
             SetFollowTargetToOwner(state, ownerX, ownerY);
-            int dx = ownerX - state.FixedX;
-            int dy = ownerY - state.FixedY;
-            int distanceSqFixed = DistanceSqFixed8(state.FixedX, state.FixedY, ownerX, ownerY);
-            int distanceFixed = UnitMover.TableSquareRoot((uint)distanceSqFixed);
-            if (distanceFixed <= 0)
-            {
-                state.FollowDirectionHeadingFixed = OwnerHeadingFixed(state);
-                state.HeadingFixed = state.FollowDirectionHeadingFixed;
-                StopFollowMover(state);
-                return true;
-            }
-            int directionX = (int)(((long)dx << 8) / distanceFixed);
-            int directionY = (int)(((long)dy << 8) / distanceFixed);
-            PathMap pathMap = ResolvePathMap(state);
-            int reachableDistanceFixed = pathMap != null
-                ? pathMap.CastGroundRayDistanceFixed(state.FixedX, state.FixedY, directionX, directionY, distanceFixed)
-                : distanceFixed;
-            if (reachableDistanceFixed != distanceFixed)
+            if (!TryResolveFollowDirection(ResolvePathMap(state), state.FixedX, state.FixedY, ownerX, ownerY,
+                OwnerHeadingFixed(state), out int direction))
                 return false;
-            state.FollowDirectionHeadingFixed = UnitMover.VectorToHeadingFixed(dx, dy);
+            state.FollowDirectionHeadingFixed = direction;
             state.FollowMoverMode = FollowMoverModeDirection;
             state.FollowMoving = true;
-            state.FollowMoverTranslated = false;
+            return true;
+        }
+
+        internal static bool TryResolveFollowDirection(PathMap map, int x, int y, int ownerX, int ownerY,
+            int ownerHeading, out int heading)
+        {
+            int length = UnitMover.TableSquareRoot((uint)DistanceSqFixed8(x, y, ownerX, ownerY));
+            heading = ownerHeading;
+            if (length <= 0)
+                return true;
+
+            // Follow::MoveTowardTarget uses the same fixed-point unit vector for the ray and heading.
+            int dx = (int)((((long)ownerX - x) << 8) / length);
+            int dy = (int)((((long)ownerY - y) << 8) / length);
+            if (map != null && map.CastGroundRayDistanceFixed(x, y, dx, dy, length) != length)
+                return false;
+            heading = UnitMover.VectorToHeadingFixed(dx, dy);
             return true;
         }
 
@@ -1282,7 +1272,6 @@ namespace DungeonRunners.Networking
             SetFollowTargetToOwner(state, ownerX, ownerY);
             state.FollowMoverMode = FollowMoverModePoint;
             state.FollowMoving = true;
-            state.FollowMoverTranslated = false;
             BeginFollowPath(state, simulationTick);
         }
 
@@ -1315,15 +1304,13 @@ namespace DungeonRunners.Networking
             state.FollowMoving = false;
             state.FollowMoverMovingThisFrame = false;
             state.FollowMoverMode = FollowMoverModeIdle;
-            state.FollowMoverTranslated = false;
             if (state.AnimationState != 8)
                 SetIdleAnimation(state);
         }
 
         private static void SetMovementAnimation(State state)
         {
-            if (state.AnimationState == 8)
-                return;
+            // UnitMover::MoveUnit starts walk on translation, even during a fidget.
             state.AnimationId = 107;
             state.AnimationFramesRemaining = 0;
             state.AnimationState = 2;
@@ -1340,7 +1327,6 @@ namespace DungeonRunners.Networking
         {
             if (state.FixedX == beforeFixedX && state.FixedY == beforeFixedY && state.FixedZ == beforeFixedZ)
                 return;
-            state.FollowMoverTranslated = true;
             SetMovementAnimation(state);
         }
 
@@ -1370,7 +1356,6 @@ namespace DungeonRunners.Networking
             state.FollowTargetFixedY = item.PosFixedY;
             state.FollowTargetFixedZ = item.PosFixedZ;
             _instance._retrieveItemOwners[entityId] = state.EntityId;
-            state.FollowMoverTranslated = false;
             BeginRetrievePath(state, simulationTick);
         }
 
@@ -1422,11 +1407,13 @@ namespace DungeonRunners.Networking
             state.RetrievePathRequestMap = null;
             state.RetrievePathFixed.Clear();
             state.RetrievePathIndex = 0;
+            state.PathRetryCountdown = 0;
         }
 
         private void BeginRetrievePath(State state, uint simulationTick, (int FixedX, int FixedY)? terminal = null)
         {
             PathMap pathMap = ResolvePathMap(state);
+            state.FollowMoverMovingThisFrame = false;
             state.RetrievePathRequestMap = pathMap;
             state.RetrievePathRequestInstanceKey = state.InstanceKey;
             state.RetrievePathRequestTick = simulationTick;
@@ -1510,6 +1497,7 @@ namespace DungeonRunners.Networking
             state.RetrievePathFixed.Clear();
             state.RetrievePathFixed.AddRange(fixedPath);
             state.RetrievePathIndex = 0;
+            state.PathRetryCountdown = 0;
             state.RetrievePathReadyTick = simulationTick;
             if (fixedPath.Count == 0)
                 StopFollowMover(state);
@@ -1561,64 +1549,13 @@ namespace DungeonRunners.Networking
                         BeginRetrieveAnimation(state, simulationTick);
                     return;
                 }
-                if (state.RetrievePathIndex < state.RetrievePathFixed.Count)
-                {
-                    (int FixedX, int FixedY) waypoint = state.RetrievePathFixed[state.RetrievePathIndex];
-                    if (state.FixedX == waypoint.FixedX && state.FixedY == waypoint.FixedY)
-                        state.RetrievePathIndex++;
-                }
-                if (state.RetrievePathIndex >= state.RetrievePathFixed.Count)
-                {
-                    StopFollowMover(state);
-                    return;
-                }
-                (int FixedX, int FixedY) target = state.RetrievePathFixed[state.RetrievePathIndex];
                 int stepFixed = UnitMover.CacheSpeedPerFrame(FollowSpeedF32, FollowBaseSpeedMod, out int effectiveSpeedF32);
-                if (state.RetrievePathIndex < state.RetrievePathFixed.Count - 1)
-                {
-                    long waypointDeltaX = (long)target.FixedX - state.FixedX;
-                    long waypointDeltaY = (long)target.FixedY - state.FixedY;
-                    long distanceSqFixed = waypointDeltaX * waypointDeltaX + waypointDeltaY * waypointDeltaY;
-                    long speedSqFixed = (long)stepFixed * stepFixed;
-                    int steeringArrivalDistanceFixed = UnitMover.CacheSteeringArrivalDistance(effectiveSpeedF32, FollowTurnRateFixed * 30);
-                    long steeringSqFixed = (long)steeringArrivalDistanceFixed * steeringArrivalDistanceFixed;
-                    if (distanceSqFixed <= speedSqFixed && distanceSqFixed <= steeringSqFixed)
-                    {
-                        state.FixedX = target.FixedX;
-                        state.FixedY = target.FixedY;
-                        state.RetrievePathIndex++;
-                        target = state.RetrievePathFixed[state.RetrievePathIndex];
-                    }
-                }
-                UnitMover.StepTowardFixedHeading(
-                    state.FixedX,
-                    state.FixedY,
-                    state.HeadingFixed,
-                    target.FixedX,
-                    target.FixedY,
-                    stepFixed,
-                    FollowTurnRateFixed,
-                    state.FollowMoverMovingThisFrame,
-                    out int nextX,
-                    out int nextY,
-                    out int nextHeading,
-                    out bool arrived);
-                int beforeFixedX = state.FixedX;
-                int beforeFixedY = state.FixedY;
-                int beforeFixedZ = state.FixedZ;
-                state.FollowMoverMovingThisFrame = nextX != beforeFixedX || nextY != beforeFixedY;
-                UnitMover.ResolveMovement(ResolvePathMap(state), state.FixedX, state.FixedY, state.FixedZ, nextX, nextY, out state.FixedX, out state.FixedY, out state.FixedZ);
-                state.HeadingFixed = nextHeading;
-                ApplyMovementAnimationAfterTranslation(state, beforeFixedX, beforeFixedY, beforeFixedZ);
+                int stopRadius = UnitMover.CacheSteeringArrivalDistance(effectiveSpeedF32, FollowTurnRateFixed * 30);
+                AdvancePath(state, ResolvePathMap(state), state.RetrievePathFixed, ref state.RetrievePathIndex,
+                    stepFixed, stopRadius, simulationTick);
                 BlingGnomeRuntime.Instance.UpdateGnomeLockstepPose(state.Owner.ConnId, state.EntityId, state.FixedX, state.FixedY, state.FixedZ, state.HeadingFixed);
-                if (!arrived && (state.FixedX != target.FixedX || state.FixedY != target.FixedY))
-                    return;
-                state.RetrievePathIndex++;
-                if (state.RetrievePathIndex >= state.RetrievePathFixed.Count)
-                    StopFollowMover(state);
                 return;
             }
-
             if (state.RetrieveTimer > 0)
                 state.RetrieveTimer--;
             if (state.RetrieveTimer != 0)
@@ -1844,7 +1781,6 @@ namespace DungeonRunners.Networking
         {
             if (state.BlingState == 5)
             {
-                state.SearchDue += state.SearchRepeat;
                 if (!TryFindSearchableGold(server, state, out ushort itemEntityId, out GameServer.DroppedItemInfo item))
                     return;
                 state.BehaviorSessionCounter++;
@@ -1853,7 +1789,7 @@ namespace DungeonRunners.Networking
                 StopFollowMover(state);
                 state.FollowState = -1;
                 state.SearchRepeat = BlingRetrieveSearchRepeat;
-                state.SearchDue = state.BlingCounter + BlingRetrieveSearchInitial + 1;
+                state.Timers.ReplaceRepeatingMessage(SearchMessage, state.SearchRepeat);
                 if (state.ConvertRequested || state.ConvertActive)
                     _instance.QueueRetrieve(state, itemEntityId, simulationTick);
                 else
@@ -1863,7 +1799,6 @@ namespace DungeonRunners.Networking
             }
             if (state.BlingState != 30)
                 return;
-            state.SearchDue += state.SearchRepeat;
             if (state.RetrieveActive || state.RetrievePending || state.ConvertRequested || state.ConvertActive)
                 return;
             if (TryFindSearchableGold(server, state, out ushort nextItemEntityId, out GameServer.DroppedItemInfo nextItem))
@@ -1875,7 +1810,7 @@ namespace DungeonRunners.Networking
             state.BlingPreviousState = state.BlingState;
             state.BlingState = 5;
             state.SearchRepeat = BlingSearchRepeat;
-            state.SearchDue = state.BlingCounter + BlingSearchInitial + 1;
+            state.Timers.ReplaceRepeatingMessage(SearchMessage, state.SearchRepeat);
             state.BehaviorSessionCounter++;
             StartFollow(state, rng, simulationTick, "BlingGnomeBehavior::States-state30-to-state5");
             Debug.LogError($"[RNG-BLING] entity={state.EntityId} tick={simulationTick} event=search-empty state=30->5 nextSearch={state.SearchDue} sourceFunction=BlingGnomeBehavior::States@0x00516A50");
@@ -1883,7 +1818,6 @@ namespace DungeonRunners.Networking
 
         private static void DeliverFidget(State state, MersenneTwister rng, uint simulationTick)
         {
-            state.FidgetDue += state.FidgetRepeat;
             byte animationState = GetAnimationState(state);
             if (state.BlingState != 5 || animationState != 1)
             {

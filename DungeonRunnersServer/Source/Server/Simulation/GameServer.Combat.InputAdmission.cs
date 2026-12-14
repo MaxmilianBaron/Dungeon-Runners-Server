@@ -16,8 +16,7 @@ namespace DungeonRunners.Networking
             public readonly List<(int MessageIndex, ushort ComponentId, byte Generation)> BehaviorCancels;
             public readonly List<(int MessageIndex, ushort ComponentId, byte[] Message)> OwnerMovement;
             public readonly List<(int MessageIndex, PendingGroupGotoWarpInput Input)> OwnerWarps;
-            public readonly int OwnerActivateMessageIndex;
-            public readonly ushort OwnerActivateTarget;
+            public readonly List<(int MessageIndex, ushort TargetId, bool Approach)> OwnerActivations;
 
             public int ConnId => Connection.ConnId;
             public int MessageCount => Messages.Count;
@@ -27,21 +26,20 @@ namespace DungeonRunners.Networking
                 List<(int MessageIndex, ushort ComponentId, byte Generation)> behaviorCancels,
                 List<(int MessageIndex, ushort ComponentId, byte[] Message)> ownerMovement,
                 List<(int MessageIndex, PendingGroupGotoWarpInput Input)> ownerWarps,
-                int ownerActivateMessageIndex, ushort ownerActivateTarget)
+                List<(int MessageIndex, ushort TargetId, bool Approach)> ownerActivations)
             {
                 Connection = conn;
                 Messages = messages;
                 PacketWriterTick = packetWriterTick;
                 ClientEntityUpdateSerial = clientEntityUpdateSerial;
                 AvatarId = conn.Avatar?.Id ?? 0;
-                InstanceKey = behaviorCancels != null || ownerMovement != null || ownerWarps != null || ownerActivateMessageIndex >= 0
+                InstanceKey = behaviorCancels != null || ownerMovement != null || ownerWarps != null || ownerActivations != null
                     ? ResolveConnectionInstanceKey(conn)
                     : null;
                 BehaviorCancels = behaviorCancels;
                 OwnerMovement = ownerMovement;
                 OwnerWarps = ownerWarps;
-                OwnerActivateMessageIndex = ownerActivateMessageIndex;
-                OwnerActivateTarget = ownerActivateTarget;
+                OwnerActivations = ownerActivations;
             }
         }
 
@@ -72,10 +70,7 @@ namespace DungeonRunners.Networking
             List<(int MessageIndex, ushort ComponentId, byte Generation)> behaviorCancels = null;
             List<(int MessageIndex, ushort ComponentId, byte[] Message)> ownerMovement = null;
             List<(int MessageIndex, PendingGroupGotoWarpInput Input)> ownerWarps = null;
-            int ownerActivateMessageIndex = -1;
-            ushort ownerActivateTarget = conn.UseTargetMovingActive && conn.UseTargetMovingActivate && ResolveCanonicalUnitFollowClientViewer(conn) == null
-                ? conn.UseTargetMovingActivateTargetId
-                : (ushort)0;
+            List<(int MessageIndex, ushort TargetId, bool Approach)> ownerActivations = null;
             for (int index = 0; index < messages.Count; index++)
             {
                 byte[] message = messages[index];
@@ -101,15 +96,20 @@ namespace DungeonRunners.Networking
                     ownerWarps.Add((index, input));
                     _groupGotoWarpMessages.Remove(message);
                 }
-                else if (ownerActivateTarget != 0 && ownerActivateMessageIndex < 0
-                    && IsPlayerActivateActionResponseMessage(message, componentId, ownerActivateTarget))
+                else if (message.Length >= 9 && message[3] == 0x01 && message[5] == 0x06)
                 {
-                    ownerActivateMessageIndex = index;
+                    ushort targetId = (ushort)(message[7] | (message[8] << 8));
+                    bool approach = conn.UseTargetMovingActive && conn.UseTargetMovingActivate
+                        && conn.UseTargetMovingActivateTargetId == targetId;
+                    if (targetId == 0 || (approach && ResolveCanonicalUnitFollowClientViewer(conn) != null))
+                        continue;
+                    ownerActivations ??= new List<(int, ushort, bool)>();
+                    ownerActivations.Add((index, targetId, approach));
                 }
             }
             _pendingClientActionInputBatches.Enqueue(new PendingClientActionInputBatch(
                 conn, messages, packetWriterTick, clientEntityUpdateSerial, behaviorCancels, ownerMovement,
-                ownerWarps, ownerActivateMessageIndex, ownerActivateTarget));
+                ownerWarps, ownerActivations));
         }
 
         private bool IsPendingOwnerInputCurrent(PendingClientActionInputBatch batch)
@@ -162,6 +162,7 @@ namespace DungeonRunners.Networking
                     int cancelIndex = 0;
                     int movementIndex = 0;
                     int warpIndex = 0;
+                    int activationIndex = 0;
                     for (_currentClientActionMessageIndex = 0; _currentClientActionMessageIndex < batch.MessageCount; _currentClientActionMessageIndex++)
                     {
                         if (_pendingSummonInputMessages.Remove((batch.ConnId, batch.PacketWriterTick, _currentClientActionMessageIndex), out uint summonEntityId))
@@ -198,15 +199,18 @@ namespace DungeonRunners.Networking
                                 AdmitOwnerAckFollowClientRecords(conn, movement.Message, simulationTick, batch.ClientEntityUpdateSerial);
                             }
                         }
-                        if (batch.OwnerActivateMessageIndex == _currentClientActionMessageIndex
-                            && IsPendingOwnerInputCurrent(batch))
+                        if (batch.OwnerActivations != null && activationIndex < batch.OwnerActivations.Count
+                            && batch.OwnerActivations[activationIndex].MessageIndex == _currentClientActionMessageIndex)
                         {
+                            var activation = batch.OwnerActivations[activationIndex++];
+                            if (!IsPendingOwnerInputCurrent(batch))
+                                continue;
                             RRConnection conn = batch.Connection;
-                            if (conn.UseTargetMovingActive && conn.UseTargetMovingActivate
-                                && conn.UseTargetMovingActivateTargetId == batch.OwnerActivateTarget)
-                            {
+                            if (!activation.Approach)
+                                CompleteImmediateActivation(conn, message);
+                            else if (conn.UseTargetMovingActive && conn.UseTargetMovingActivate
+                                && conn.UseTargetMovingActivateTargetId == activation.TargetId)
                                 AdmitPlayerActivateAction(conn, batch.PacketWriterTick, _currentClientActionMessageIndex, conn.UnitFollowClientReceivedOrdinal);
-                            }
                         }
                     }
                 }

@@ -452,6 +452,26 @@ public partial class GameServer
                 : unchecked(fireTick + projectileDelayTicks + 1);
         }
 
+        private static int ResolveAreaHeight(Combat.SpellData spell, RRConnection conn, int x, int y, int z)
+        {
+            // SpellSnapToGroundEffect writes the shared effect context before the area scan.
+            // Effects after the scan cannot change its center.
+            foreach (var effect in spell.OrderedEffects)
+            {
+                if (effect.Family == "SpellAOEEffect") break;
+                if (effect.Family != "SpellSnapToGroundEffect" || effect.ChanceF32 < 100 << 8) continue;
+
+                ResolveSpellActorPoint(conn, out int actorX, out int actorY, out int actorZ);
+                if (conn != null && !string.IsNullOrEmpty(conn.CurrentZoneName) &&
+                    WorldCollision.Instance.TryGetTerrainHeightFixed(conn.CurrentZoneName,
+                        ResolveConnectionInstanceKey(conn), x, y, z, out int terrainZ, out _))
+                    return terrainZ;
+                // For a centered self cast the mover also provides the height at the caster's feet.
+                return conn != null && x == actorX && y == actorY ? actorZ : z;
+            }
+            return z;
+        }
+
         private void ApplyAoECast(PendingAoECast pending)
         {
             RRConnection conn = pending.Conn;
@@ -475,6 +495,7 @@ public partial class GameServer
             int rangeF32 = authoredRangeF32 > int.MaxValue - 0xA00
                 ? int.MaxValue
                 : authoredRangeF32 + 0xA00;
+            pending.CastFixedZ = ResolveAreaHeight(spell, conn, pending.CastFixedX, pending.CastFixedY, pending.CastFixedZ);
             var monstersInRange = Combat.CombatRuntime.Instance.GetMonstersInSpellEffectRangeFixed(
                 pending.CastFixedX,
                 pending.CastFixedY,
@@ -936,7 +957,7 @@ public partial class GameServer
                         Combat.CombatRuntime.Instance.SetPlayerActiveClientAttack((uint)conn.Avatar.Id, false);
                 }
                 else
-                    ClearUseTargetAndReleaseControl(conn, "ProcessMonsterKill", sendClientControlReset: true, requireActiveUseTargetForReset: true);
+                    ReleaseKilledTarget(conn, "ProcessMonsterKill");
             }
             else if (ownerRewardEligible)
                 Debug.LogError($"[CONTROL] Skip ProcessMonsterKill reset target={monster.EntityId} targetingKilledMonster={targetingKilledMonster} killedTargetWeaponBusy={killedTargetWeaponBusy}");

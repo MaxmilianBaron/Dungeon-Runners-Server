@@ -103,14 +103,19 @@ namespace DungeonRunners.Gameplay
             return record;
         }
 
-        internal static void WriteNonCombatInteractiveReadInit(LEWriter writer, string gcType)
+        internal static bool TracksActivatingPlayers(string gcType)
         {
             var description = GCDatabase.Instance.ResolveWithInheritance(gcType)?.GetChild("Description")
                 ?? throw new InvalidOperationException($"NonCombatInteractive description is unresolved: '{gcType}'");
+            return description.GetBool("TrackActivatingPlayers", false);
+        }
+
+        internal static void WriteNonCombatInteractiveReadInit(LEWriter writer, string gcType)
+        {
             writer.WriteByte(0x00);
             writer.WriteByte(0x00);
             writer.WriteUInt16(0);
-            if (description.GetBool("TrackActivatingPlayers", false))
+            if (TracksActivatingPlayers(gcType))
                 writer.WriteUInt32(0);
         }
 

@@ -35,7 +35,7 @@ namespace DungeonRunners.Combat.Behavior
         bool HasRetreatDistanceRange { get; }
         int ResolveRetreatDistance(uint raw);
         int ScoreCurrentAttackLocation();
-        void PrepareSearchAttackTargetActionUse();
+        void OnAttackPositionReached();
         void FaceSearchTarget();
         int ScoreAttackLocation(int headingFixed, int distanceFixed, out int fixedX, out int fixedY);
         int ScoreRetreatLocation(int headingFixed, int distanceFixed, out int fixedX, out int fixedY);
@@ -1375,8 +1375,7 @@ namespace DungeonRunners.Combat.Behavior
             int currentScore = context.ScoreCurrentAttackLocation();
             if (currentScore > 0)
             {
-                context.PrepareSearchAttackTargetActionUse();
-                context.StopAttackSearchMove();
+                context.OnAttackPositionReached();
                 Debug.LogError($"[MON-SEARCH-ACTION] entity={context.MonsterEntityId} event=current-score-accepted tick={context.SimulationTick} score={currentScore} sourceFunction=SearchForAttack::ScoreAttackLocation@0x0052D700");
                 TerminateCurrentAction(context);
                 return;
@@ -1420,8 +1419,7 @@ namespace DungeonRunners.Combat.Behavior
             int currentScore = context.ScoreCurrentAttackLocation();
             if (currentScore > 0)
             {
-                context.PrepareSearchAttackTargetActionUse();
-                context.StopAttackSearchMove();
+                context.OnAttackPositionReached();
                 TerminateCurrentAction(context);
                 return;
             }

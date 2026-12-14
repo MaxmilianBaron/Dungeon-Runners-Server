@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -70,6 +71,16 @@ namespace DungeonRunners.Networking
 
         private bool AdvancePlayerKnockback(RRConnection conn)
         {
+            if (!conn.Knockback.Active)
+            {
+                if (conn.Knockback.AdvanceRecovery())
+                {
+                    if (conn.IsSpawned && conn.UnitFollowClientClientControlEnabled)
+                        RemarryClientToLogicalMovement(conn, "KnockBack::States-terminal");
+                    conn.PlayerBehaviorActionStoppedTick = _combatTick;
+                }
+                return true;
+            }
             ResolveAuthoritativePlayerPositionFixed(conn, out int x, out int y, out int z);
             var map = ResolveUseTargetMovingPathMap(conn);
             if (map == null)
@@ -89,8 +100,6 @@ namespace DungeonRunners.Networking
             if (!conn.Knockback.TryStep(x, y, out int nextX, out int nextY))
                 return false;
 
-            if (!conn.Knockback.Active)
-                conn.PlayerBehaviorActionStoppedTick = _combatTick;
             map.CastGroundRayFixed(x, y, z, nextX, nextY, out int groundX, out int groundY, out int groundZ);
             groundZ = ResolveConnectionGroundHeightFixed(conn, map, groundX, groundY, groundZ);
             conn.PlayerPosFixedX = conn.LivePlayerPosFixedX = groundX;
@@ -111,7 +120,7 @@ namespace DungeonRunners.Networking
                 if (conn == null)
                     continue;
                 conn.ReflectedAvatarMovingThisFrame = false;
-                if (conn.Knockback.Active && conn.Avatar != null && AdvancePlayerKnockback(conn))
+                if (conn.Knockback.BlocksActions && conn.Avatar != null && AdvancePlayerKnockback(conn))
                     continue;
                 SyncReflectedAvatarCombatPosition(conn);
                 if (conn.AvatarSpawnUpdatesRemaining != 0 || conn.OwnerUnitBehaviorMoverMode != UnitMover.FollowClientMode)
@@ -618,34 +627,25 @@ namespace DungeonRunners.Networking
 
         private static bool TryNormalizeUnitMoverUpdateData(byte moveCount, byte[] rawMoveData, out byte safeMoveCount, out byte[] safeMoveData)
         {
-            const int recordSize = 13;
             safeMoveCount = 0;
             safeMoveData = Array.Empty<byte>();
-            if (moveCount == 0 || rawMoveData == null || rawMoveData.Length == 0) return false;
-            int availableCount = Math.Min(moveCount, rawMoveData.Length / recordSize);
-            if (availableCount <= 0) return false;
-            int safeBytes = availableCount * recordSize;
-            safeMoveCount = (byte)availableCount;
-            if (safeBytes == rawMoveData.Length)
-            {
-                safeMoveData = rawMoveData;
-                return true;
-            }
-            safeMoveData = new byte[safeBytes];
-            Buffer.BlockCopy(rawMoveData, 0, safeMoveData, 0, safeBytes);
-            return true;
-        }
+            if (moveCount == 0 || rawMoveData == null) return false;
+            int count = Math.Min(moveCount, rawMoveData.Length / UnitMoverUpdateRecordSize);
+            if (count == 0) return false;
 
-        private static bool TryNormalizePeerUnitMoverUpdateData(byte moveCount, byte[] rawMoveData, out byte safeMoveCount, out byte[] safeMoveData)
-        {
-            if (!TryNormalizeUnitMoverUpdateData(moveCount, rawMoveData, out safeMoveCount, out safeMoveData))
-                return false;
-            safeMoveData = (byte[])safeMoveData.Clone();
-            for (int index = 0; index < safeMoveCount; index++)
+            safeMoveCount = (byte)count;
+            int length = count * UnitMoverUpdateRecordSize;
+            safeMoveData = length == rawMoveData.Length ? rawMoveData : rawMoveData.AsSpan(0, length).ToArray();
+
+            // The mover compares its interpolated heading to the queued value for exact equality.
+            // Send the same single-turn angle to the owner, the simulation and peers.
+            for (int offset = 1; offset < length; offset += UnitMoverUpdateRecordSize)
             {
-                int offset = index * UnitMoverUpdateRecordSize + 1;
-                int heading = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(safeMoveData.AsSpan(offset, sizeof(int)));
-                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(safeMoveData.AsSpan(offset, sizeof(int)), WrapHeadingFixed(heading));
+                int heading = BinaryPrimitives.ReadInt32LittleEndian(rawMoveData.AsSpan(offset));
+                if ((uint)heading < UnitMover.FullCircleFixed) continue;
+                if (ReferenceEquals(safeMoveData, rawMoveData))
+                    safeMoveData = (byte[])rawMoveData.Clone();
+                BinaryPrimitives.WriteInt32LittleEndian(safeMoveData.AsSpan(offset), WrapHeadingFixed(heading));
             }
             return true;
         }

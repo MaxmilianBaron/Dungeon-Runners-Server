@@ -362,25 +362,27 @@ namespace DungeonRunners.Networking
             if (!sentDespawn && conn != null)
                 SendDespawnEntity(conn, entityId);
 
-            if (conn.UnitContainerId != 0)
-            {
-                var goldPacket = new LEWriter();
-                goldPacket.WriteByte(0x07);
-                goldPacket.WriteByte(0x35);
-                goldPacket.WriteUInt16(conn.UnitContainerId);
-                goldPacket.WriteByte(0x20);
-                goldPacket.WriteUInt32(goldAmount);
-                goldPacket.WriteByte(0x00);
-                goldPacket.WriteUInt32(0x00000000);
-                goldPacket.WriteByte(0x01);
-                if (TryWriteEntitySynchForComponent(conn, goldPacket, conn.UnitContainerId, 0x20, EntitySynchInfoContext.PlayerActionResponse, "BLING-GOLD"))
-                {
-                    goldPacket.WriteByte(0x06);
-                    SendToClient(conn, goldPacket.ToArray());
-                }
-            }
+            QueueBlingGoldUpdate(conn, goldAmount, (owner, packet) =>
+                TryWritePlayerEntitySynch(owner, packet, EntitySynchInfoContext.PlayerActionResponse, "BLING-GOLD"));
             Debug.LogError($"[BLING-GOLD] transaction committed characterId={GetCharSqlId(conn)} entity=0x{entityId:X4} dbId={info.DbId} amount={goldAmount} total={updatedGold}");
             return true;
+        }
+
+        // Despawn is already queued for every observer. The owner also receives
+        // the committed amount, with HP sampled in the same frame as the despawn.
+        internal static bool QueueBlingGoldUpdate(RRConnection conn, uint amount, Func<RRConnection, LEWriter, bool> writeSynch)
+        {
+            ushort containerId = conn.UnitContainerId;
+            return QueueSimulationComponentUpdate(conn, containerId, () =>
+            {
+                var packet = new LEWriter();
+                packet.WriteByte(0x35);
+                packet.WriteUInt16(containerId);
+                packet.WriteBytes(BuildGoldPickup(amount));
+                if (!writeSynch(conn, packet))
+                    throw new InvalidOperationException("Bling Gnome gold synchronization failed");
+                return packet.ToArray();
+            });
         }
 
         public void BlingGnomeSpawnGoldPile(RRConnection conn, int posFixedX, int posFixedY, int posFixedZ, uint goldAmount)
@@ -1056,10 +1058,8 @@ namespace DungeonRunners.Networking
 
             // The local skill effect starts movement on the next simulation step.
             // Serializing the action on a later network update must not restart it.
-            // The component writer still emits both actions. A second hit cannot
-            // redirect the displacement already being simulated by this behavior.
-            if (action.ActionClassId == 0x0A && !conn.Knockback.Active)
-                conn.Knockback = new KnockbackMotion(action.HeadingWire, action.StrengthWire);
+            if (action.ActionClassId == 0x0A)
+                conn.Knockback.Schedule(action.HeadingWire, action.StrengthWire);
             return true;
         }
 
@@ -2647,18 +2647,15 @@ namespace DungeonRunners.Networking
 
         private void QueuePortalActivationResponse(RRConnection conn, ushort componentId, ushort targetEntityId, byte responseId, byte sessionId)
         {
-            var portalActivationMessage = new LEWriter();
-            portalActivationMessage.WriteByte(0x35);
-            portalActivationMessage.WriteUInt16(componentId);
-            portalActivationMessage.WriteByte(0x01);
-            portalActivationMessage.WriteByte(responseId);
-            portalActivationMessage.WriteByte(0x06);
-            portalActivationMessage.WriteByte(sessionId);
-            portalActivationMessage.WriteUInt16(targetEntityId);
-
-            WritePlayerEntitySynch(conn, portalActivationMessage);
-            byte[] response = portalActivationMessage.ToArray();
-            conn.MessageQueue.Enqueue(response);
+            // A closing room admits only its last portal response. Normal component traffic is already closed.
+            if (conn.PortalClientEntityEpochClosing)
+            {
+                conn.MessageQueue.EnqueueDeferred(
+                    () => BuildActivationResponse(conn, componentId, targetEntityId, responseId, sessionId, WritePlayerEntitySynch),
+                    componentId: componentId);
+            }
+            else
+                QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "PORTAL");
 
             Debug.LogError($"[PORTAL]  Queued portal activation response");
         }
@@ -2726,51 +2723,57 @@ namespace DungeonRunners.Networking
             }
         }
 
+        internal static bool TrySaveCheckpointActivation(RRConnection conn, string entityClass, string checkpointClass,
+            Func<RRConnection, bool> save, out QuestProgressMutation progress, out bool unlocked)
+        {
+            // The travel destination can be unlocked before a quest asks to click its obelisk.
+            var quests = QuestManager.Instance;
+            string id = conn.ConnId.ToString();
+            progress = quests.StageEntityActivation(conn, [entityClass]);
+            unlocked = !string.IsNullOrEmpty(checkpointClass) && quests.UnlockCheckpoint(id, checkpointClass);
+            if (!unlocked && progress.Updates.Count == 0)
+                return true;
+
+            bool saved = false;
+            try
+            {
+                saved = save(conn);
+                return saved;
+            }
+            finally
+            {
+                if (!saved)
+                {
+                    if (unlocked)
+                        quests.GetPlayerState(id).UnlockedCheckpoints.Remove(checkpointClass);
+                    quests.RollbackProgress(progress);
+                }
+            }
+        }
+
         private void HandleCheckpointActivation(RRConnection conn, ushort componentId, ushort targetEntityId, byte responseId, byte sessionId, ZoneCheckpoint checkpoint, bool includeActivateResponse = true)
         {
             Debug.LogError($"[CHECKPOINT] Player activated checkpoint: {checkpoint.CheckpointGCType}");
             string cpClass = checkpoint.CheckpointGCType;
-            var knownCp = AuthoredGameplayCatalog.Checkpoints.FirstOrDefault(c =>
-                c.id.Equals(cpClass, StringComparison.OrdinalIgnoreCase));
-            bool unlocked = false;
-            if (knownCp != null)
-            {
-                string connId = conn.ConnId.ToString();
-                var playerState = QuestManager.Instance.GetPlayerState(connId);
-                if (playerState != null && QuestManager.Instance.UnlockCheckpoint(connId, cpClass))
-                {
-                    unlocked = true;
-                    if (!SavePlayerQuests(conn))
-                    {
-                        playerState.UnlockedCheckpoints.Remove(cpClass);
-                        Debug.LogError($"[CHECKPOINT] unlock={cpClass} state=rollback reason=save-failed");
-                        return;
-                    }
-                    Debug.LogError($"[CHECKPOINT] Unlocked obelisk: {cpClass} zone='{knownCp.zone}' durable=True");
-                }
-            }
+            bool known = AuthoredGameplayCatalog.Checkpoints.Any(c =>
+                string.Equals(c.id, cpClass, StringComparison.OrdinalIgnoreCase));
+            if (!TrySaveCheckpointActivation(conn, checkpoint.GCType, known ? cpClass : null,
+                SavePlayerQuests, out var progress, out bool unlocked))
+                return;
             try
             {
                 conn.SessionID = sessionId;
                 if (includeActivateResponse)
                 {
-                    var checkpointActivationMessage = new LEWriter();
-                    checkpointActivationMessage.WriteByte(0x35);
-                    checkpointActivationMessage.WriteUInt16(componentId);
-                    checkpointActivationMessage.WriteByte(0x01);
-                    checkpointActivationMessage.WriteByte(responseId);
-                    checkpointActivationMessage.WriteByte(0x06);
-                    checkpointActivationMessage.WriteByte(sessionId);
-                    checkpointActivationMessage.WriteUInt16(targetEntityId);
-                    if (!WritePlayerEntitySynch(conn, checkpointActivationMessage))
+                    if (!QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "CHECKPOINT"))
                         throw new InvalidOperationException("Checkpoint activation synchronization failed");
-                    conn.MessageQueue.Enqueue(checkpointActivationMessage.ToArray());
                 }
-                Debug.LogError($"[CHECKPOINT] Queued activation response unlocked={unlocked}");
+                QuestManager.Instance.CommitProgress(conn, progress);
+                Debug.LogError($"[CHECKPOINT] Queued activation response unlocked={unlocked} objectives={progress.Updates.Count}");
             }
             catch (Exception ex)
             {
-                if (unlocked)
+                if (unlocked || progress.Updates.Count != 0)
                     QuarantineCommittedPersistenceSyncFailure(conn, "checkpoint-materialization", ex);
                 else
                     Debug.LogError($"[CHECKPOINT] state=failed phase=materialization errorType={ex.GetType().Name} message='{ex.Message}'");
@@ -2789,24 +2792,9 @@ namespace DungeonRunners.Networking
             Debug.LogError($"[CHEST] Opening: {chest.Label} gc={chest.GCType}");
             conn.SessionID = sessionId;
 
-            var chestActivationMessage = new LEWriter();
-            chestActivationMessage.WriteByte(0x35);
-            chestActivationMessage.WriteUInt16(componentId);
-            chestActivationMessage.WriteByte(0x01);
-            chestActivationMessage.WriteByte(responseId);
-            chestActivationMessage.WriteByte(0x06);
-            chestActivationMessage.WriteByte(sessionId);
-            chestActivationMessage.WriteUInt16(targetEntityId);
-            WritePlayerEntitySynch(conn, chestActivationMessage);
-            conn.MessageQueue.Enqueue(chestActivationMessage.ToArray());
+            QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "CHEST");
 
-            var nonCombatInteractiveMessage = new LEWriter();
-            nonCombatInteractiveMessage.WriteByte(0x03);
-            nonCombatInteractiveMessage.WriteUInt16(targetEntityId);
-            nonCombatInteractiveMessage.WriteByte(0x0A);
-            nonCombatInteractiveMessage.WriteUInt32(0x00000001);
-            WriteNonCombatInteractiveEntitySynchInfo(nonCombatInteractiveMessage, chest.GCType);
-            conn.MessageQueue.Enqueue(nonCombatInteractiveMessage.ToArray());
+            QueueInteractiveActivation(conn, targetEntityId, chest.GCType);
 
             PlayerState playerState = GetPlayerState(conn.ConnId.ToString());
             int pLevel = playerState?.Level ?? 1;
@@ -3127,6 +3115,49 @@ namespace DungeonRunners.Networking
             ChangeZone(conn, zoneName, "");
         }
 
+        internal static bool QueueTownPortalUpdates(RRConnection conn, ushort inventoryId, uint itemSlot,
+            byte[] remainingItem, Func<RRConnection, LEWriter, bool> writeSynch)
+        {
+            // Freeze the committed item and destination now, then sample HP in the outgoing frame.
+            ushort questsId = conn.QuestManagerId;
+            uint zoneId = conn.CurrentZoneId;
+            string zoneName = conn.CurrentZoneName;
+            return QueueSimulationComponentUpdate(conn, inventoryId, () =>
+            {
+                var writer = new LEWriter();
+                writer.WriteByte(0x35);
+                writer.WriteUInt16(inventoryId);
+                writer.WriteByte(0x1F);
+                writer.WriteUInt32(itemSlot);
+                if (!writeSynch(conn, writer))
+                    throw new InvalidOperationException("Town portal item removal synchronization failed");
+                if (remainingItem != null)
+                {
+                    writer.WriteByte(0x35);
+                    writer.WriteUInt16(inventoryId);
+                    writer.WriteByte(0x1E);
+                    writer.WriteByte(0x0B);
+                    writer.WriteBytes(remainingItem);
+                    if (!writeSynch(conn, writer))
+                        throw new InvalidOperationException("Town portal stack synchronization failed");
+                }
+                // Resolve the destination against QuestManager's own component header.
+                // Its owner is Player, while the inventory belongs to the avatar.
+                var destination = new LEWriter();
+                destination.WriteByte(0x35);
+                destination.WriteUInt16(questsId);
+                destination.WriteByte(0x0A);
+                destination.WriteByte(0x01);
+                destination.WriteUInt32(zoneId);
+                destination.WriteCString(zoneName);
+                destination.WriteCString("");
+                if (!writeSynch(conn, destination))
+                    throw new InvalidOperationException("Town portal quest-manager synchronization failed");
+                writer.WriteBytes(destination.ToArray());
+                return writer.ToArray();
+            });
+        }
+
         public bool SpawnTownPortalWithRemoval(RRConnection conn, string targetZone,
       ushort componentId, uint itemSlotId, PlayerState playerState,
       GCObject item, string gcLower, byte itemX, byte itemY, int remainingCount)
@@ -3205,43 +3236,17 @@ namespace DungeonRunners.Networking
 
             try
             {
-            var removeWriter = new LEWriter();
-            removeWriter.WriteByte(0x07);
-            removeWriter.WriteByte(0x35);
-            removeWriter.WriteUInt16(componentId);
-            removeWriter.WriteByte(0x1F);
-            removeWriter.WriteUInt32(itemSlotId);
-            if (!WritePlayerEntitySynch(conn, removeWriter))
-                throw new InvalidOperationException("Town portal item removal synchronization failed");
-
+            byte[] remainingItem = null;
             if (remainingCount > 0)
             {
-                removeWriter.WriteByte(0x35);
-                removeWriter.WriteUInt16(componentId);
-                removeWriter.WriteByte(0x1E);
-                removeWriter.WriteByte(0x0B);
+                var itemWriter = new LEWriter();
                 int remainingLevel = item.StoredLevel >= 0 ? item.StoredLevel : Math.Max(1, item.GetItemRequiredLevel());
-                item.WriteItemData(removeWriter, itemSlotId, itemX, itemY, (byte)Math.Min(remainingCount, byte.MaxValue), remainingLevel);
-                if (!WritePlayerEntitySynch(conn, removeWriter))
-                    throw new InvalidOperationException("Town portal stack synchronization failed");
+                item.WriteItemData(itemWriter, itemSlotId, itemX, itemY, (byte)Math.Min(remainingCount, byte.MaxValue), remainingLevel);
+                remainingItem = itemWriter.ToArray();
             }
 
-            removeWriter.WriteByte(0x06);
-            SendToClient(conn, removeWriter.ToArray());
-
-            var questManagerWriter = new LEWriter();
-            questManagerWriter.WriteByte(0x07);
-            questManagerWriter.WriteByte(0x35);
-            questManagerWriter.WriteUInt16(conn.QuestManagerId);
-            questManagerWriter.WriteByte(0x0A);
-            questManagerWriter.WriteByte(0x01);
-            questManagerWriter.WriteUInt32(conn.CurrentZoneId);
-            questManagerWriter.WriteCString(conn.CurrentZoneName);
-            questManagerWriter.WriteCString("");
-            if (!WritePlayerEntitySynch(conn, questManagerWriter))
-                throw new InvalidOperationException("Town portal quest-manager synchronization failed");
-            questManagerWriter.WriteByte(0x06);
-            SendToClient(conn, questManagerWriter.ToArray());
+            if (!QueueTownPortalUpdates(conn, componentId, itemSlotId, remainingItem, WritePlayerEntitySynch))
+                throw new InvalidOperationException("Town portal updates could not be queued");
 
             var spawnWriter = new LEWriter();
             spawnWriter.WriteByte(0x07);

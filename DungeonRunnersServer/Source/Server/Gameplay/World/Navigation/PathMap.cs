@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -473,14 +473,8 @@ namespace DungeonRunners.Core
                 return false;
             }
 
-            if (!TryGetClosestWalkableNodeAtWorldFixed(
-                    startFixedX,
-                    startFixedY,
-                    0,
-                    false,
-                    out PathNode startNode,
-                    out _,
-                    out _))
+            PathNode startNode = GetClosestNodeFixed(startFixedX, startFixedY, 0);
+            if (startNode == null)
                 return false;
 
             canReach = CanReachPointFromNodeDirectionFixed(
@@ -800,14 +794,10 @@ namespace DungeonRunners.Core
                 return 0;
             if (directionFixedX == 0 && directionFixedY == 0)
                 return requestedDistanceFixed;
-            if (!TryGetClosestWalkableNodeAtWorldFixed(
-                    startFixedX,
-                    startFixedY,
-                    0,
-                    false,
-                    out PathNode node,
-                    out _,
-                    out _))
+            // The 2D ground ray starts at height zero. Only the fallback neighbor
+            // search applies the height limit, never the containing tile.
+            PathNode node = GetClosestNodeFixed(startFixedX, startFixedY, 0);
+            if (node == null)
                 return 0;
 
             int distance = CastGroundRayDistanceFromNodeFixed(node, startFixedX, startFixedY,

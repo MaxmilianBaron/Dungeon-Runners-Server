@@ -941,12 +941,27 @@ public partial class GameServer
             return "Armor";
         }
 
-        private static void WriteNonCombatInteractiveEntitySynchInfo(LEWriter writer, string gcType = null)
+        private static void QueueInteractiveActivation(RRConnection conn, ushort entityId, string gcType)
         {
             uint hpWire = ResolveAuthoredUnitMaxHealthWire(gcType);
+            uint? activator = WorldEntitySpawner.TracksActivatingPlayers(gcType) ? conn.CharSqlId : null;
+            conn.MessageQueue.Enqueue(BuildInteractiveActivation(entityId, (uint)conn.Avatar.Id, activator, hpWire));
+            Debug.LogError($"[ENTITY-SYNCH-INFO] packet=NCI owner=NonCombatInteractive gc={gcType} entity={entityId} tracked={activator.HasValue} flags=0x02 hp={hpWire}");
+        }
+
+        internal static byte[] BuildInteractiveActivation(ushort entityId, uint unitId, uint? characterId, uint hpWire)
+        {
+            var writer = new LEWriter();
+            writer.WriteByte(0x03);
+            writer.WriteUInt16(entityId);
+            writer.WriteByte(0x0A);
+            writer.WriteUInt32(unitId);
+            // Tracked objects read the persistent character ID before the entity sync flags.
+            if (characterId.HasValue)
+                writer.WriteUInt32(characterId.Value);
             writer.WriteByte(0x02);
             writer.WriteUInt32(hpWire);
-            Debug.LogError($"[ENTITY-SYNCH-INFO] packet=NCI owner=NonCombatInteractive gc={gcType ?? "<default>"} flags=0x02 hp={hpWire}");
+            return writer.ToArray();
         }
 
         private bool TryWriteEntitySynchForComponent(RRConnection conn, LEWriter writer, ushort componentId, byte subtype, EntitySynchInfoContext context, string packetName)

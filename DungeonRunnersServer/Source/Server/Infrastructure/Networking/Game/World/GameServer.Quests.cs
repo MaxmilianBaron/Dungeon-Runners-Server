@@ -380,6 +380,26 @@ namespace DungeonRunners.Networking
             }
             if (!ZoneSpawner.Instance.TryGetProceduralSnapshot(GetDungeonLayoutSeedKey(conn, conn.CurrentZoneName), out var snapshot))
                 return false;
+            return TryFindDungeonQuestTarget(snapshot, name, out x, out y, out z);
+        }
+
+        private static bool TryFindDungeonQuestTarget(DungeonMazeSpawner.ProceduralDungeonSnapshot snapshot,
+            string name, out int x, out int y, out int z)
+        {
+            x = y = z = 0;
+            if (snapshot == null || string.IsNullOrWhiteSpace(name))
+                return false;
+
+            // Room waypoints are already in world coordinates, unlike tile-local entities.
+            var waypoint = snapshot.FindWaypoint(name);
+            if (waypoint != null)
+            {
+                x = waypoint.PosFixedX;
+                y = waypoint.PosFixedY;
+                z = waypoint.PosFixedZ;
+                return true;
+            }
+
             foreach (var cell in snapshot.WorldCells)
             {
                 if (!AuthoredGameplayCatalog.QuestLocationsByTile.TryGetValue(cell.TileType, out List<ZoneWaypointData> tileLocations))

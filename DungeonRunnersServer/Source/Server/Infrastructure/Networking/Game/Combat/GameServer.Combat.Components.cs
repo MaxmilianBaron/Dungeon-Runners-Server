@@ -402,16 +402,7 @@ public partial class GameServer
                             }
                             else if (weData.IsGate)
                             {
-                                var ackMessage = new LEWriter();
-                                ackMessage.WriteByte(0x35);
-                                ackMessage.WriteUInt16(componentId);
-                                ackMessage.WriteByte(0x01);
-                                ackMessage.WriteByte(responseId);
-                                ackMessage.WriteByte(0x06);
-                                ackMessage.WriteByte(sessionID);
-                                ackMessage.WriteUInt16(targetEntityID);
-                                WritePlayerEntitySynch(conn, ackMessage);
-                                conn.MessageQueue.Enqueue(ackMessage.ToArray());
+                                QueueTargetActionAck(conn, componentId, targetEntityID, responseId, sessionID, "GATE");
                                 HandleQuestWorldEntityActivation(conn, weData);
 
                                 bool isPvpGate = weData.GCType != null &&
@@ -433,24 +424,9 @@ public partial class GameServer
                              }
                              else
                              {
-                                var ackMessage = new LEWriter();
-                                ackMessage.WriteByte(0x35);
-                                ackMessage.WriteUInt16(componentId);
-                                ackMessage.WriteByte(0x01);
-                                ackMessage.WriteByte(responseId);
-                                ackMessage.WriteByte(0x06);
-                                ackMessage.WriteByte(sessionID);
-                                ackMessage.WriteUInt16(targetEntityID);
-                                WritePlayerEntitySynch(conn, ackMessage);
-                                conn.MessageQueue.Enqueue(ackMessage.ToArray());
+                                QueueTargetActionAck(conn, componentId, targetEntityID, responseId, sessionID, "INTERACTIVE");
 
-                                var nonCombatInteractiveMessage = new LEWriter();
-                                nonCombatInteractiveMessage.WriteByte(0x03);
-                                nonCombatInteractiveMessage.WriteUInt16(targetEntityID);
-                                nonCombatInteractiveMessage.WriteByte(0x0A);
-                                nonCombatInteractiveMessage.WriteUInt32(0x00000000);
-                                WriteNonCombatInteractiveEntitySynchInfo(nonCombatInteractiveMessage, weData.GCType);
-                                conn.MessageQueue.Enqueue(nonCombatInteractiveMessage.ToArray());
+                                QueueInteractiveActivation(conn, targetEntityID, weData.GCType);
                                 Debug.LogError($"[WORLD-ENTITY] Sent NCI activate (0x03/0x0A) for {weData.EntityType}: {weData.Label}");
                                 HandleQuestWorldEntityActivation(conn, weData);
 
@@ -1456,16 +1432,7 @@ public partial class GameServer
             if (matchedReflectedTarget && hasActivateTargetPosition)
                 StartActivateMoving(conn, targetEntityID, activateTargetFixedX, activateTargetFixedY, ACTIVATE_UNIT_TARGET_RADIUS_FIXED, activateFollowConnId, activateMovingEntityId);
 
-            var npcActivateResponseMessage = new LEWriter();
-            npcActivateResponseMessage.WriteByte(0x35);
-            npcActivateResponseMessage.WriteUInt16(componentId);
-            npcActivateResponseMessage.WriteByte(0x01);
-            npcActivateResponseMessage.WriteByte(responseId);
-            npcActivateResponseMessage.WriteByte(0x06);
-            npcActivateResponseMessage.WriteByte(sessionID);
-            npcActivateResponseMessage.WriteUInt16(targetEntityID);
-            WritePlayerEntitySynch(conn, npcActivateResponseMessage);
-            QueueClientEntityStream(conn, npcActivateResponseMessage.ToArray());
+            QueueTargetActionAck(conn, componentId, targetEntityID, responseId, sessionID, "NPC");
             Debug.LogError($"[NPC]  Queued activate response for scheduled CEM block");
 
             if (BlingGnomeRuntime.Instance.HasGnome(conn.ConnId))
@@ -1494,20 +1461,34 @@ public partial class GameServer
             return WorldEntitySpawner.Instance != null && WorldEntitySpawner.Instance.TryGetEntity(targetEntityID, out _);
         }
 
-        private void QueueTargetActionAck(RRConnection conn, ushort componentId, ushort targetEntityId, byte responseId, byte sessionId, string tag)
+        private bool QueueTargetActionAck(RRConnection conn, ushort componentId, ushort targetEntityId, byte responseId, byte sessionId, string tag)
         {
-            if (conn == null || componentId == 0) return;
-            var ackMessage = new LEWriter();
-            ackMessage.WriteByte(0x35);
-            ackMessage.WriteUInt16(componentId);
-            ackMessage.WriteByte(0x01);
-            ackMessage.WriteByte(responseId);
-            ackMessage.WriteByte(0x06);
-            ackMessage.WriteByte(sessionId);
-            ackMessage.WriteUInt16(targetEntityId);
-            WritePlayerEntitySynch(conn, ackMessage);
-            QueueClientEntityStream(conn, ackMessage.ToArray());
+            if (!QueueActivationResponse(conn, componentId, targetEntityId, responseId, sessionId, WritePlayerEntitySynch))
+                return false;
             Debug.LogError($"[{tag}] Queued reflected target action ack in scheduled CEM block target=0x{targetEntityId:X4} session={sessionId}");
+            return true;
+        }
+
+        internal static bool QueueActivationResponse(RRConnection conn, ushort componentId, ushort targetEntityId,
+            byte responseId, byte sessionId, Func<RRConnection, LEWriter, bool> writeSynch)
+        {
+            // Damage and regeneration may still run between the request and its outgoing frame.
+            return QueueSimulationComponentUpdate(conn, componentId,
+                () => BuildActivationResponse(conn, componentId, targetEntityId, responseId, sessionId, writeSynch));
+        }
+
+        private static byte[] BuildActivationResponse(RRConnection conn, ushort componentId, ushort targetEntityId,
+            byte responseId, byte sessionId, Func<RRConnection, LEWriter, bool> writeSynch)
+        {
+            var writer = new LEWriter();
+            writer.WriteByte(0x35);
+            writer.WriteUInt16(componentId);
+            writer.WriteByte(0x01);
+            writer.WriteByte(responseId);
+            writer.WriteByte(0x06);
+            writer.WriteByte(sessionId);
+            writer.WriteUInt16(targetEntityId);
+            return writeSynch(conn, writer) ? writer.ToArray() : Array.Empty<byte>();
         }
 
         private bool TrackPendingPortalActivation(RRConnection conn, ushort componentId, ushort targetEntityId, byte responseId, byte sessionId, ZonePortal portal)
@@ -1970,7 +1951,7 @@ public partial class GameServer
         {
             return conn != null
                 && (conn.AvatarSpawnUpdatesRemaining != 0
-                    || conn.Knockback.Active
+                    || conn.Knockback.BlocksActions
                     || conn.HasActiveUseTarget
                     || conn.UsePositionActionMirrored
                     || HasActiveSkillBehaviorSlot(conn));
@@ -1982,7 +1963,7 @@ public partial class GameServer
                 return HasCurrentPlayerBehaviorSlot(conn);
 
             return conn.AvatarSpawnUpdatesRemaining != 0
-                || conn.Knockback.Active
+                || conn.Knockback.BlocksActions
                 || conn.HasActiveUseTarget
                 || conn.UsePositionActionMirrored
                 || HasActiveSkillBehaviorSlot(conn, GetActiveSkillBusyKey(conn, action.ComponentId, action.ManipulatorId));
