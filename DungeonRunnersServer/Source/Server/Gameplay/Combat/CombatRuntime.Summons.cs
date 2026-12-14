@@ -8,6 +8,7 @@ namespace DungeonRunners.Combat
 {
     public partial class CombatRuntime
     {
+        internal event Action<uint, Monster> OnPlayerWeaponSkillHit;
         public event Action<uint, Monster, uint, string> OnPlayerHitEvent;
 
         public void DispatchPlayerDamageEvents(uint sourceEntityId, Monster target, uint damageWire, string effectPath, string source)

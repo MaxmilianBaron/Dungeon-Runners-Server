@@ -1056,7 +1056,9 @@ namespace DungeonRunners.Networking
 
             // The local skill effect starts movement on the next simulation step.
             // Serializing the action on a later network update must not restart it.
-            if (action.ActionClassId == 0x0A)
+            // The component writer still emits both actions. A second hit cannot
+            // redirect the displacement already being simulated by this behavior.
+            if (action.ActionClassId == 0x0A && !conn.Knockback.Active)
                 conn.Knockback = new KnockbackMotion(action.HeadingWire, action.StrengthWire);
             return true;
         }
@@ -2361,6 +2363,7 @@ namespace DungeonRunners.Networking
             _equipment = new Equipment(this);
             CombatRuntime.Instance.OnMonsterSpawned += OnMonsterSpawned;
             CombatRuntime.Instance.ResolveMonsterDifficulty = ResolveSpawnDifficulty;
+            CombatRuntime.Instance.OnPlayerWeaponSkillHit += OnPlayerWeaponSkillHit;
             CombatRuntime.Instance.OnPlayerHitEvent += OnPlayerFriendlySummonHit;
             CombatRuntime.Instance.OnMonsterDespawned += OnMonsterDespawned;
             CombatRuntime.Instance.OnStockUnitDead += OnStockUnitDead;
@@ -2410,6 +2413,7 @@ namespace DungeonRunners.Networking
             CombatRuntime.Instance.OnMonsterAttackStarted -= OnMonsterAttackStarted;
             CombatRuntime.Instance.OnMonsterFollowReachedNearStop -= OnMonsterFollowReachedNearStop;
             CombatRuntime.Instance.OnMonsterAttackResolved -= OnMonsterAttackResolved;
+            CombatRuntime.Instance.OnPlayerWeaponSkillHit -= OnPlayerWeaponSkillHit;
             CombatRuntime.Instance.OnPlayerHitEvent -= OnPlayerFriendlySummonHit;
             CombatRuntime.Instance.OnStockUnitDead -= OnStockUnitDead;
             CombatRuntime.Instance.OnStockUnitRespawned -= OnStockUnitRespawned;

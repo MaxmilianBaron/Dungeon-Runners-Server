@@ -893,6 +893,8 @@ namespace DungeonRunners.Networking
 
         private struct PendingSpell
         {
+            public int EffectLevel;
+            public HashSet<uint> PiercedTargets;
             public long Sequence;
             public long SubEntityOrder;
             public RRConnection Conn;
@@ -1239,6 +1241,7 @@ namespace DungeonRunners.Networking
                     ProcessPendingSpellProjectilesForPlayerEntity(entityId, simulationTick);
                     ProcessPendingSpellsForPlayerEntity(entityId, simulationTick);
                     ProcessPendingSelfSpellEffects(entityId, simulationTick);
+                    UpdateSkillEffects(entityId, simulationTick);
                     ProcessPendingBlingGnomeSkillEffects(entityId, simulationTick);
                     ProcessPendingAoECasts(entityId, simulationTick);
                     AdvanceFriendlySummonCast(entityId, simulationTick);
@@ -1294,6 +1297,8 @@ namespace DungeonRunners.Networking
         {
             if (conn == null || state == null || spell == null)
                 return false;
+            if (state.GetActiveAttributeModifierValue("SILENCE") > 0)
+                return false;
             if (!Combat.SpellDatabase.TryValidatePlayerResourceCommitRuntime(spell, out string resourceRuntimeReason))
             {
                 SkillEffectTracker.RecordPlayerGraph(conn.Avatar != null ? (uint)conn.Avatar.Id : 0u, 0, spell.SkillId, spell.TargetType, spell.OrderedEffects?.Count ?? 0, "rejected", resourceRuntimeReason, unchecked((uint)simulationTick));
@@ -1333,7 +1338,8 @@ namespace DungeonRunners.Networking
             {
                 if (Combat.SpellDatabase.IsBlingGnomeConversionSkill(spell))
                     UpdateBlingGnomeSkillFacing(conn);
-                state.SetCurrentMana(newManaWire, $"ActiveSkill::use:{spell.DisplayName}");
+                if (spell.AddModifierWhileClosing) conn.EndSkillApproach();
+            state.SetCurrentMana(newManaWire, $"ActiveSkill::use:{spell.DisplayName}");
                 activeCharacter.currentMana = newManaWire;
                 StartActiveSkillBusy(conn, componentId, actionId, spell, state, startsAfterSkillsChild);
                 BeginFriendlySummonCast(conn, state, spell, skillLevel, componentId, actionId);
@@ -1516,6 +1522,14 @@ namespace DungeonRunners.Networking
                         out sourceOffsetFixedX,
                         out sourceOffsetFixedY,
                         out sourceOffsetFixedZ);
+                    if (pending.Spell.BurstCountMinF32 > 256 && pending.Spell.PlayerEffects?.Kind == PlayerEffectKind.Burst)
+                    {
+                        var actor = new SkillPoint(actorFixedX, actorFixedY, actorFixedZ);
+                        var origin = new SkillPoint(sourceFixedX, sourceFixedY, sourceFixedZ);
+                        int heading = UnitMover.VectorToHeadingFixed(effectAimFixedX - sourceFixedX, effectAimFixedY - sourceFixedY);
+                        EnqueueBurst(pending, actor, origin, heading, nowTick);
+                        continue;
+                    }
                     geometryResolved = TryResolveSpellProjectileGeometryFixed(
                         pending.Conn,
                         pending.InstanceKey,
@@ -1533,24 +1547,7 @@ namespace DungeonRunners.Networking
                 {
                     if (!pending.WeaponProjectileRuntime)
                     {
-                        pending.StartFixedX = geometry.ProjectileSourceFixedX;
-                        pending.StartFixedY = geometry.ProjectileSourceFixedY;
-                        pending.AimFixedX = geometry.BurstTargetFixedX;
-                        pending.AimFixedY = geometry.BurstTargetFixedY;
-                        pending.CurrentFixedX = geometry.ProjectileSourceFixedX;
-                        pending.CurrentFixedY = geometry.ProjectileSourceFixedY;
-                        pending.CurrentFixedZ = sourceFixedZ;
-                        pending.DirectionFixedX = geometry.ProjectileDirectionFixedX;
-                        pending.DirectionFixedY = geometry.ProjectileDirectionFixedY;
-                        pending.VelocityFixedX = geometry.ProjectileVelocityFixedX;
-                        pending.VelocityFixedY = geometry.ProjectileVelocityFixedY;
-                        pending.VelocityFixedZ = 0;
-                        PathMap projectilePathMap = ResolveUseTargetMovingPathMap(pending.Conn);
-                        pending.GroundOffsetFixedZ = projectilePathMap != null
-                            && projectilePathMap.TryGetHeightAtFixed(pending.CurrentFixedX, pending.CurrentFixedY, out int projectileGroundFixedZ)
-                                ? pending.CurrentFixedZ - projectileGroundFixedZ
-                                : 12 * UnitMover.Fixed;
-                        pending.ProjectileGeometryInitialized = true;
+                        SetProjectileGeometry(ref pending, geometry, sourceFixedZ);
                     }
                 }
                 else
@@ -1558,11 +1555,7 @@ namespace DungeonRunners.Networking
                     pending.StartFixedX = sourceFixedX;
                     pending.StartFixedY = sourceFixedY;
                 }
-                pending.SubEntityOrder = CombatRuntime.Instance.RegisterClientSubEntity(ClientSubEntityKind.PlayerSpellProjectile, pending.Sequence, pending.InstanceKey, RemovePendingSpellRuntime);
-                pending.ProjectileSubEntityRegistered = true;
-                pending.LastUpdateTick = nowTick;
-                Debug.LogError($"[SPELL-PROJECTILE] subentity init spell={pending.Spell?.DisplayName ?? pending.Spell?.SkillId ?? "spell"} seq={pending.Sequence} receivedTick={pending.ActionReceiveTick} packetWriterTick={pending.ActionResponseWriterTick} simulationApplyTick={pending.ActionResponseSimulationApplyTick} fireTick={pending.FireTick} firstUpdateTick={nowTick + 1} tick={nowTick} collisionActorFixed=({actorFixedX},{actorFixedY},{actorFixedZ}) effectSourceFixed=({sourceFixedX},{sourceFixedY},{sourceFixedZ}) actionAimFixed=({actionAimFixedX},{actionAimFixedY},{pending.ActionAimFixedZ}) effectAimFixed=({effectAimFixedX},{effectAimFixedY},{pending.ActionAimFixedZ}) burstHeadingFixed={geometry.BurstHeadingFixed} burstDirectionFixed=({geometry.BurstDirectionFixedX},{geometry.BurstDirectionFixedY}) burstSourceRawFixed=({geometry.BurstSourceRawFixedX},{geometry.BurstSourceRawFixedY}) burstSourceFixed=({geometry.BurstSourceFixedX},{geometry.BurstSourceFixedY}) burstTargetFixed=({geometry.BurstTargetFixedX},{geometry.BurstTargetFixedY}) projectileSourceRawFixed=({geometry.ProjectileSourceRawFixedX},{geometry.ProjectileSourceRawFixedY}) projectileSourceFixed=({pending.StartFixedX},{pending.StartFixedY},{sourceFixedZ}) projectileDirectionFixed=({pending.DirectionFixedX},{pending.DirectionFixedY}) projectileVelocityFixed=({pending.VelocityFixedX},{pending.VelocityFixedY}) burstRayDistanceFixed={geometry.BurstRayDistanceFixed} projectileRayDistanceFixed={geometry.ProjectileRayDistanceFixed} projectileOffsetFixed={pending.ProjectileOffsetF32} burstOffsetFixed={pending.Spell?.BurstOffsetF32 ?? 0} burstDistanceFixed={pending.Spell?.BurstDistanceF32 ?? 0} geometryResolved={geometryResolved} headingFixed={headingFixed} sourceOffsetFixed=({sourceOffsetFixedX},{sourceOffsetFixedY},{sourceOffsetFixedZ}) sourceOffsetResolved={sourceOffsetResolved} avatar={pending.State?.AvatarGcType ?? ""} phase=player-pre-follow-client sourceFunction=ActiveSkill::update@0x005392F0->ActiveSkill::doSkillEffect@0x00539630->SpellBurstEffect::doBurst@0x0054A4F0->SpellProjectile::init@0x00554CF0->EntityManager::addSubEntity");
-                _pendingSpells.Enqueue(pending);
+                RegisterSpellProjectile(ref pending, nowTick);
             }
         }
 
@@ -1588,8 +1581,9 @@ namespace DungeonRunners.Networking
             if (conn == null
                 || spell == null
                 || !spell.HasBurstEffect
-                || spell.BurstCountMinF32 != UnitMover.Fixed
-                || spell.BurstCountMaxF32 != UnitMover.Fixed)
+                || spell.BurstCountMinF32 < UnitMover.Fixed
+                || spell.BurstCountMinF32 > 16 * UnitMover.Fixed
+                || spell.BurstCountMinF32 != spell.BurstCountMaxF32)
                 return false;
 
             geometry.BurstHeadingFixed = UnitMover.VectorToHeadingFixed(aimFixedX - sourceFixedX, aimFixedY - sourceFixedY);
@@ -1745,6 +1739,11 @@ namespace DungeonRunners.Networking
                     continue;
                 }
 
+                if (pending.Spell.PlayerEffects?.Kind is PlayerEffectKind.Ray or PlayerEffectKind.IceBurst)
+                {
+                    RunGroundEffects(pending);
+                    continue;
+                }
                 if (pending.Spell.HasTeleportEffect)
                 {
                     ApplySpellTeleportEffect(pending, simulationTick);
@@ -1956,6 +1955,7 @@ namespace DungeonRunners.Networking
         private void CancelPendingCombatForConnection(RRConnection conn, bool preserveAttributeModifiers = false)
         {
             if (conn == null) return;
+            if (conn.Avatar != null) _skillEffects.Remove((uint)conn.Avatar.Id);
             TryClearUseTargetAndReleaseControl(conn, "combat-lifecycle-cancel");
             ClearActiveSkillBusyRuntimeForConnection(conn);
             uint avatarEntityId = conn.Avatar != null
@@ -2216,10 +2216,18 @@ namespace DungeonRunners.Networking
                     int projectileRadiusF32 = WeaponUseRuntime.ProjectileRadiusFromAuthoredSizeF32(pending.ProjectileSizeF32);
                     Debug.LogError($"[SPELL-PROJECTILE] subentity impact spell={spell.DisplayName ?? spell.SkillId ?? "spell"} seq={pending.Sequence} target={target.Name}#{target.EntityId} segmentF32={beforeDistanceF32}->{afterDistanceF32} hitDistF32={hitDistanceF32} tick={updateTick} updates={pending.UpdatesCompleted}/{pending.MaxLifetimeTicks} radiusF32={hitRadiusF32} projectileRadiusF32={projectileRadiusF32} worldBlocked={worldBlocked} source={source ?? "unknown"}");
                     if (target.IsAlive && CombatRuntime.Instance.PeekMonsterCurrentHPWire(target) != 0)
-                        HandleSpellAttack(pending.Conn, pending.State, target, pending.ManipId, pending.UseFlags,
-                            "SpellProjectile", false, pending.SkillUseCommitted, usePositionProjectileImpact: pending.QueuedWithoutInitialTarget);
+                        ApplySpellDamageToMonster(pending.Conn, pending.State, spell, target,
+                            CombatRuntime.Instance.GetRoomRngForMonster(target),
+                            pending.EffectLevel > 0 ? pending.EffectLevel : GetPlayerSkillLevel(pending.Conn, spell),
+                            false, "SpellProjectile");
                     if (!pending.WeaponProjectileRuntime && !string.IsNullOrWhiteSpace(spell.ProjectileObjectPath))
                         CombatRuntime.Instance.DispatchMonsterProjectileHitProcs(target, spell.ProjectileObjectPath, null);
+                    if (spell.ShortName == "PenetrateKnockdownShot")
+                    {
+                        (pending.PiercedTargets ??= new()).Add(target.EntityId);
+                        pending.CurrentDistanceF32 = afterDistanceF32;
+                        return afterDistanceF32 >= maxDistanceF32 || pending.UpdatesCompleted >= pending.MaxLifetimeTicks;
+                    }
                     return true;
                 }
 
@@ -2344,6 +2352,7 @@ namespace DungeonRunners.Networking
                 useClientVisiblePosition: true);
             foreach (var candidate in nativeOrderedCandidates)
             {
+                if (pending.PiercedTargets?.Contains(candidate.EntityId) == true) continue;
                 if (!CombatRuntime.Instance.IsProjectileHittableMonster(candidate, instanceKey, zoneName))
                     continue;
 

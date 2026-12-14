@@ -79,6 +79,8 @@ namespace DungeonRunners.Networking
             }
             if (conn.Knockback.Starting)
             {
+                if (conn.HasActiveUseTarget || conn.UseTargetMovingActive)
+                    StopPlayerUseTargetActionSlot(conn, "KnockBack::EnterKnockBack");
                 // EnterKnockBack stops the current FollowClient stream once.
                 StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed, "KnockBack::EnterKnockBack");
                 conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
@@ -87,6 +89,8 @@ namespace DungeonRunners.Networking
             if (!conn.Knockback.TryStep(x, y, out int nextX, out int nextY))
                 return false;
 
+            if (!conn.Knockback.Active)
+                conn.PlayerBehaviorActionStoppedTick = _combatTick;
             map.CastGroundRayFixed(x, y, z, nextX, nextY, out int groundX, out int groundY, out int groundZ);
             groundZ = ResolveConnectionGroundHeightFixed(conn, map, groundX, groundY, groundZ);
             conn.PlayerPosFixedX = conn.LivePlayerPosFixedX = groundX;

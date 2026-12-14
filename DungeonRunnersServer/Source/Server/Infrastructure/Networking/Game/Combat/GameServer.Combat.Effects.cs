@@ -294,7 +294,7 @@ public partial class GameServer
                     || pending.Conn.Avatar == null
                     || pending.State == null
                     || pending.Spell == null
-                    || (pending.Modifier == null && pending.Spell.FriendlySummon?.IsHitProc != false)
+                    || (pending.Modifier == null && pending.Spell.PlayerEffects == null && pending.Spell.FriendlySummon?.IsHitProc != false)
                     || !string.Equals(RoomRuntime.NormalizeInstanceKey(GetInstanceZoneKey(pending.Conn)), RoomRuntime.NormalizeInstanceKey(pending.InstanceKey), StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (!_playerStates.TryGetValue(pending.Conn.ConnId.ToString(), out PlayerState currentState)
@@ -308,62 +308,59 @@ public partial class GameServer
                         x, y, z, x + UnitMover.ZRotateCosFixed(heading >> 8), y + UnitMover.ZRotateSinFixed(heading >> 8));
                     continue;
                 }
-                var attributes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                bool attributesValid = pending.Modifier.Attributes != null && pending.Modifier.Attributes.Count > 0;
-                for (int attributeIndex = 0; attributesValid && attributeIndex < pending.Modifier.Attributes.Count; attributeIndex++)
+                if (pending.Spell.PlayerEffects != null)
                 {
-                    Combat.SpellAttributeModifierData attribute = pending.Modifier.Attributes[attributeIndex];
-                    if (attribute == null || string.IsNullOrWhiteSpace(attribute.Attribute))
-                    {
-                        attributesValid = false;
-                        break;
-                    }
-                    int value = attribute.ResolveLevelValue(pending.SkillLevel);
-                    attributes[attribute.Attribute] = attributes.TryGetValue(attribute.Attribute, out int existingValue)
-                        ? checked(existingValue + value)
-                        : value;
-                }
-                string modifierType = !string.IsNullOrWhiteSpace(pending.Modifier.ModifierId)
-                    ? pending.Modifier.ModifierId
-                    : pending.Modifier.EffectId;
-                if (!attributesValid || attributes.Count == 0 || string.IsNullOrWhiteSpace(modifierType))
-                    continue;
-                ushort durationTicks = pending.Modifier.ResolveDurationTicks(pending.SkillLevel);
-                uint powerLevel = unchecked((uint)pending.Spell.ResolvePowerLevelF32(pending.SkillLevel));
-                uint sourceEntityId = (uint)pending.Conn.Avatar.Id;
-                if (!_activeModifiers.TryNextId(out uint modifierId))
-                {
-                    Debug.LogError($"[SELF-SPELL-EFFECT] action=reject seq={pending.Sequence} player={pending.Conn.LoginName} spell={pending.Spell.SkillId} reason=modifier-id-range-exhausted tick={simulationTick}");
+                    RunSelfEffects(pending);
                     continue;
                 }
-                bool applied = pending.State.ApplyAuthoredAttributeModifier(
-                    modifierType,
-                    attributes,
-                    durationTicks,
-                    pending.Modifier.RemoveOnDeath,
-                    $"ActiveSkill::doSkillEffect:{pending.Spell.SkillId}",
-                    modifierType,
-                    sourceEntityId,
-                    pending.Spell.SkillId,
-                    pending.Modifier.EffectId ?? pending.Spell.EffectId,
-                    powerLevel,
-                    pending.Modifier.StackRule,
-                    pending.Modifier.TerminateWhenHitChance,
-                    (byte)Math.Clamp(pending.SkillLevel, 0, byte.MaxValue),
-                    0x01);
-                if (applied)
-                {
-                    RecordModifierSent(
-                        pending.Conn.LoginName,
-                        modifierType,
-                        modifierId,
-                        (byte)Math.Clamp(pending.SkillLevel, 0, byte.MaxValue),
-                        powerLevel,
-                        durationTicks,
-                        0x01);
-                }
-                Debug.LogError($"[SELF-SPELL-EFFECT] action=apply seq={pending.Sequence} player={pending.Conn.LoginName} entity={sourceEntityId} spell={pending.Spell.SkillId} modifier={modifierType} attributes={string.Join(",", attributes)} level={pending.SkillLevel} durationF32={pending.Modifier.ResolveDurationF32(pending.SkillLevel)} durationTicks={durationTicks} power={powerLevel} terminateWhenHitChance={pending.Modifier.TerminateWhenHitChance} applied={applied} tick={simulationTick} sourceFunction=ActiveSkill::doSkillEffect@0x00539630 SpellModEffect::doEffect@0x00554460 AttributeModifier::doEvent@0x005689B0");
+                ApplySelfModifier(pending, simulationTick);
             }
+        }
+
+        private void ApplySelfModifier(PendingSelfSpellEffect pending, uint simulationTick)
+        {
+            var attributes = PlayerEffectValues.Attributes(pending.Modifier, pending.SkillLevel,
+                pending.Spell.ResolvePowerLevelF32(pending.SkillLevel));
+            string modifierType = !string.IsNullOrWhiteSpace(pending.Modifier.ModifierId)
+                ? pending.Modifier.ModifierId
+                : pending.Modifier.EffectId;
+            if (attributes.Count == 0 || string.IsNullOrWhiteSpace(modifierType))
+                return;
+            ushort durationTicks = pending.Modifier.ResolveDurationTicks(pending.SkillLevel);
+            uint powerLevel = unchecked((uint)pending.Spell.ResolvePowerLevelF32(pending.SkillLevel));
+            uint sourceEntityId = (uint)pending.Conn.Avatar.Id;
+            if (!_activeModifiers.TryNextId(out uint modifierId))
+            {
+                Debug.LogError($"[SELF-SPELL-EFFECT] action=reject seq={pending.Sequence} player={pending.Conn.LoginName} spell={pending.Spell.SkillId} reason=modifier-id-range-exhausted tick={simulationTick}");
+                return;
+            }
+            bool applied = pending.State.ApplyAuthoredAttributeModifier(
+                modifierType,
+                attributes,
+                durationTicks,
+                pending.Modifier.RemoveOnDeath,
+                $"ActiveSkill::doSkillEffect:{pending.Spell.SkillId}",
+                modifierType,
+                sourceEntityId,
+                pending.Spell.SkillId,
+                pending.Modifier.EffectId ?? pending.Spell.EffectId,
+                powerLevel,
+                pending.Modifier.StackRule,
+                pending.Modifier.TerminateWhenHitChance,
+                (byte)Math.Clamp(pending.SkillLevel, 0, byte.MaxValue),
+                0x01);
+            if (applied)
+            {
+                RecordModifierSent(
+                    pending.Conn.LoginName,
+                    modifierType,
+                    modifierId,
+                    (byte)Math.Clamp(pending.SkillLevel, 0, byte.MaxValue),
+                    powerLevel,
+                    durationTicks,
+                    0x01);
+            }
+            Debug.LogError($"[SELF-SPELL-EFFECT] action=apply seq={pending.Sequence} player={pending.Conn.LoginName} entity={sourceEntityId} spell={pending.Spell.SkillId} modifier={modifierType} attributes={string.Join(",", attributes)} level={pending.SkillLevel} durationF32={pending.Modifier.ResolveDurationF32(pending.SkillLevel)} durationTicks={durationTicks} power={powerLevel} terminateWhenHitChance={pending.Modifier.TerminateWhenHitChance} applied={applied} tick={simulationTick} sourceFunction=ActiveSkill::doSkillEffect@0x00539630 SpellModEffect::doEffect@0x00554460 AttributeModifier::doEvent@0x005689B0");
         }
 
         private void ProcessPendingAoECasts(uint playerEntityId, uint simulationTick)
@@ -463,12 +460,13 @@ public partial class GameServer
             int skillLevel = pending.SkillLevel;
             if (conn == null || spell == null) return;
             bool sourceOffsetResolved = pending.CastSourceOffsetResolved;
-            if (!spell.HasAoEEffect)
+            bool cleave = spell.PlayerEffects?.Kind == PlayerEffectKind.Cleave;
+            if (!spell.HasAoEEffect && !cleave)
             {
                 Debug.LogError($"[SPELL-0x52] action=aoeScan spell={spell.DisplayName} state=skipped reason=no-SpellAOEEffect");
                 return;
             }
-            int authoredRangeF32 = spell.ResolveAoERadiusF32(skillLevel);
+            int authoredRangeF32 = cleave ? Math.Max(state.WeaponRangeF32, spell.Range << 8) : spell.ResolveAoERadiusF32(skillLevel);
             if (authoredRangeF32 <= 0)
             {
                 Debug.LogError($"[SPELL-0x52] action=aoeScan spell={spell.DisplayName} state=skipped reason=no-authored-radius");

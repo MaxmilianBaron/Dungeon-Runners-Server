@@ -1123,7 +1123,7 @@ public partial class CombatRuntime
 
         private static int ResolveMonsterMovementSpeedFixed(Monster monster)
         {
-            if (monster == null) return 0;
+            if (monster == null || monster.GetActiveAttributeModifierValue("IMMOBILE") > 0) return 0;
             int speedF32 = monster.MoveSpeedF32 > 0
                 ? monster.MoveSpeedF32
                 : monster.WalkSpeedF32 > 0 ? monster.WalkSpeedF32 : 0;

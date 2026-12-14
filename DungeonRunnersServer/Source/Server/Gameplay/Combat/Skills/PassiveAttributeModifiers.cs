@@ -3,11 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using DungeonRunners.Utilities;
+using DungeonRunners.Combat;
 
 namespace DungeonRunners.Data
 {
     public sealed class PassiveAttributeTotals
     {
+        internal List<PlayerTrigger> Triggers { get; } = new();
         private readonly Dictionary<string, int> _attributes = new Dictionary<string, int>(StringComparer.Ordinal);
 
         public IReadOnlyDictionary<string, int> AttributesF32 => _attributes.ToDictionary(pair => pair.Key, pair => unchecked(pair.Value << 8), StringComparer.Ordinal);
@@ -51,6 +53,7 @@ namespace DungeonRunners.Data
     {
         private static readonly HashSet<string> SupportedRuntimeAttributes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
+            "FEAR_RESIST",
             "STRENGTH",
             "AGILITY",
             "ENDURANCE",
@@ -77,10 +80,11 @@ namespace DungeonRunners.Data
             foreach (var skill in skills)
             {
                 if (string.IsNullOrWhiteSpace(skill.Skill)) continue;
-                if (!TryValidateRuntime(skill.Skill, out _)) continue;
-                string modifierPath = ResolveModifierPath(skill.Skill);
-                if (string.IsNullOrWhiteSpace(modifierPath)) continue;
-                AddModifierAttributes(totals, skill.Skill, modifierPath, skill.Level);
+                if (!TryResolve(skill.Skill, skill.Level, out string modifier, out var trigger, out _)) continue;
+                if (trigger != null)
+                    totals.Triggers.Add(trigger);
+                else
+                    AddModifierAttributes(totals, skill.Skill, modifier, skill.Level);
             }
 
             return totals;
@@ -96,16 +100,22 @@ namespace DungeonRunners.Data
             return string.IsNullOrWhiteSpace(modifierPath) ? null : modifierPath.Trim();
         }
 
-        public static bool TryValidateRuntime(string skillPath, out string reason)
+        public static bool TryValidateRuntime(string skillPath, out string reason) =>
+            TryResolve(skillPath, 1, out _, out _, out reason);
+
+        private static bool TryResolve(string skillPath, int level, out string modifierPath,
+            out PlayerTrigger trigger, out string reason)
         {
             reason = null;
+            modifierPath = null;
+            trigger = null;
             if (string.IsNullOrWhiteSpace(skillPath) || GCDatabase.Instance == null)
             {
                 reason = "passive-skill-unresolved";
                 return false;
             }
 
-            string modifierPath = ResolveModifierPath(skillPath);
+            modifierPath = ResolveModifierPath(skillPath);
             if (string.IsNullOrWhiteSpace(modifierPath))
             {
                 reason = "passive-modifier-unresolved";
@@ -115,6 +125,9 @@ namespace DungeonRunners.Data
             GCNode description = ResolveDescription(modifierPath, "AttributeModifier", "AttributeModifierDesc");
             if (description == null)
             {
+                var proc = ResolveDescription(modifierPath, "ProcModifier", "ProcModifierDesc");
+                trigger = SpellDatabase.BuildPlayerTrigger(skillPath, proc, level);
+                if (trigger != null) return true;
                 reason = "passive-modifier-description-unresolved";
                 return false;
             }
@@ -156,7 +169,7 @@ namespace DungeonRunners.Data
             }
         }
 
-        private static short ResolveAttributeValue(GCNode attributeNode, int inputF32)
+        internal static short ResolveAttributeValue(GCNode attributeNode, int inputF32)
         {
             int resolvedF32;
             if (!attributeNode.GetBool("OverrideTable", false) && attributeNode.EnumerateChildrenInOrder().Any())

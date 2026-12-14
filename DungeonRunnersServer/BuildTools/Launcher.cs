@@ -12,7 +12,10 @@ static class Launcher
         string outDir = Path.Combine(buildDir, "publish");
         string artifactsDir = Path.Combine(buildDir, "artifacts");
 
-        int rc = Run(root, "dotnet", "publish \"" + project + "\" -c Release -r win-x64 --self-contained false -p:UseSharedCompilation=false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:AssemblyName=Server --artifacts-path \"" + artifactsDir + "\" -o \"" + outDir + "\" -nologo");
+        string localSdk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Microsoft", "Dotnet-11-x64", "dotnet.exe");
+        string dotnet = File.Exists(localSdk) ? localSdk : "dotnet";
+        int rc = Run(root, dotnet, "publish \"" + project + "\" -c Release -r win-x64 --self-contained true -p:UseSharedCompilation=false -p:PublishSingleFile=true -p:AssemblyName=Server --artifacts-path \"" + artifactsDir + "\" -o \"" + outDir + "\" -nologo");
         if (rc != 0)
         {
             Console.WriteLine("Build failed (exit " + rc + ").");

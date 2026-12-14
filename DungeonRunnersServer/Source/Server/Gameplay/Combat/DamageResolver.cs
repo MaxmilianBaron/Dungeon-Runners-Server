@@ -220,7 +220,8 @@ namespace DungeonRunners.Combat
             foreach (WeaponDamageAddSlot slot in WeaponDamageAddSlots)
             {
                 int weaponAdd = GetEquipmentStat(state, slot.WeaponAddStats);
-                int damageBonus = GetEquipmentStat(state, slot.DamageBonusStats);
+                int damageBonus = GetEquipmentStat(state, slot.DamageBonusStats)
+                    + state.GetActiveAttributeModifierValue(slot.DamageBonusStats[0]);
                 int damageMod = GetEquipmentStat(state, slot.DamageModStats);
                 int damageF32 = ComputeWeaponDamageAddF32(weaponAdd, damageBonus, damageMod, weaponDamageF32);
                 if (damageF32 <= 0)
@@ -721,11 +722,11 @@ namespace DungeonRunners.Combat
                 0 => GetEquipmentStat(state, "CRUSHING_DAMAGE_BONUS", "CRUSHINGDAMAGEBONUS"),
                 1 => GetEquipmentStat(state, "PIERCING_DAMAGE_BONUS", "PIERCINGDAMAGEBONUS"),
                 2 => GetEquipmentStat(state, "SLASHING_DAMAGE_BONUS", "SLASHINGDAMAGEBONUS"),
-                3 => GetEquipmentStat(state, "FIRE_DAMAGE_BONUS", "FIREDAMAGEBONUS"),
-                4 => GetEquipmentStat(state, "ICE_DAMAGE_BONUS", "ICEDAMAGEBONUS", "COLD_DAMAGE_BONUS", "COLDDAMAGEBONUS"),
-                5 => GetEquipmentStat(state, "POISON_DAMAGE_BONUS", "POISONDAMAGEBONUS"),
-                6 => GetEquipmentStat(state, "SHADOW_DAMAGE_BONUS", "SHADOWDAMAGEBONUS"),
-                7 => GetEquipmentStat(state, "DIVINE_DAMAGE_BONUS", "DIVINEDAMAGEBONUS"),
+                3 => GetEquipmentStat(state, "FIRE_DAMAGE_BONUS", "FIREDAMAGEBONUS") + (state?.GetActiveAttributeModifierValue("FIRE_DAMAGE_BONUS") ?? 0),
+                4 => GetEquipmentStat(state, "ICE_DAMAGE_BONUS", "ICEDAMAGEBONUS", "COLD_DAMAGE_BONUS", "COLDDAMAGEBONUS") + (state?.GetActiveAttributeModifierValue("ICE_DAMAGE_BONUS") ?? 0),
+                5 => GetEquipmentStat(state, "POISON_DAMAGE_BONUS", "POISONDAMAGEBONUS") + (state?.GetActiveAttributeModifierValue("POISON_DAMAGE_BONUS") ?? 0),
+                6 => GetEquipmentStat(state, "SHADOW_DAMAGE_BONUS", "SHADOWDAMAGEBONUS") + (state?.GetActiveAttributeModifierValue("SHADOW_DAMAGE_BONUS") ?? 0),
+                7 => GetEquipmentStat(state, "DIVINE_DAMAGE_BONUS", "DIVINEDAMAGEBONUS") + (state?.GetActiveAttributeModifierValue("DIVINE_DAMAGE_BONUS") ?? 0),
                 _ => 0
             };
         }
@@ -925,7 +926,7 @@ namespace DungeonRunners.Combat
             if (monster == null) return 0;
             UnitSlotState slots = monster.Slots;
             int rating = slots.Get(UnitSlot.DefenseRating);
-            int modifier = slots.Get(UnitSlot.DefenseRatingMod);
+            int modifier = slots.Get(UnitSlot.DefenseRatingMod) + monster.GetActiveAttributeModifierValue("DEFENSE_RATING_MOD");
             switch (unchecked((byte)attackerWeaponClassId))
             {
                 case 1:

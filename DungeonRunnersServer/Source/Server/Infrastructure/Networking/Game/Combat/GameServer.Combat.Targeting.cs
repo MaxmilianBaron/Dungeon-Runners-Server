@@ -1541,6 +1541,11 @@ public partial class GameServer
                         && !IsActiveSkillCooldown(conn, spell, conn.ActiveUseTargetFlags, out _))
                     {
                         int skillLevel = GetPlayerSkillLevel(conn, spell);
+                        if (spell.PlayerEffects?.ClosingSpeed is { } speed)
+                        {
+                            state.ClosingSpeed = PassiveAttributeModifiers.ResolveAttributeValue(speed, skillLevel << 8);
+                            conn.ClosingSkillOwner = state;
+                        }
                         StartActiveSkillCooldown(conn, conn.ActiveUseTargetComponentId, conn.ActiveUseTargetFlags, spell, state, skillLevel, true);
                         conn.ActiveUseTargetInitUseCooldownStarted = true;
                         conn.ActiveUseTargetInitUseCooldownComponentId = conn.ActiveUseTargetComponentId;
@@ -2003,7 +2008,7 @@ public partial class GameServer
         private void TickUseTargetMoving(uint playerEntityId, uint tickIndex)
         {
             RRConnection conn = FindConnectionByAvatarEntityId(playerEntityId);
-            if (conn == null || !conn.IsSpawned || !conn.UseTargetMovingActive) return;
+            if (conn == null || !conn.IsSpawned || !conn.UseTargetMovingActive || conn.Knockback.Active) return;
             if (conn.UseTargetMovingLastAdvancedTick == tickIndex) return;
             conn.UseTargetMovingLastAdvancedTick = tickIndex;
             if (!string.Equals(conn.UseTargetMovingInstanceKey ?? "", conn.RuntimeInstanceKey ?? "", StringComparison.OrdinalIgnoreCase))

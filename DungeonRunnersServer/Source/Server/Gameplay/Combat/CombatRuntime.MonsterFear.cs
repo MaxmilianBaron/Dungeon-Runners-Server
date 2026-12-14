@@ -109,9 +109,9 @@ namespace DungeonRunners.Combat
             int powerLevelF32,
             int durationTicks,
             bool removeOnDeath,
-            bool avoidCorners)
+            bool avoidCorners, uint playerSourceId = 0)
         {
-            if (sourceMonster == null || target == null || !target.IsAlive || durationTicks < 0)
+            if ((sourceMonster == null && playerSourceId == 0) || target == null || !target.IsAlive || durationTicks < 0)
                 return false;
             if (!ShouldReplaceCowardiceUniqueByType(target, powerLevelF32, durationTicks))
             {
@@ -122,7 +122,7 @@ namespace DungeonRunners.Combat
             target.CowardiceModifierKey = "CowardiceModifier";
             target.CowardiceSkillPath = skillPath;
             target.CowardiceEffectPath = effectPath;
-            target.CowardiceSourceEntityId = sourceMonster.EntityId;
+            target.CowardiceSourceEntityId = sourceMonster?.EntityId ?? playerSourceId;
             target.CowardicePowerLevelF32 = powerLevelF32;
             target.CowardiceRemainingTicks = durationTicks;
             target.CowardicePermanent = durationTicks == 0;
@@ -134,7 +134,7 @@ namespace DungeonRunners.Combat
                 MeleeBehaviorContext targetContext = BuildMeleeBehaviorContextForMonster(target);
                 fleeAccepted = targetContext != null && target.Behavior.BeginFlee(targetContext);
             }
-            Debug.LogError($"[MON-COWARDICE] target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} result=applied power={powerLevelF32} duration={durationTicks} removeOnDeath={removeOnDeath} avoidCorners={avoidCorners} fleeAccepted={fleeAccepted} modifier={modifierPath ?? "none"} sourceFunction=SpellModEffect::doEffect@0x00554460->CowardiceModifier::init@0x00569220");
+            Debug.LogError($"[MON-COWARDICE] target={target.Name}#{target.EntityId} source={sourceMonster?.Name}#{target.CowardiceSourceEntityId} result=applied power={powerLevelF32} duration={durationTicks} removeOnDeath={removeOnDeath} avoidCorners={avoidCorners} fleeAccepted={fleeAccepted} modifier={modifierPath ?? "none"} sourceFunction=SpellModEffect::doEffect@0x00554460->CowardiceModifier::init@0x00569220");
             return true;
         }
 

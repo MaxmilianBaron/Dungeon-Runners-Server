@@ -663,7 +663,9 @@ public partial class GameServer
                                     }
                                     else
                                     {
-                                        var nearest = ResolvePositionSpellTargetFixed(conn, resolvedSpell, posX, posY, out int projectileHitDistanceF32);
+                                        int projectileHitDistanceF32 = 0;
+                                        bool ground = resolvedSpell.PlayerEffects?.Kind is PlayerEffectKind.IceBurst or PlayerEffectKind.Ray;
+                                        var nearest = ground ? null : ResolvePositionSpellTargetFixed(conn, resolvedSpell, posX, posY, out projectileHitDistanceF32);
                                         if (nearest != null && nearest.IsAlive)
                                         {
                                             nearest.UseTargetCount++;
@@ -1968,6 +1970,7 @@ public partial class GameServer
         {
             return conn != null
                 && (conn.AvatarSpawnUpdatesRemaining != 0
+                    || conn.Knockback.Active
                     || conn.HasActiveUseTarget
                     || conn.UsePositionActionMirrored
                     || HasActiveSkillBehaviorSlot(conn));
@@ -1979,6 +1982,7 @@ public partial class GameServer
                 return HasCurrentPlayerBehaviorSlot(conn);
 
             return conn.AvatarSpawnUpdatesRemaining != 0
+                || conn.Knockback.Active
                 || conn.HasActiveUseTarget
                 || conn.UsePositionActionMirrored
                 || HasActiveSkillBehaviorSlot(conn, GetActiveSkillBusyKey(conn, action.ComponentId, action.ManipulatorId));

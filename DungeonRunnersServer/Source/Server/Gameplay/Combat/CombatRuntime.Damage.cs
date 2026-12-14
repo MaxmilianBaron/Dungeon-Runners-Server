@@ -148,6 +148,7 @@ public partial class CombatRuntime
             effectRaw = ConsumeOnApplyDamageEffectRng(effectRng, rngActor, monster, oldHPWire, newHPWire, primaryAppliedWire, stunMod, damageResult.AttackerLevel, sourceEntityId, baseSource, hasDamagePosition, damagePositionFixedX, damagePositionFixedY);
             DispatchPlayerDamageEvents(sourceEntityId, monster, primaryAppliedWire, null, baseSource);
 
+
             uint totalAppliedWire = primaryAppliedWire;
             if (damageResult.DamageAdds != null)
             {
@@ -185,6 +186,12 @@ public partial class CombatRuntime
                 }
             }
 
+            if (primaryAppliedWire > 0 && !died && damageResult.AttackerState?.ShadowRage != null)
+            {
+                OnPlayerWeaponSkillHit?.Invoke(sourceEntityId, monster);
+                newHPWire = PeekRuntimeMonsterHPWire(monster);
+                died = !monster.IsAlive || newHPWire == 0;
+            }
             if (damageResult.AttackerState != null && primaryAppliedWire > 0)
                 damageResult.AttackerState.ApplyOnDamageCallback(primaryAppliedWire, baseSource);
 

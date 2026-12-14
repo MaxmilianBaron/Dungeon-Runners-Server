@@ -7,6 +7,12 @@ using DungeonRunners.Core;
 using DungeonRunners.Networking;
 using DungeonRunners.Runtime;
 
+if (args is ["--catalog", var serverRoot])
+{
+    PlayerSkillCatalog.Verify(serverRoot);
+    return;
+}
+
 static void Check(bool value, string message)
 {
     if (!value) throw new InvalidOperationException(message);
@@ -90,6 +96,73 @@ static void Knockback()
     Check(reverse.TryStep(0, 0, out x, out y) && x == 768 && y == 0, "Reverse heading");
     var slow = new KnockbackMotion(360, 1);
     Check(slow.TryStep(0, 0, out x, out y) && x == 0 && y == 8, "Heading wrap or fixed division");
+}
+
+static void OverlappingKnockback()
+{
+    var conn = new RRConnection(1, null, null)
+    {
+        IsSpawned = true, RuntimeInstanceKey = "forest_inst1", Avatar = new DungeonRunners.Data.GCObject { Id = 121 }
+    };
+    int count = 0;
+    void Hit(ushort heading)
+    {
+        var action = new CombatRuntime.PlayerStunActionResolved { ActionClassId = 0x0A, HeadingWire = heading, StrengthWire = 90 };
+        Check(GameServer.QueuePlayerStunAction(conn, 9, action, () => { count++; return [0x35, 9, 0, 0x04, 2, 0, 0, 0, 0]; }),
+            "Stun action was dropped");
+    }
+    int x = 103790, y = -302855;
+    void Advance()
+    {
+        Check(conn.Knockback.TryStep(x, y, out int endX, out int endY), "Displacement ended early");
+        Check(PathMap.TryBuildNativeRayDirectionFixed(endX - x, endY - y, out int dx, out int dy, out int length),
+            "No displacement ray");
+        x += dx * length >> 8;
+        y += dy * length >> 8;
+    }
+    Hit(321);
+    for (int step = 0; step < 3; step++) Advance();
+    Hit(86);
+    conn.MessageQueue.DequeueAll();
+    Check(count == 2, "Overlapping hits must both be sent");
+    for (int step = 0; step < 3; step++) Advance();
+    Check(x == 106676 && y == -299303 && !conn.Knockback.Active, $"Second impact redirected or extended knockback at {x},{y}");
+    Hit(90);
+    Check(conn.Knockback.TryStep(x, y, out x, out y) && x == 105908, "Next independent impact was ignored");
+}
+
+static void BurstGeometry()
+{
+    Check(GameServer.BurstDirection(10, 90 << 8, 1, 0) == 10, "Single projectile skew");
+    Check(GameServer.BurstDirection(0, 30 << 8, 3, 0) == 345 << 8, "Left burst wrap");
+    Check(GameServer.BurstDirection(0, 30 << 8, 3, 1) == 0, "Center ray");
+    Check(GameServer.BurstDirection(0, 30 << 8, 3, 2) == 15 << 8, "Right burst");
+    Check(Enumerable.Range(0, 12).Select(i => GameServer.BurstDirection(0, 350 << 8, 12, i)).Distinct().Count() == 12,
+        "Fire Ring reused a direction");
+}
+
+static void ManaShield()
+{
+    Check(PlayerState.SplitShieldDamage(25600, 25600, 50, 150) == (12800u, 19200u), "Shield conversion");
+    Check(PlayerState.SplitShieldDamage(25600, 300, 56, 150) == (25400u, 300u), "Insufficient mana");
+    Check(PlayerState.SplitShieldDamage(128, 0, 56, 150) == (128u, 0u), "Shield without mana");
+    Check(PlayerState.SplitShieldDamage(256, 512, 120, 150) == (0u, 384u), "Shield over-absorption");
+    Check(PlayerState.SplitShieldDamage(uint.MaxValue, uint.MaxValue, 100, 100) == (0u, uint.MaxValue), "Shield overflow");
+}
+
+static void SkillChances()
+{
+    var rng = new MersenneTwister(100);
+    Check(!PlayerEffectValues.Roll(rng, 0, "none") && PlayerEffectValues.Roll(rng, 25600, "all"), "Chance boundaries");
+    Check(rng.CallsSinceReseed == 0, "Constant probability shifted the room random sequence");
+    Check(PlayerEffectValues.Proc(rng, 1, "always", 1) && !PlayerEffectValues.Proc(rng, 0, "never", 1),
+        "Proc divisor boundaries");
+    PlayerEffectValues.Roll(rng, 6400, "partial");
+    Check(rng.CallsSinceReseed == 1, "Conditional effect draw count");
+    var copy = rng.Copy();
+    Check(PlayerEffectValues.Proc(rng, 3, "third", 1) == (copy.Generate() % 3 == 0),
+        "Proc must use a divisor instead of a percentage");
+    Check(rng.CallsSinceReseed == 2, "Proc draw count");
 }
 
 static void KnockbackBeforeFlush()
@@ -326,6 +399,10 @@ var cases = new (string Name, Action Run)[]
     (nameof(MonsterCooldown), MonsterCooldown),
     (nameof(SkillBindings), SkillBindings),
     (nameof(SelfCastAdmission), SelfCastAdmission),
+    (nameof(OverlappingKnockback), OverlappingKnockback),
+    (nameof(BurstGeometry), BurstGeometry),
+    (nameof(ManaShield), ManaShield),
+    (nameof(SkillChances), SkillChances),
     (nameof(KnockbackBeforeFlush), KnockbackBeforeFlush),
     (nameof(ComponentWriter), ComponentWriter),
     (nameof(PoisonArea), PoisonArea),

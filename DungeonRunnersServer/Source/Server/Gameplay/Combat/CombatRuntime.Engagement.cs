@@ -1289,11 +1289,15 @@ public partial class CombatRuntime
             }
 
             // SpellModEffect scales duration by skill rank before converting to ticks.
-            SpellModifierData modifier = spell.ModifierEffects?.Count == 1 ? spell.ModifierEffects[0] : null;
-            int durationF32 = modifier != null && modifier.EffectOrder >= 0
-                && string.Equals(modifier.ModifierId, spell.ProjectileModifierId, StringComparison.OrdinalIgnoreCase)
-                ? modifier.ResolveDurationF32(skillLevel)
-                : spell.ProjectileModifierDurationF32;
+            int durationF32 = spell.ProjectileModifierDurationF32;
+            foreach (var modifier in spell.ModifierEffects)
+            {
+                if (modifier == null || (modifier.EffectOrder < 0 && spell.PlayerEffects == null)
+                    || !string.Equals(modifier.ModifierId, spell.ProjectileModifierId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                durationF32 = modifier.ResolveDurationF32(skillLevel);
+                break;
+            }
             ushort durationTicks = ComputeSpellModDurationTicks(durationF32);
             ushort frequencyTicks = ComputeEffectModFrequencyTicks(spell.ProjectileModifierFrequencyF32 > 0 ? spell.ProjectileModifierFrequencyF32 : 0x100);
             int startTick = (int)_combatTick;

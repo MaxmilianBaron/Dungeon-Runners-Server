@@ -10,7 +10,7 @@ using System.Linq;
 
 namespace DungeonRunners.Networking
 {
-    public class PlayerState
+    public partial class PlayerState
     {
         public GCObject ActiveItem { get; set; }
 
@@ -715,7 +715,7 @@ namespace DungeonRunners.Networking
         internal int CacheAvatarMovementSpeedPerFrame(bool touchingMonsters, out int speedModF32, out int effectiveSpeedF32)
         {
             const int avatarMinimumSpeedModF32 = 0x3E80;
-            const int touchingMonstersSpeedModF32 = 0x3200;
+            int touchingMonstersSpeedModF32 = Math.Clamp(50 + GetActiveAttributeModifierValue("MOLASSES_MOD"), 0, 100) << 8;
             int authoredAndActiveMod = unchecked((_baseSpeedMod + GetActiveAttributeModifierValue("SPEEDMOD")) << 8);
             speedModF32 = Math.Max(authoredAndActiveMod, avatarMinimumSpeedModF32);
             if (touchingMonsters)
@@ -827,6 +827,7 @@ namespace DungeonRunners.Networking
                 return;
             }
             uint adjustedWireAmount = applyDamageTakenMod ? ApplyDamageTakenMod(wireAmount, DamageTakenMod) : wireAmount;
+            adjustedWireAmount = AbsorbWithMana(adjustedWireAmount);
             Debug.LogError($"[TAKEDAMAGE] Before: {_currentHPWire}, Subtracting: {adjustedWireAmount}");
             _currentHPWire = adjustedWireAmount > _currentHPWire ? 0 : _currentHPWire - adjustedWireAmount;
             HasClientHP = true;
@@ -1165,14 +1166,17 @@ namespace DungeonRunners.Networking
             string key = CanonicalAttributeName(attribute);
             int value = GetPassiveAttributeModifierValue(key);
             foreach (AttributeModifierRuntime modifier in _attributeModifiers)
-                value = checked(value + GetAuthoredAttributeValue(modifier, key));
+                if (modifier.AuthoredAttributes != null && modifier.AuthoredAttributes.TryGetValue(key, out int add))
+                    value = checked(value + add);
             return value;
         }
 
         private int GetPassiveAttributeModifierValue(string attribute)
         {
-            return CanonicalAttributeName(attribute) switch
+            return attribute switch
             {
+                "MINSPEEDMOD" => ClosingSpeed,
+                "FEARRESIST" => PassiveFearResist,
                 "DIVINEDAMAGERESIST" => _passiveDivineDamageResist,
                 "FIREDAMAGERESIST" => _passiveFireDamageResist,
                 "ICEDAMAGERESIST" => _passiveIceDamageResist,

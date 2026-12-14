@@ -252,11 +252,11 @@ public partial class CombatRuntime
             if (monster == null) return 100;
             return damageTypeId switch
             {
-                3 => monster.FireDamageTakenModPercent,
-                4 => monster.IceDamageTakenModPercent,
-                5 => monster.PoisonDamageTakenModPercent,
-                6 => monster.ShadowDamageTakenModPercent,
-                7 => monster.DivineDamageTakenModPercent,
+                3 => monster.FireDamageTakenModPercent + monster.GetActiveAttributeModifierValue("FIRE_DAMAGE_TAKEN_MOD"),
+                4 => monster.IceDamageTakenModPercent + monster.GetActiveAttributeModifierValue("ICE_DAMAGE_TAKEN_MOD"),
+                5 => monster.PoisonDamageTakenModPercent + monster.GetActiveAttributeModifierValue("POISON_DAMAGE_TAKEN_MOD"),
+                6 => monster.ShadowDamageTakenModPercent + monster.GetActiveAttributeModifierValue("SHADOW_DAMAGE_TAKEN_MOD"),
+                7 => monster.DivineDamageTakenModPercent + monster.GetActiveAttributeModifierValue("DIVINE_DAMAGE_TAKEN_MOD"),
                 _ => 100
             };
         }
@@ -669,7 +669,7 @@ public partial class CombatRuntime
             long strengthRatingF32 = (long)Math.Max(0, state.Strength) * defensePerStrengthF32;
             int strengthRating = GCDatabase.RoundFixed32ToInt((int)Math.Min(int.MaxValue, strengthRatingF32));
             int rating = strengthRating + state.ArmorDefenseRating;
-            int modifier = GetEquipmentStat(state, "DEFENSE_RATING_MOD");
+            int modifier = GetEquipmentStat(state, "DEFENSE_RATING_MOD") + state.GetActiveAttributeModifierValue("DEFENSE_RATING_MOD");
             if (rangedAttacker)
             {
                 rating += GetEquipmentStat(state, "RANGE_DEFENSE_RATING");
@@ -888,6 +888,7 @@ public partial class CombatRuntime
             int blockChance = damageResult.BlockChance;
             bool hit = damageResult.IsHit;
             bool blocked = damageResult.IsBlocked;
+            if (blocked) HandlePlayerMeleeDefense(monster, target, rng, true, 0);
             if (hit && !blocked)
             {
                 uint damageRaw = damageResult.DamageRaw;
@@ -914,6 +915,7 @@ public partial class CombatRuntime
                 else
                 {
                     ApplyCombatTargetQueriedDamage(monster, target, adjustedDamageWire, source ?? marker);
+                    HandlePlayerMeleeDefense(monster, target, rng, false, adjustedDamageWire);
                     uint newHPWire = target.CurrentHPWire;
                     target.IsAlive = newHPWire > 0;
                     uint appliedDamageWire = currentHPWire - newHPWire;
@@ -1213,6 +1215,7 @@ public partial class CombatRuntime
 
             WeaponDamageResult damageResult = DamageResolver.ResolveWeaponDamage(damageInput);
             landed = damageResult.IsHit && !damageResult.IsBlocked;
+            if (damageResult.IsBlocked) HandlePlayerMeleeDefense(monster, target, rng, true, 0);
             bool hpShifted = false;
             uint beforeHP = target.CurrentHPWire;
             if (damageResult.IsHit && !damageResult.IsBlocked)
@@ -1235,6 +1238,7 @@ public partial class CombatRuntime
                 else
                 {
                     ApplyCombatTargetQueriedDamage(monster, target, adjustedDamageWire, source ?? marker);
+                    HandlePlayerMeleeDefense(monster, target, rng, false, adjustedDamageWire);
                     uint afterHP = target.CurrentHPWire;
                     target.IsAlive = afterHP > 0;
                     hpShifted = afterHP != beforeHP;

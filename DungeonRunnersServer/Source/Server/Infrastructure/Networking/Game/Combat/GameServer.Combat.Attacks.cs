@@ -515,6 +515,7 @@ public partial class GameServer
         private static void ClearUseTarget(RRConnection conn)
         {
             if (conn == null) return;
+            conn.EndSkillApproach();
             conn.HasActiveUseTarget = false;
             conn.ActiveUseTargetTerminal = false;
             conn.ActiveUseTargetId = 0;
@@ -888,6 +889,7 @@ public partial class GameServer
         private void UpdatePlayerUseTargetBehaviorChild(uint playerEntityId, uint simulationTick)
         {
             RRConnection conn = FindConnectionByAvatarEntityId(playerEntityId);
+            if (conn?.Knockback.Active == true) return;
             bool hadCurrentAction = conn != null && conn.HasActiveUseTarget;
             if (hadCurrentAction)
             {
@@ -1902,6 +1904,12 @@ public partial class GameServer
                 }
             }
 
+            if (spell.PlayerEffects != null && !spell.HasImmediateWeaponDamageEffect)
+            {
+                CombatRuntime.Instance.ApplyPlayerSkillModifiers(target, (uint)conn.Avatar.Id, spell, skillLevel, rng);
+                if (!spell.HasDirectDamageEffect && !spell.HasProjectileModifierDamage) return;
+            }
+            if (spell.PlayerEffects?.Kind is PlayerEffectKind.Splash or PlayerEffectKind.FearChain) return;
             if (spell.HasProjectileModifierDamage && !weaponEffect.ReferencedModifierHandled)
             {
                 uint sourceEntityId = conn?.Avatar != null ? (uint)conn.Avatar.Id : 0;
@@ -1914,7 +1922,7 @@ public partial class GameServer
                     skillLevel,
                     tag);
 
-                if (!modifierResult.AppliedModifier)
+                if (!modifierResult.AppliedModifier && (spell.PlayerEffects == null || !spell.HasDirectDamageEffect))
                 {
                     Debug.LogError($"[{tag}] {spell.DisplayName} -> {target.Name}: projectile modifier not applied reason={modifierResult.Reason} hp={CombatRuntime.Instance.PeekMonsterCurrentHPWire(target)} rngAfter={rng.CallsSinceReseed}");
                     LogMonsterOnAttackedBlocked(conn, target, tag, $"modifier-not-applied:{modifierResult.Reason}");
@@ -1922,8 +1930,11 @@ public partial class GameServer
                 }
 
                 Debug.LogError($"[POISON-SHOT-CHAIN] spell={spell.SkillId} projectileEffect={spell.ProjectileEffectId} modifier={spell.ProjectileModifierId} modifierEffect={spell.ProjectileModifierEffectId} ticks={modifierResult.TicksApplied} hp={modifierResult.OldHPWire}->{modifierResult.NewHPWire} rngAfterImpact={rng.CallsSinceReseed} status=modifier-attached-first-tick-deferred");
-                LogMonsterOnAttackedBlocked(conn, target, tag, "modifier-attached-no-Damage::apply");
-                return;
+                if (spell.PlayerEffects == null || !spell.HasDirectDamageEffect)
+                {
+                    LogMonsterOnAttackedBlocked(conn, target, tag, "modifier-attached-no-Damage::apply");
+                    return;
+                }
             }
 
             if (spell.HasImmediateWeaponDamageEffect && (!spell.HasDirectDamageEffect || spell.FriendlySummon?.IsHitProc == true))
@@ -1999,6 +2010,7 @@ public partial class GameServer
                 Debug.LogError($"[{tag}] {spell.DisplayName} -> {target.Name}: damage not applied alive={target.IsAlive} hp={CombatRuntime.Instance.PeekMonsterCurrentHPWire(target)}");
                 return;
             }
+            DispatchPlayerHit(conn, state, spell, target, rng, false);
             uint appliedDamageWire = oldHPWire > newHPWire ? oldHPWire - newHPWire : 0u;
             int damageStunMod = ResolveSpellDamageStunMod(spell, state);
             uint damageSourceEntityId = conn?.Avatar != null ? (uint)conn.Avatar.Id : 0u;
@@ -2059,6 +2071,11 @@ public partial class GameServer
             if (spell == null || target == null || !target.IsAlive)
                 return false;
 
+            if (spell.PlayerEffects != null)
+            {
+                RunWeaponImpact(conn, state, spell, target, rng, skillLevel);
+                return true;
+            }
             bool referencedModifierHandled = false;
             if (spell.FriendlySummon?.WeaponImpact != null)
             {
@@ -2184,6 +2201,7 @@ public partial class GameServer
                 return result;
             }
 
+            DispatchPlayerHit(conn, state, spell, target, rng, true);
             result.ReferencedModifierHandled = ApplySpellWeaponDamageChildEffects(conn, state, spell, target, rng, skillLevel, tag);
 
             if (!target.IsAlive || CombatRuntime.Instance.PeekMonsterCurrentHPWire(target) == 0)
@@ -2423,7 +2441,7 @@ public partial class GameServer
                 if (!spell.IsAoE)
                 {
                     Combat.SpellModifierData selfModifier = null;
-                    if (spell.FriendlySummon?.IsHitProc == false || TryResolveSelfAttributeModifier(spell, out selfModifier))
+                    if (spell.PlayerEffects != null || spell.FriendlySummon?.IsHitProc == false || TryResolveSelfAttributeModifier(spell, out selfModifier))
                     {
                         QueuePendingSelfSpellEffect(
                             conn,

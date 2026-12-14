@@ -248,6 +248,7 @@ namespace DungeonRunners.Combat
 
             spell.SkillCategory = ParseSkillCategory(category, spell);
             ParseFriendlySummon(spell, skill, effectRoot);
+            spell.PlayerEffects = CompilePlayerEffects(spell, skill, effectRoot);
             return true;
         }
 
@@ -563,6 +564,8 @@ namespace DungeonRunners.Combat
                 return;
 
             authoredModifier.ModifierFamily = ResolveModifierFamily(modifier);
+            authoredModifier.Description = modifierDesc;
+            authoredModifier.ChanceF32 = ResolveSpellEffectChanceWire(modEffect);
             authoredModifier.ModifierPackageEntryId = modifier?.PackageEntryId ?? 0;
             authoredModifier.ModifierCanonicalPath = NormalizePath(modifier?.CanonicalPath ?? modifierPath);
             authoredModifier.FrequencyF32 = modifierDesc.GetFixed32("Frequency", 0);
@@ -581,6 +584,7 @@ namespace DungeonRunners.Combat
                 authoredModifier.Attributes.Add(new SpellAttributeModifierData
                 {
                     Attribute = attribute,
+                    Source = attributeNode,
                     OverrideTable = attributeNode.GetBool("OverrideTable", false),
                     ValueF32 = attributeNode.GetFixed32("Value", 0),
                     ValueIncF32 = attributeNode.GetFixed32("ValueInc", 0),
@@ -1564,6 +1568,12 @@ namespace DungeonRunners.Combat
                 reason = "unsupported-player-cast-modifier-unresolved";
                 return false;
             }
+            if (spell.PlayerEffects?.Kind == PlayerEffectKind.Charge && cast.Family == "AttributeModifier"
+                && cast.Resolved && spell.AddModifierWhileClosing && cast.DurationTicks > 0)
+                return true;
+            if (spell.PlayerEffects?.Kind == PlayerEffectKind.Ray && cast.Family == "ProcModifier"
+                && cast.DescriptionChildren?.Contains("ProcCondition") == true)
+                return true;
             if (spell.AddModifierWhileClosing)
             {
                 reason = "unsupported-player-cast-modifier-while-closing";
@@ -1709,6 +1719,8 @@ namespace DungeonRunners.Combat
             }
             if (!TryValidatePlayerCastModifierRuntime(spell, out reason))
                 return false;
+            if (spell.PlayerEffects != null)
+                return true;
             if (spell.FriendlySummon?.IsHitProc == false)
                 return true;
             for (int nodeIndex = 0; nodeIndex < spell.OrderedEffects.Count; nodeIndex++)
@@ -1798,7 +1810,7 @@ namespace DungeonRunners.Combat
                     reason = "unsupported-self-empty-attribute";
                     return false;
                 }
-                if (!attribute.OverrideTable)
+                if (!attribute.OverrideTable && !attribute.HasCurve)
                 {
                     reason = $"unsupported-self-non-override-table:{attribute.Attribute}";
                     return false;
@@ -1826,6 +1838,16 @@ namespace DungeonRunners.Combat
                 case "ICEDAMAGERESIST":
                 case "POISONDAMAGERESIST":
                 case "SHADOWDAMAGERESIST":
+                case "STRENGTHMOD":
+                case "SILENCE":
+                case "MOLASSESMOD":
+                case "MELEEDAMAGEREFLECT":
+                case "AGGROMOD":
+                case "DIVINEDAMAGEBONUS":
+                case "FIREDAMAGEBONUS":
+                case "ICEDAMAGEBONUS":
+                case "POISONDAMAGEBONUS":
+                case "SHADOWDAMAGEBONUS":
                 case "MINSPEEDMOD":
                 case "RANGEATTACKSPEEDMOD":
                 case "MELEE1HATTACKSPEEDMOD":
@@ -1858,6 +1880,8 @@ namespace DungeonRunners.Combat
             }
             if (!TryValidatePlayerCastModifierRuntime(spell, out reason))
                 return false;
+            if (spell.PlayerEffects != null)
+                return true;
             if (spell.FriendlySummon?.IsHitProc == true)
                 return true;
             if (spell.HasTeleportEffect || spell.HasFear || spell.HasSlow || spell.SkillCategory == SkillCategory.Summon)
@@ -2097,6 +2121,8 @@ namespace DungeonRunners.Combat
             }
             if (!TryValidatePlayerCastModifierRuntime(spell, out reason))
                 return false;
+            if (spell.PlayerEffects != null)
+                return true;
             if (spell.SkillCategory == SkillCategory.Summon || spell.IsAoE || spell.HasAoEEffect || spell.IsChainSpell || spell.HasFear || spell.HasSlow)
             {
                 reason = "unsupported-player-position-scalar-effect-family";
@@ -2814,6 +2840,7 @@ namespace DungeonRunners.Combat
 
     public class SpellData
     {
+        internal PlayerEffectPlan PlayerEffects { get; set; }
         public FriendlySummonPlan FriendlySummon { get; internal set; }
         public string ShortName;
         public string SkillId;
@@ -3006,6 +3033,8 @@ namespace DungeonRunners.Combat
         public string ModifierId;
         public string ModifierEffectId;
         public string ModifierFamily;
+        internal GCNode Description;
+        internal int ChanceF32 = 0x6400;
         public int PackageEntryId;
         public string CanonicalPath;
         public int EffectOrder = -1;
@@ -3043,6 +3072,9 @@ namespace DungeonRunners.Combat
     public class SpellAttributeModifierData
     {
         public string Attribute;
+        internal GCNode Source;
+        internal bool HasCurve => Source != null && Source.EnumerateChildrenInOrder()
+            .Any(child => NativeAuthoredClasses.IsDerivedFrom(child.NativeClassName, "CurveTableEntry"));
         public bool OverrideTable;
         public int ValueF32;
         public int ValueIncF32;
@@ -3050,8 +3082,14 @@ namespace DungeonRunners.Combat
         public int PackageEntryId;
         public string CanonicalPath;
 
-        public int ResolveLevelValue(int skillLevel)
+        public int ResolveLevelValue(int skillLevel, int powerLevelF32 = 0)
         {
+            if (Source != null)
+            {
+                int input = powerLevelF32 > 0 && Source.GetBool("UsePowerLevel", false)
+                    ? powerLevelF32 : Math.Max(1, skillLevel) << 8;
+                return PassiveAttributeModifiers.ResolveAttributeValue(Source, input);
+            }
             long levelF32 = (long)Math.Max(1, skillLevel) << 8;
             long valueF32 = ValueF32 + (((levelF32 - 0x100L) * ValueIncF32) >> 8);
             short nativeValue = unchecked((short)(valueF32 >> 8));

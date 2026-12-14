@@ -368,12 +368,16 @@ public partial class GameServer
             int shadowDamageResist = 0;
             IReadOnlyList<PassiveManipulator> passiveSnapshot = passives ?? Array.Empty<PassiveManipulator>();
 
+            playerState.SkillTriggers.Clear();
+            playerState.PassiveFearResist = 0;
             if (passiveSnapshot.Count > 0)
             {
                 var passiveLevels = passiveSnapshot
                     .Select(passive => (Skill: passive.Skill, Level: Math.Max(1, (int)passive.Level)))
                     .ToList();
                 PassiveAttributeTotals totals = PassiveAttributeModifiers.Resolve(passiveLevels);
+                playerState.SkillTriggers.AddRange(totals.Triggers);
+                playerState.PassiveFearResist = totals.GetInteger("FEAR_RESIST");
                 strengthMod = totals.Strength;
                 agilityMod = totals.Agility;
                 enduranceMod = totals.Endurance;

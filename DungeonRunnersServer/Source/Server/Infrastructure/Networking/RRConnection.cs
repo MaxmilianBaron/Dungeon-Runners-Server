@@ -67,6 +67,12 @@ namespace DungeonRunners.Networking
         public byte AvatarSpawnUpdatesRemaining { get; set; }
         internal uint GroupGotoWarpLifecycle { get; set; }
         internal Combat.KnockbackMotion Knockback;
+        internal PlayerState ClosingSkillOwner;
+        internal void EndSkillApproach()
+        {
+            if (ClosingSkillOwner != null) ClosingSkillOwner.ClosingSpeed = 0;
+            ClosingSkillOwner = null;
+        }
         public bool HasReflectedAvatarPosition { get; set; }
         public int ReflectedAvatarPosFixedX { get; set; }
         public int ReflectedAvatarPosFixedY { get; set; }
