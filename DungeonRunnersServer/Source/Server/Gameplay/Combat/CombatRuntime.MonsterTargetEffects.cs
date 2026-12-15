@@ -39,6 +39,7 @@ namespace DungeonRunners.Combat
             public readonly List<MonsterTargetEffectNode> Children = new List<MonsterTargetEffectNode>();
             public string EffectPath;
             public int ChanceWire = 0x6400;
+            public SpellEffectResistance Resistance;
             public bool AffectsFriends = true;
             public int RadiusF32;
             public int MaxTargets = int.MaxValue;
@@ -389,7 +390,9 @@ namespace DungeonRunners.Combat
                 plan = new MonsterTargetEffectNode
                 {
                     Kind = MonsterTargetEffectNodeKind.Sequence,
-                    EffectPath = nodePath
+                    EffectPath = nodePath,
+                    ChanceWire = ResolveSpellEffectChanceWire(node),
+                    Resistance = SpellEffectResistance.From(node)
                 };
                 return TryBuildMonsterTargetEffectChildren(node, nodePath, skillContext, skillPath, skillLevel, powerLevel, plan, out reason);
             }
@@ -832,6 +835,20 @@ namespace DungeonRunners.Combat
             return handled;
         }
 
+        private DamageResistResult CheckTargetSpellResistance(Monster source, CombatTarget target, MonsterTargetEffectNode plan)
+        {
+            SpellEffectResistance resistance = plan.Resistance;
+            if (resistance.DamageTypeId == 0 || !IsMonsterEnemyOfTarget(source, target))
+                return DamageResistResult.None;
+
+            if (target.Monster is { } monster)
+                return CheckMonsterDamageResist(monster, 3, resistance.DamageTypeId, resistance.ScaleF32,
+                    source.Level, out _, out _, plan.EffectPath);
+
+            return CheckPlayerDamageResist(target, source, 3, resistance.DamageTypeId, resistance.ScaleF32,
+                source.Level, GetRoomRngForMonster(source), out _, out _, plan.EffectPath);
+        }
+
         private bool ExecuteMonsterTargetEffectNode(
             MonsterTargetEffectNode plan,
             Monster sourceMonster,
@@ -844,7 +861,8 @@ namespace DungeonRunners.Combat
             (int X, int Y, int Z)? targetPosition = null,
             List<CombatTarget> projectileAreaDamageTargets = null,
             bool friendlyProjectileTarget = false,
-            bool directCast = false)
+            bool directCast = false,
+            DamageResistResult resistance = DamageResistResult.None)
         {
             hpShifted = false;
             deferred = false;
@@ -854,11 +872,17 @@ namespace DungeonRunners.Combat
                 return true;
             if (plan.Kind == MonsterTargetEffectNodeKind.Sequence)
             {
+                // SpellEffect checks the school once, before dispatching its children.
+                if (!PassesMonsterTargetEffectChance(sourceMonster, target, plan.EffectPath, plan.ChanceWire))
+                    return true;
+                resistance = CheckTargetSpellResistance(sourceMonster, target, plan);
+                if (resistance is DamageResistResult.Immune or DamageResistResult.Resisted)
+                    return true;
                 bool handled = true;
                 foreach (MonsterTargetEffectNode child in plan.Children)
                 {
                     handled &= ExecuteMonsterTargetEffectNode(child, sourceMonster, target, distF32, marker, source,
-                        out bool childHp, out bool childDeferred, targetPosition, projectileAreaDamageTargets, friendlyProjectileTarget, directCast);
+                        out bool childHp, out bool childDeferred, targetPosition, projectileAreaDamageTargets, friendlyProjectileTarget, directCast, resistance);
                     hpShifted |= childHp;
                     deferred |= childDeferred;
                 }
@@ -906,7 +930,8 @@ namespace DungeonRunners.Combat
             }
             if (plan.Kind == MonsterTargetEffectNodeKind.SpellDamage)
             {
-                hpShifted = ApplyMonsterSpellDamageEffect(sourceMonster, target, plan.Damage, marker, source);
+                hpShifted = ApplyMonsterSpellDamageEffect(sourceMonster, target, plan.Damage, marker, source,
+                    resistance == DamageResistResult.Vulnerable);
                 return true;
             }
             if (plan.Kind == MonsterTargetEffectNodeKind.WeaponDamage)
@@ -1629,7 +1654,7 @@ namespace DungeonRunners.Combat
             return true;
         }
 
-        private bool ApplyMonsterSpellDamageEffect(Monster monster, CombatTarget target, MonsterSpellDamagePlan damage, string marker, string source)
+        private bool ApplyMonsterSpellDamageEffect(Monster monster, CombatTarget target, MonsterSpellDamagePlan damage, string marker, string source, bool vulnerable)
         {
             if (monster == null || target == null || !target.HasUnitState || damage == null || !target.IsAlive)
                 return false;
@@ -1645,10 +1670,10 @@ namespace DungeonRunners.Combat
             if ((minDamage >> 8) != (maxDamage >> 8))
                 damageRaw = RngLedger.Generate(rng, "room", $"{damage.SkillPath}:SpellDamageEffect::damage", $"{monster.Name}#{monster.EntityId}->{target.Name}#{target.EntityId}");
             int rawDamage = DamageResolver.RollSpellDamageRange(minDamage, maxDamage, damageRaw);
-            bool critical = false;
+            bool critical = vulnerable;
             uint criticalRaw = 0;
             int criticalThreshold = 0;
-            if (damage.CriticalChanceF32 > 0)
+            if (!vulnerable && damage.CriticalChanceF32 > 0)
             {
                 int baseChanceF32 = unchecked(monster.Slots.Get(UnitSlot.MagicCriticalChance) << 8);
                 int modifierPercentF32 = unchecked(monster.Slots.Get(UnitSlot.MagicCriticalChanceMod) << 8);
@@ -1660,13 +1685,13 @@ namespace DungeonRunners.Combat
                     criticalThreshold = Math.Min(criticalThreshold, 0x5A00);
                     criticalRaw = RngLedger.Generate(rng, "room", $"{damage.SkillPath}:SpellDamageEffect::critical", $"{monster.Name}#{monster.EntityId}->{target.Name}#{target.EntityId}");
                     critical = criticalRaw % 0x6464u < (uint)criticalThreshold;
-                    if (critical)
-                    {
-                        int criticalDamagePercent = monster.Slots.Get(UnitSlot.CriticalDamagePercent, 200);
-                        if (criticalDamagePercent > 100)
-                            rawDamage = unchecked((int)(unchecked((uint)rawDamage * (uint)criticalDamagePercent) / 100u));
-                    }
                 }
+            }
+            if (critical)
+            {
+                int criticalDamagePercent = monster.Slots.Get(UnitSlot.CriticalDamagePercent, 200);
+                if (criticalDamagePercent > 100)
+                    rawDamage = unchecked((int)(unchecked((uint)rawDamage * (uint)criticalDamagePercent) / 100u));
             }
             uint damageWire = unchecked((uint)Math.Max(0, rawDamage));
             uint beforeHP = target.CurrentHPWire;

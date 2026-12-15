@@ -226,6 +226,10 @@ namespace DungeonRunners.Networking
                     _currentClientActionMessageIndex = 0;
                 }
             }
+
+            // A new local action replaces the waiting action before Behavior::update
+            // can promote it, even on the first tick with a free action slot.
+            PromotePendingPlayerUsePositionBehaviorActions(simulationTick);
         }
     }
 }

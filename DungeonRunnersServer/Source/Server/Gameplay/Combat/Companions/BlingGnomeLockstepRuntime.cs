@@ -9,7 +9,7 @@ using DungeonRunners.Engine;
 
 namespace DungeonRunners.Networking
 {
-    public sealed class BlingGnomeLockstepRuntime
+    public sealed partial class BlingGnomeLockstepRuntime
     {
         private sealed class ConversionItemState
         {
@@ -35,6 +35,11 @@ namespace DungeonRunners.Networking
             public string InstanceKey;
             public bool Initialized;
             public bool FollowStarted;
+            public int FleeTicks;
+            public int BraveryTicks;
+            public byte FleeTurnTicks;
+            public bool FleeAvoidCorners;
+            public bool FleeBlocked;
             public bool SpawnAnimationActionActive;
             public byte SpawnAnimationPhase;
             public byte SpawnAnimationCounter;
@@ -324,7 +329,7 @@ namespace DungeonRunners.Networking
             return owner != null
                 && _states.TryGetValue(entityId, out State state)
                 && state.Owner == owner
-                && state.Initialized
+                && state.Initialized && state.FleeTicks == 0
                 && string.Equals(state.InstanceKey, RoomRuntime.NormalizeInstanceKey(owner.RuntimeInstanceKey), StringComparison.OrdinalIgnoreCase)
                 && !state.ConvertAdmissionPending
                 && !state.ConvertRequested
@@ -520,11 +525,16 @@ namespace DungeonRunners.Networking
                 }
             }
             AdvanceAnimation(state);
-            if (state.ConvertRequested || state.ConvertActive)
+            if (state.BraveryTicks > 0)
+                state.BraveryTicks--;
+            bool fleeing = state.FleeTicks > 0;
+            if (fleeing)
+                TickFear(state, rng, simulationTick);
+            else if (state.ConvertRequested || state.ConvertActive)
                 TickConversion(server, state, rng, simulationTick);
             if (state.RetrieveActive)
                 TickRetrieve(server, state, simulationTick);
-            else if (!state.ConvertRequested && !state.ConvertActive && state.FollowStartedTick != simulationTick)
+            else if (!fleeing && !state.ConvertRequested && !state.ConvertActive && state.FollowStartedTick != simulationTick)
                 TickFollow(state, rng, simulationTick);
             state.Timers.DeliverMessages((server, state, rng, simulationTick), static (context, id, _) =>
             {
@@ -579,6 +589,7 @@ namespace DungeonRunners.Networking
             state.UnSpawnAdmissionPending = false;
             state.UnSpawnPacketFlushed = false;
             state.UnSpawnActionActive = true;
+            state.FleeTicks = state.BraveryTicks = 0;
             state.UnSpawnRemovalPending = false;
             state.UnSpawnRemovalDueTick = 0;
             state.UnSpawnPhase = 0;
@@ -1779,6 +1790,8 @@ namespace DungeonRunners.Networking
 
         private static void DeliverSearch(GameServer server, State state, MersenneTwister rng, uint simulationTick)
         {
+            if (state.FleeTicks > 0)
+                return;
             if (state.BlingState == 5)
             {
                 if (!TryFindSearchableGold(server, state, out ushort itemEntityId, out GameServer.DroppedItemInfo item))
@@ -1819,7 +1832,7 @@ namespace DungeonRunners.Networking
         private static void DeliverFidget(State state, MersenneTwister rng, uint simulationTick)
         {
             byte animationState = GetAnimationState(state);
-            if (state.BlingState != 5 || animationState != 1)
+            if (state.FleeTicks > 0 || state.BlingState != 5 || animationState != 1)
             {
                 Debug.LogError($"[RNG-BLING] entity={state.EntityId} tick={simulationTick} event=fidget-skip state={state.BlingState} animationState={animationState} animation={state.AnimationId} animationFramesRemaining={state.AnimationFramesRemaining} moverMode={state.FollowMoverMode} moving={state.FollowMoving} nextDue={state.FidgetDue} sourceFunction=BlingGnomeBehavior::DoRandomFidget@0x005172A0->WorldEntity::getAnimationState@0x004D4500");
                 return;

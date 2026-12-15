@@ -664,7 +664,7 @@ public partial class CombatRuntime
                         }
                         continue;
                     }
-                    if (!monster.AttackHitResolved && !monster.WeaponUsesProjectile)
+                    if (!monster.WeaponUsesProjectile && _combatTick <= monster.WeaponCountdownEndTick)
                         RefreshMeleeAttackTriggers(monster, (int)_combatTick);
                     if (monster.AttackHitResolved)
                     {
@@ -949,26 +949,19 @@ public partial class CombatRuntime
             if (speedModifier == monster.WeaponAttackSpeedModifier || monster.WeaponCountdownEndTick <= 0)
                 return;
 
-            // MeleeWeapon::update keeps the original remaining time, but compares it
-            // against animation frames scaled with the current speed. A skipped
-            // trigger is not a late hit.
+            // The original countdown continues. MeleeWeapon::update compares the
+            // remaining time to the newly scaled frames on every update. Changing
+            // speed can skip the hit frame or bring it back into the same swing.
             monster.WeaponAttackSpeedModifier = speedModifier;
             int firstFrame = monster.WeaponCountdownEndTick - ResolveMonsterAttackTotalTicks(monster) + 1;
             int windup = ResolveMonsterAttackWindupTicks(monster);
             monster.AttackCommitTick = ResolveWeaponUpdateTick(firstFrame, windup);
-            if (monster.AttackCommitTick < tick)
-            {
-                monster.AttackHitResolved = true;
-                monster.AttackSoundPending = false;
-                return;
-            }
+            monster.AttackHitResolved = monster.AttackCommitTick < tick;
 
-            if (monster.AttackSoundPending)
-            {
-                int soundTicks = ResolveMonsterAttackSoundDelayTicks(monster, windup);
-                monster.AttackSoundTick = ResolveWeaponUpdateTick(firstFrame, soundTicks);
-                monster.AttackSoundPending = monster.AttackSoundTick >= tick;
-            }
+            int soundTicks = ResolveMonsterAttackSoundDelayTicks(monster, windup);
+            monster.AttackSoundTick = ResolveWeaponUpdateTick(firstFrame, soundTicks);
+            monster.AttackSoundPending = monster.AttackSoundTick >= tick
+                && (monster.HasAttackSound || monster.AttackWeaponSoundCount > 0 || monster.AttackRepeatSoundCount > 0);
         }
 
         private static int ResolveWeaponUpdateTick(int startTick, int durationTicks)

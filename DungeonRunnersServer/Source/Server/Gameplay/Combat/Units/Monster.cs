@@ -85,6 +85,7 @@ namespace DungeonRunners.Combat
         public int WeaponStunMod = 100;
         public int StunMod = 100;
         public int StunResist = 1;
+        public int FearResist;
         public string WeaponClass = "HTH";
         public string WeaponDamageType = "CRUSHING";
         public bool WeaponUsesProjectile = false;
@@ -325,6 +326,7 @@ namespace DungeonRunners.Combat
         public bool CowardiceAvoidCorners = true;
         public bool FleeActionActive;
         public byte FleeTurnCountdownTicks;
+        public int? FleeFirstMoveSpeedF32;
         public bool FleeTouchingCorner;
         public bool AttackWeaponCycleFromUseTargetInterrupt;
         public List<MonsterActiveSkillRuntime> ActiveSkills = new List<MonsterActiveSkillRuntime>();

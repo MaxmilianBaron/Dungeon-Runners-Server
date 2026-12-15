@@ -963,6 +963,7 @@ public partial class CombatRuntime
                     : Math.Max(0, GetAuthoredInt(authoredWeapon, "StunMod", 100)),
                 StunMod = ResolveUnitDescStunMod(authoredDesc, isAlive),
                 StunResist = ResolveUnitDescStunResist(authoredDesc, isAlive),
+                FearResist = isAlive ? GetAuthoredFixed32(authoredDesc, "FearResist", 0) >> 8 : 100,
                 WeaponClass = weaponClass,
                 WeaponClassId = weaponClassId,
                 WeaponSpeed = GetAuthoredInt(authoredWeapon, "WeaponSpeed", 100),

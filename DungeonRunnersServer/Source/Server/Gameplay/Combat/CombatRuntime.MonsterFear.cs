@@ -2,23 +2,18 @@ using System;
 using System.Collections.Generic;
 using DungeonRunners.Core;
 using DungeonRunners.Engine;
+using DungeonRunners.Networking;
 
 namespace DungeonRunners.Combat
 {
     public partial class CombatRuntime
     {
-        private const byte FleeDirectionTicks = 15;
-
         private static bool HasMonsterCowardiceModifier(Monster monster)
         {
             return monster != null && (monster.CowardicePermanent || monster.CowardiceRemainingTicks > 0);
         }
 
-        private static int NormalizeMonsterHeadingFixed(int headingFixed)
-        {
-            int normalized = headingFixed % UnitMover.FullCircleFixed;
-            return normalized < 0 ? normalized + UnitMover.FullCircleFixed : normalized;
-        }
+        private static int NormalizeMonsterHeadingFixed(int headingFixed) => FearEffect.NormalizeHeading(headingFixed);
 
         private bool StartMonsterFleeAction(Monster monster, MeleeBehaviorContext context)
         {
@@ -72,12 +67,12 @@ namespace DungeonRunners.Combat
         private void SetMonsterFleeDirection(Monster monster, MeleeBehaviorContext context, string site)
         {
             uint raw = context.RoomDraw(site);
-            int offsetDegrees = (int)(raw % 90u) - 45;
+            int offsetDegrees = FearEffect.OffsetDegrees(raw);
             monster.MoveInDirectionHeadingFixed = NormalizeMonsterHeadingFixed(monster.HeadingFixed + offsetDegrees * UnitMover.Fixed);
             monster.MoveInDirectionHeadingInit = true;
             monster.UnitMoverDesiredHeadingFixed = monster.MoveInDirectionHeadingFixed;
             monster.UnitMoverDesiredHeadingInit = true;
-            monster.FleeTurnCountdownTicks = FleeDirectionTicks;
+            monster.FleeTurnCountdownTicks = FearEffect.DirectionTicks;
             Debug.LogError($"[MON-FLEE-RNG] entity={monster.EntityId} tick={_combatTick} raw=0x{raw:X8} offset={offsetDegrees} heading={monster.HeadingFixed} direction={monster.MoveInDirectionHeadingFixed} countdown={monster.FleeTurnCountdownTicks} sourceFunction={site}");
         }
 
@@ -88,6 +83,7 @@ namespace DungeonRunners.Combat
             bool wasActive = monster.FleeActionActive || monster.MoveInDirectionHeadingInit;
             monster.FleeActionActive = false;
             monster.FleeTurnCountdownTicks = 0;
+            monster.FleeFirstMoveSpeedF32 = null;
             monster.FleeTouchingCorner = false;
             monster.MoveInDirectionHeadingInit = false;
             monster.UnitMoverDesiredHeadingInit = false;
@@ -126,6 +122,14 @@ namespace DungeonRunners.Combat
                 Debug.LogError($"[MON-COWARDICE] target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} result=rejected power={powerLevelF32}/{target.CowardicePowerLevelF32} duration={durationTicks}/{target.CowardiceRemainingTicks} modifier={modifierPath ?? "none"} sourceFunction=Modifiers::addModifierLocal@0x00501770");
                 return true;
             }
+            if (target.FearResist > 0)
+            {
+                MersenneTwister rng = GetRoomRngForMonster(target);
+                if (rng == null)
+                    return false;
+                if (FearEffect.IsResisted(rng, target.EntityId, target.InstanceKey, target.FearResist))
+                    return true;
+            }
             bool continueExistingFlee = target.FleeActionActive;
             target.CowardiceModifierKey = "CowardiceModifier";
             target.CowardiceSkillPath = skillPath;
@@ -139,8 +143,13 @@ namespace DungeonRunners.Combat
             bool fleeAccepted = continueExistingFlee;
             if (!continueExistingFlee && target.Behavior != null)
             {
+                // Interrupting a charge removes its speed bonus before the mover runs.
+                // The mover uses the previous speed for this first step.
+                int? chargeSpeed = target.ActiveSkillCastModifierApplied ? ResolveMonsterMovementSpeedFixed(target) : null;
                 MeleeBehaviorContext targetContext = BuildMeleeBehaviorContextForMonster(target);
                 fleeAccepted = targetContext != null && target.Behavior.BeginFlee(targetContext);
+                if (fleeAccepted && target.FleeActionActive)
+                    target.FleeFirstMoveSpeedF32 = chargeSpeed;
             }
             Debug.LogError($"[MON-COWARDICE] target={target.Name}#{target.EntityId} source={sourceMonster?.Name}#{target.CowardiceSourceEntityId} result=applied power={powerLevelF32} duration={durationTicks} removeOnDeath={removeOnDeath} avoidCorners={avoidCorners} fleeAccepted={fleeAccepted} modifier={modifierPath ?? "none"} sourceFunction=SpellModEffect::doEffect@0x00554460->CowardiceModifier::init@0x00569220");
             return true;
@@ -187,7 +196,8 @@ namespace DungeonRunners.Combat
                 return false;
             bool previousMoving = monster.UnitMoverMovingThisFrame;
             monster.UnitMoverMovingThisFrame = false;
-            int speedFixed = ResolveMonsterMovementSpeedFixed(monster);
+            int speedFixed = monster.FleeFirstMoveSpeedF32 ?? ResolveMonsterMovementSpeedFixed(monster);
+            monster.FleeFirstMoveSpeedF32 = null;
             if (speedFixed <= 0)
                 return true;
             int stepFixed = (int)(((long)speedFixed << 8) / 0x1e00);
@@ -245,37 +255,46 @@ namespace DungeonRunners.Combat
             return true;
         }
 
-        private List<Monster> CollectMonsterFriendAoeTargets(Monster source, Monster center, int radiusF32, int maxTargets)
+        private readonly record struct FriendAoeTarget(uint EntityId, Monster Monster, long DistanceSquaredF32);
+
+        private List<FriendAoeTarget> CollectMonsterFriendAoeTargets(Monster source, Monster center, int radiusF32,
+            int maxTargets, bool includeCompanions)
         {
-            var ranked = new List<(Monster Monster, long DistanceSquaredF32)>();
+            var ranked = new List<FriendAoeTarget>();
             if (source == null || center == null || radiusF32 <= 0 || maxTargets <= 0)
-                return new List<Monster>();
+                return ranked;
             long radiusSquaredF32 = ((long)radiusF32 * radiusF32) >> 8;
-            foreach (Monster candidate in GetAllMonsters())
+
+            void Consider(uint id, Monster monster, int x, int y, int z)
             {
-                if (candidate == null
-                    || candidate.EntityId == source.EntityId
-                    || !HasActiveMonsterTargetFlags(candidate)
-                    || !MatchesInstance(candidate, source.InstanceKey)
-                    || IsMonsterTargetEnemy(source, candidate))
-                    continue;
-                long dx = (long)candidate.PosFixedX - center.PosFixedX;
-                long dy = (long)candidate.PosFixedY - center.PosFixedY;
-                long dz = (long)candidate.PosFixedZ - center.PosFixedZ;
+                long dx = (long)x - center.PosFixedX;
+                long dy = (long)y - center.PosFixedY;
+                long dz = (long)z - center.PosFixedZ;
                 long distanceSquaredF32 = ((dx * dx) >> 8) + ((dy * dy) >> 8) + ((dz * dz) >> 8);
                 if (distanceSquaredF32 <= radiusSquaredF32)
-                    ranked.Add((candidate, distanceSquaredF32));
+                    ranked.Add(new FriendAoeTarget(id, monster, distanceSquaredF32));
             }
-            ranked.Sort((left, right) =>
+
+            foreach (Monster candidate in GetAllMonsters())
+            {
+                if (candidate == null || candidate.EntityId == source.EntityId || !HasActiveMonsterTargetFlags(candidate)
+                    || !MatchesInstance(candidate, source.InstanceKey) || IsMonsterTargetEnemy(source, candidate))
+                    continue;
+                Consider(candidate.EntityId, candidate, candidate.PosFixedX, candidate.PosFixedY, candidate.PosFixedZ);
+            }
+            if (includeCompanions)
+            {
+                foreach (var gnome in BlingGnomeLockstepRuntime.Instance.GetFearTargets(source.InstanceKey))
+                    Consider(gnome.Id, null, gnome.X, gnome.Y, gnome.Z);
+            }
+            ranked.Sort(static (left, right) =>
             {
                 int distanceOrder = left.DistanceSquaredF32.CompareTo(right.DistanceSquaredF32);
-                return distanceOrder != 0 ? distanceOrder : left.Monster.EntityId.CompareTo(right.Monster.EntityId);
+                return distanceOrder != 0 ? distanceOrder : left.EntityId.CompareTo(right.EntityId);
             });
-            int count = Math.Min(maxTargets, ranked.Count);
-            var result = new List<Monster>(count);
-            for (int i = 0; i < count; i++)
-                result.Add(ranked[i].Monster);
-            return result;
+            if (ranked.Count > maxTargets)
+                ranked.RemoveRange(maxTargets, ranked.Count - maxTargets);
+            return ranked;
         }
     }
 }

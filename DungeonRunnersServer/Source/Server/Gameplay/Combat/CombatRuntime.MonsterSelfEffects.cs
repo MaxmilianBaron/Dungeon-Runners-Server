@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using DungeonRunners.Core;
 using DungeonRunners.Data;
 using DungeonRunners.Engine;
+using DungeonRunners.Networking;
 
 namespace DungeonRunners.Combat
 {
@@ -39,6 +40,7 @@ namespace DungeonRunners.Combat
             public int DurationTicks;
             public bool RemoveOnDeath;
             public bool AvoidCorners = true;
+            public bool GiveBravery;
             public int HitPointRegenBonus;
             public bool OverrideTable;
             public string StackRule;
@@ -410,7 +412,8 @@ namespace DungeonRunners.Combat
                     PowerLevelF32 = powerLevelF32,
                     DurationTicks = durationTicks,
                     RemoveOnDeath = modifierDesc.GetBool("RemoveOnDeath", false),
-                    AvoidCorners = modifierDesc.GetBool("AvoidCorners", true)
+                    AvoidCorners = modifierDesc.GetBool("AvoidCorners", true),
+                    GiveBravery = modifierDesc.GetBool("GiveBravery", true)
                 };
                 return true;
             }
@@ -660,14 +663,22 @@ namespace DungeonRunners.Combat
             }
             if (plan.Kind == MonsterSelfEffectNodeKind.FriendAoe)
             {
-                List<Monster> targets = CollectMonsterFriendAoeTargets(sourceMonster, target, plan.RadiusF32, plan.MaxTargets);
+                bool includeCompanions = plan.Children.Exists(static child =>
+                    child.Kind == MonsterSelfEffectNodeKind.Cowardice && child.AffectsFriends);
+                var targets = CollectMonsterFriendAoeTargets(sourceMonster, target, plan.RadiusF32, plan.MaxTargets, includeCompanions);
                 Debug.LogError($"[MON-FRIEND-AOE] source={sourceMonster.Name}#{sourceMonster.EntityId} center={target.Name}#{target.EntityId} effect={plan.EffectPath ?? "none"} radiusF32={plan.RadiusF32} maxTargets={plan.MaxTargets} targets={string.Join(",", targets.ConvertAll(candidate => candidate.EntityId.ToString()))} sourceFunction=SpellAOEEffect::doEffect@0x00549250->UnitFinder2::findFriends@0x00510E50");
                 bool handled = true;
-                foreach (Monster friend in targets)
+                foreach (var friend in targets)
                 {
-                    bool friendIsEnemy = IsMonsterTargetEnemy(sourceMonster, friend);
                     foreach (MonsterSelfEffectNode child in plan.Children)
-                        handled &= ExecuteMonsterSelfEffectPlan(child, sourceMonster, friend, friendIsEnemy);
+                    {
+                        if (friend.Monster != null)
+                            handled &= ExecuteMonsterSelfEffectPlan(child, sourceMonster, friend.Monster, false);
+                        else if (child.Kind == MonsterSelfEffectNodeKind.Cowardice && child.AffectsFriends
+                            && PassesMonsterEffectChance(sourceMonster, null, child.ChanceWire, child.EffectPath))
+                            BlingGnomeLockstepRuntime.Instance.ApplyFear(friend.EntityId, GetRoomRngForMonster(sourceMonster),
+                                child.DurationTicks, child.AvoidCorners, child.GiveBravery, _combatTick);
+                    }
                 }
                 return handled;
             }
@@ -759,7 +770,7 @@ namespace DungeonRunners.Combat
             uint raw = RngLedger.Generate(rng, "room", $"MON-SELF:{effectPath ?? "effect"}:SpellEffect::CheckChance", sourceMonster.InstanceKey ?? sourceMonster.ZoneName, sourceMonster.EntityId);
             uint roll = raw % 0x6464u;
             bool passed = roll < (uint)chanceWire;
-            Debug.LogError($"[MON-SKILL-CHANCE] source={sourceMonster.Name}#{sourceMonster.EntityId} target={target.Name}#{target.EntityId} effect={effectPath ?? "none"} chanceWire={chanceWire} raw=0x{raw:X8} roll={roll} passed={passed} sourceFunction=SpellEffect::CheckChance@0x00545FF0");
+            Debug.LogError($"[MON-SKILL-CHANCE] source={sourceMonster.Name}#{sourceMonster.EntityId} target={target?.Name ?? "companion"}#{target?.EntityId ?? 0} effect={effectPath ?? "none"} chanceWire={chanceWire} raw=0x{raw:X8} roll={roll} passed={passed} sourceFunction=SpellEffect::CheckChance@0x00545FF0");
             return passed;
         }
     }

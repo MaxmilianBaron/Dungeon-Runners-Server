@@ -117,7 +117,6 @@ namespace DungeonRunners.Networking
                 using (SimulationParityLedger.EnterOperationPhase("input-admission"))
                 {
                     DrainAvatarAggroSamples();
-                    PromotePendingPlayerUsePositionBehaviorActions(tickIndex);
                     ApplyPendingClientActionInputBatches(tickIndex);
                     if (clientEntityUpdatePhase)
                         PromotePendingReflectedAvatarMovementSamples();

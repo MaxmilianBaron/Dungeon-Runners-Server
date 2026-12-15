@@ -183,6 +183,56 @@ internal static class PlayerSkillCatalog
         Name = "AdvanceMonsterAttributeModifierTick")]
     private static extern void TickAttributes(CombatRuntime runtime, Monster monster);
 
+    private static void VerifyBlademasterSpeedRecovery()
+    {
+        const string room = "dungeon01_level01", key = "blade-recovery";
+        var runtime = new CombatRuntime();
+        var instance = runtime.GetRoomRuntime(key);
+        instance.Initialize(0xBB26BA63);
+        runtime.SetNextClientEntityUpdateTick(Math.Max(4u, SimulationClock.SimulationTick));
+        var blade = runtime.SpawnMonsterFixed("creatures.whiskers.blademaster.Basic.Champion",
+            56687, 40628, -2559, 3840, zoneName: room, encounterDifficultyF32: 0, instanceKey: key)
+            ?? throw new InvalidOperationException("Missing Blademaster Champion");
+        var state = new PlayerState();
+        state.InitializeStats("Fighter", 7, "avatar.classes.FighterMale");
+        state.SetCurrentHPDeferClamp(233381);
+        var fighter = runtime.RegisterPlayer(1763, "fighter", state, 55407, 45066, -2559, key);
+        if (!runtime.TryGetCombatTarget(fighter.EntityId, out var target))
+            throw new InvalidOperationException("Missing target for Blademaster");
+        blade.Behavior.TopState = 6;
+        blade.TargetId = fighter.EntityId;
+        blade.AttackAnimationIndex = 1;
+        blade.AttackPending = blade.AttackClientVisible = true;
+        blade.AttributeModifiers = [new MonsterAttributeModifier
+        {
+            Attributes = new() { ["ATTACKSPEEDMOD"] = -20, ["ATTACKRATING"] = -20 },
+            RemainingTicks = 29
+        }];
+        instance.Initialize(0xBB26BA63);
+        var rng = instance.RoomRng;
+        while (rng.CallsSinceReseed < 1984) rng.Generate();
+        uint first = SimulationClock.Advance();
+        StartAttack(runtime, blade, target, "ATTACKTARGET2-LOCAL", first);
+        if (blade.AttackAnimationIndex != 0 || blade.AttackCommitTick != first + 25 || blade.AttackEndTick != first + 54)
+            throw new InvalidOperationException($"Unexpected champion attack {blade.AttackAnimationIndex}/{blade.AttackCommitTick - first}/{blade.AttackEndTick - first}");
+        for (int tick = 0; tick <= 54; tick++)
+        {
+            if (tick != 0) SimulationClock.Advance();
+            // The other entities in the room consumed the intervening draws before contact.
+            if (tick == 25)
+                while (rng.CallsSinceReseed < 2002) rng.Generate();
+            uint before = target.CurrentHPWire;
+            runtime.AdvanceMonsterManipulatorsForEntity(blade.EntityId);
+            TickAttributes(runtime, blade);
+            uint damage = before - target.CurrentHPWire;
+            if (tick == 25 ? damage == 0 : damage != (tick == 31 ? 19967u : 0u))
+                throw new InvalidOperationException($"Blademaster recovery tick {tick}: damage {damage}, RNG {rng.CallsSinceReseed}, level {blade.Level}");
+        }
+        if (blade.AttackPending || rng.CallsSinceReseed != 2012)
+            throw new InvalidOperationException($"Unexpected champion recovery duration or draws: {rng.CallsSinceReseed}");
+        Console.WriteLine("PASS BlademasterSpeedRecovery");
+    }
+
     private static void VerifyBlademasterEnergyDrink()
     {
         const string room = "dungeon01_level01", key = "dungeon01_level01_inst10006";
@@ -385,6 +435,102 @@ internal static class PlayerSkillCatalog
                 throw new InvalidOperationException($"Missing independent loot obstacle at {x},{y}");
         }
         Console.WriteLine("PASS GeneratedLootCollision");
+    }
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "TryApplyMonsterSelfActiveSkillEffect")]
+    private static extern bool ApplySelfSkill(CombatRuntime runtime, Monster source, Monster target);
+
+    private static void VerifyLookoutFear()
+    {
+        const string room = "dungeon01_level01", key = "dungeon01_level01_inst10029";
+        const uint companion = 24577;
+        var scene = DungeonMazeSpawner.GenerateSnapshot(room, 0xE8A681C2, 0x13171B2A, key, generatorLevel: 6);
+        var maps = DungeonRunners.Core.PathMapCatalog.Instance;
+        maps.RegisterInstancePathMap(key, scene.PathMap ?? throw new InvalidOperationException("Missing lookout room"));
+        var followers = BlingGnomeLockstepRuntime.Instance;
+        try
+        {
+            var runtime = new CombatRuntime();
+            var instance = runtime.GetRoomRuntime(key);
+            instance.Initialize(0x191AB2EE);
+            var rng = instance.RoomRng;
+            Monster Spawn(string type, int x, int y, int z, int heading)
+            {
+                var monster = runtime.SpawnMonsterFixed(type, x, y, z, heading, zoneName: room, instanceKey: key)
+                    ?? throw new InvalidOperationException(type);
+                monster.UnitFlags = 0x400;
+                monster.Behavior = new MonsterBehavior2();
+                monster.Rng = rng;
+                return monster;
+            }
+            const string type = "creatures.whiskers.broodling.Basic.GruntLookout";
+            var lookout = Spawn(type, 134400, 139520, 2048, 0);
+            lookout.SelectedActiveSkill = new MonsterActiveSkillRuntime
+            {
+                Path = type + ".Manipulators.LookoutFearFriendsAOE", SkillLevel = 1
+            };
+            var warg = Spawn("creatures.forestCreatures.Warg.base.WargBase_Grunt", 131499, 138039, 2559, 83200);
+            var blade = Spawn("creatures.whiskers.blademaster.base.Whisker_BlademasterBase_Grunt", 139282, 154582, 2498, 89088);
+            blade.ActiveSkillCastModifierApplied = true;
+            blade.AttributeModifiers = [new MonsterAttributeModifier { Attributes = new() { ["SPEEDMOD"] = 300 } }];
+
+            var owner = new RRConnection(1, null, null)
+            {
+                Avatar = new GCObject { Id = 996 }, RuntimeInstanceKey = key, CurrentZoneName = room,
+                PlayerPosFixedX = 140596, PlayerPosFixedY = 161280
+            };
+            var player = new PlayerState();
+            player.InitializeStats("Ranger", 7, "avatar.classes.RangerMale");
+            CombatRuntime.Instance.GetRoomRuntime(key).Initialize(0x191AB2EE);
+            CombatRuntime.Instance.RegisterPlayer(996, "ranger", player, 140596, 161280, 2559, key);
+            followers.RegisterSpawned(owner, companion, 136473, 163844, 2559, 14080, 0);
+            var states = (System.Collections.IDictionary)typeof(BlingGnomeLockstepRuntime)
+                .GetField("_states", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(followers)!;
+            var follower = states[companion]!;
+            var stateType = follower.GetType();
+            stateType.GetField("Initialized")!.SetValue(follower, true);
+            stateType.GetField("FollowStarted")!.SetValue(follower, true);
+            if (followers.GetFearTargets(key + "_other").Any())
+                throw new InvalidOperationException("A shout crossed a room boundary");
+            instance.Initialize(0x191AB2EE);
+            rng = instance.RoomRng;
+            for (int i = 0; i < 271; i++) rng.Generate();
+            if (!ApplySelfSkill(runtime, lookout, lookout) || rng.CallsSinceReseed != 277
+                || warg.MoveInDirectionHeadingFixed != 37888 || blade.MoveInDirectionHeadingFixed != 37120
+                || !followers.TryGetSnapshot(companion, out var start) || start.HeadingFixed != 60160
+                || (int)stateType.GetField("FleeTicks")!.GetValue(follower)! != 168)
+                throw new InvalidOperationException($"Lookout RNG={rng.CallsSinceReseed} warg={warg.MoveInDirectionHeadingFixed}/{warg.FearResist} blade={blade.MoveInDirectionHeadingFixed}/{blade.FearResist} gnome={stateType.GetField("FleeTicks")!.GetValue(follower)}");
+            blade.AttributeModifiers.Clear();
+            void Move(Monster unit, int x, int y, int angle)
+            {
+                FaceBeforeMove(runtime, unit);
+                if (!MoveFleeingMonster(runtime, unit, false)
+                    || (unit.PosFixedX, unit.PosFixedY, unit.HeadingFixed) != (x, y, angle))
+                    throw new InvalidOperationException($"Flee {unit.Name} {unit.PosFixedX},{unit.PosFixedY},{unit.HeadingFixed}");
+            }
+            Move(warg, 131116, 137424, 37888);
+            Move(blade, 138404, 152606, 39936);
+            Move(blade, 138040, 152085, 37120);
+            var update = typeof(BlingGnomeLockstepRuntime).GetMethod("TickFear",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            update.Invoke(null, [follower, rng, 2121u]);
+            if (!followers.TryGetSnapshot(companion, out var next)
+                || (next.FixedX, next.FixedY, next.HeadingFixed) != (136743, 163388, 54016))
+                throw new InvalidOperationException($"Gnome flight {next.FixedX},{next.FixedY},{next.HeadingFixed}");
+            for (uint tick = 2122; tick < 2289; tick++)
+                update.Invoke(null, [follower, rng, tick]);
+            if ((int)stateType.GetField("FleeTicks")!.GetValue(follower)! != 0 ||
+                !followers.TryGetSnapshot(companion, out var end) || !end.FollowStarted)
+                throw new InvalidOperationException("Gnome did not resume following");
+        }
+        finally
+        {
+            followers.Unregister(companion);
+            CombatRuntime.Instance.UnregisterPlayer(996);
+            maps.UnregisterInstancePathMap(key);
+        }
+        Console.WriteLine("PASS LookoutFear");
     }
 
     private static void VerifyFleeMovement()
@@ -824,6 +970,66 @@ internal static class PlayerSkillCatalog
         Console.WriteLine("PASS FireBoltDuringApproach");
     }
 
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "QueuePendingClientActionInputBatch")]
+    private static extern void QueueInput(GameServer server, RRConnection conn, IReadOnlyList<byte[]> messages,
+        uint writerTick, uint updateSerial);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "ApplyPendingClientActionInputBatches")]
+    private static extern void AdmitActions(GameServer server, uint tick);
+
+    private static void VerifyFireBoltOnSlotRelease()
+    {
+        const string room = "dungeon01_level01_inst1";
+        var server = new GameServer();
+        var conn = new RRConnection(1, null, null)
+        {
+            IsConnected = true, IsSpawned = true, LoginName = "demo", RuntimeInstanceKey = room,
+            Avatar = new GCObject { Id = 996 }, UnitBehaviorId = 1027, UsePositionActionMirrored = true,
+            PlayerPosFixedX = 123991, PlayerPosFixedY = 195305, PlayerPosFixedZ = 2559
+        };
+        Registry(server).Add(conn);
+        var state = server.GetPlayerState("1");
+        state.InitializeStats("Mage", 7, "avatar.classes.WarlockMale");
+        state.WeaponClassId = 5;
+        state.WeaponStatsResolved = true;
+        void QueueBolt(byte session, uint tick)
+        {
+            Spells(server).Enqueue(new GameServer.PendingSpell
+            {
+                Conn = conn, State = state, InstanceKey = room, Sequence = session,
+                Spell = SpellDatabase.GetSpell("skills.generic.FireBolt"), ComponentId = 1027, UseFlags = 105,
+                AimFixedX = 125892, AimFixedY = 198609, ActionAimFixedZ = 2560,
+                ActionAdmissionSequence = session, ActionResponseWriterTick = tick,
+                ActionResponseSimulationApplyTick = tick, ActionResponseSessionId = session,
+                // Exercise scheduling independently of the character's persistent resource transaction.
+                SkillUseCommitted = true
+            });
+            QueueInput(server, conn, [[0x35, 0x03, 0x04, 0x51, session]], tick, session);
+        }
+
+        QueueBolt(3, 2840);
+        AdmitActions(server, 2840);
+        if (!Spells(server).IsEmpty)
+            throw new InvalidOperationException("Fire Bolt fired while the previous action occupied the slot");
+        conn.UsePositionActionMirrored = false;
+        QueueBolt(4, 2844);
+        AdmitActions(server, 2844);
+        if (!Spells(server).TryDequeue(out var direct) || direct.Sequence != 4 || direct.StartsAfterSkillsChild
+            || direct.FireTick != 2849 || CancelPendingCast(server, conn, 0, "test") != 0)
+            throw new InvalidOperationException($"New Fire Bolt must supersede the waiting cast at release, got {direct.Sequence}/{direct.FireTick}");
+
+        QueueBolt(5, 2852);
+        AdmitActions(server, 2852);
+        conn.UsePositionActionMirrored = false;
+        AdmitActions(server, 2864);
+        if (!Spells(server).TryDequeue(out var queued) || queued.Sequence != 5 || !queued.StartsAfterSkillsChild
+            || queued.FireTick != 2870 || !Spells(server).IsEmpty)
+            throw new InvalidOperationException("An uncontested queued Fire Bolt must start after the skill update");
+        Console.WriteLine("PASS FireBoltOnSlotRelease");
+    }
+
     private static void VerifyQueuedPositionCast()
     {
         const string room = "dungeon00_level02_inst1";
@@ -1004,6 +1210,50 @@ internal static class PlayerSkillCatalog
         if (rng.CallsSinceReseed != 447 || rng.Generate() != 0x70FA9F21)
             throw new InvalidOperationException($"Divine damage did not check resistance on the lethal hit, draw={rng.CallsSinceReseed}");
         Console.WriteLine("PASS LethalWeaponDamageAdds");
+    }
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "ResolveMonsterSpellProjectileImpact")]
+    private static extern void ResolveImpact(CombatRuntime runtime, PendingMonsterProjectileImpact shot,
+        CombatTarget target, int distance, (int X, int Y, int Z) point);
+
+    private static void VerifyOrokPoisonImpact()
+    {
+        const string room = "dungeon01_level01_off1a", key = "orok-poison";
+        var runtime = new CombatRuntime();
+        var instance = runtime.GetRoomRuntime(key);
+        instance.Initialize(0x7C4A09D4);
+        var state = new PlayerState();
+        state.InitializeStats("Ranger", 8, "avatar.classes.RangerMale");
+        var player = runtime.RegisterPlayer(1493, "ranger", state, -147148, -52467, 7680, key);
+        if (!runtime.TryGetCombatTarget(player.EntityId, out var target))
+            throw new InvalidOperationException("Missing target for Orok bolt");
+        var caster = runtime.SpawnMonsterFixed("creatures.oroks.orokShaman.Poison.Grunt",
+            -138240, -61440, 7680, zoneName: room, encounterDifficultyF32: 64, instanceKey: key)
+            ?? throw new InvalidOperationException("Missing Orok Mystic");
+        caster.TargetId = player.EntityId;
+        caster.PrimaryActiveSkillPath = "creatures.oroks.orokShaman.Poison.Grunt.Manipulators.CreatureBolt";
+        caster.SelectedActiveSkill = new MonsterActiveSkillRuntime
+            { Path = caster.PrimaryActiveSkillPath, SkillLevel = 1, AnimationId = 61 };
+        caster.UsePrimaryActiveSkillThisAttack = true;
+        if (!ApplyTargetSkill(runtime, caster, target, 12647, "MON-SKILL", "ActiveSkill::update",
+            out bool handled, out bool shifted, out bool deferred) || !handled || shifted || !deferred)
+            throw new InvalidOperationException("Orok poison projectile was not queued");
+        var shot = Shots(runtime).Single();
+        var rng = instance.RoomRng;
+        void VerifyImpact(int start, int end, uint expectedDamage)
+        {
+            while (rng.CallsSinceReseed < start) rng.Generate();
+            uint before = target.CurrentHPWire;
+            ResolveImpact(runtime, shot, target, 7424, (-146873, -52807, 10665));
+            uint damage = before - target.CurrentHPWire;
+            if (rng.CallsSinceReseed != end || damage != expectedDamage)
+                throw new InvalidOperationException($"Poison impact at {start}: damage {damage}, RNG {rng.CallsSinceReseed}, levels {caster.Level}/{target.Level}");
+        }
+        // The school check precedes damage and reaction. A resisted bolt stops after that check.
+        VerifyImpact(67, 70, 15u << 8);
+        VerifyImpact(78, 79, 0);
+        Console.WriteLine("PASS OrokPoisonImpact");
     }
 
     private static void VerifyOrokProjectileLaunch()
@@ -1572,9 +1822,11 @@ internal static class PlayerSkillCatalog
         VerifySoulRendRating();
         VerifyLethalWeaponDamageAdds();
         VerifyOrokProjectileLaunch();
+        VerifyOrokPoisonImpact();
         VerifySearchDuringResize();
         VerifyGeneratedLootCollision();
         VerifyFleeMovement();
+        VerifyLookoutFear();
         VerifySuccessiveCharges();
         VerifyLookoutSearch();
         VerifyBladeSearchAtWall();
@@ -1591,6 +1843,7 @@ internal static class PlayerSkillCatalog
         VerifyWanderPathRetry();
         VerifyWanderCornering();
         VerifyQueuedPositionCast();
+        VerifyFireBoltOnSlotRelease();
         VerifyMeleeDisplacement();
         VerifyBlademasterCharge();
         VerifyChainResistance();
@@ -1598,6 +1851,7 @@ internal static class PlayerSkillCatalog
         VerifyQuestInventoryExchange();
         VerifyStaticWorldBlockers();
         VerifyBlademasterEnergyDrink();
+        VerifyBlademasterSpeedRecovery();
 
         if (!DungeonRunners.Gameplay.WorldEntitySpawner.TracksActivatingPlayers("world.dungeon00.data.Entity_HermitLockbox")
             || DungeonRunners.Gameplay.WorldEntitySpawner.TracksActivatingPlayers("terrain.misc.interactives.chest"))
