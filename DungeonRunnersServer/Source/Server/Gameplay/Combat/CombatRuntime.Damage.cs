@@ -154,10 +154,19 @@ public partial class CombatRuntime
             {
                 foreach (WeaponDamageEvent add in damageResult.DamageAdds)
                 {
-                    if (add == null || add.DamageWire == 0 || died || monster == null || !monster.IsAlive || PeekRuntimeMonsterHPWire(monster) == 0)
-                        break;
+                    if (add == null || add.DamageWire == 0)
+                        continue;
 
                     string addSource = $"{baseSource}-WeaponDamageAdd-{add.Element}";
+                    if (died)
+                    {
+                        // Weapon::ApplyWeaponDamageAdds still queries each element after a lethal hit.
+                        // No HP change, reaction or second death can follow that query.
+                        ApplyDamageQueryWire(add.DamageWire, monster, add.DamageTypeId, 3, addSource, damageResult.AttackerLevel);
+                        continue;
+                    }
+                    if (!monster.IsAlive || PeekRuntimeMonsterHPWire(monster) == 0)
+                        break;
 
                     bool addApplied = ApplyPlayerDamageToMonsterWire(
                         monster,
@@ -302,10 +311,10 @@ public partial class CombatRuntime
                 || monster.Behavior?.FollowMovesTowardTarget == true
                 || monster.Behavior?.UseTargetActive == true)
                 return false;
-            int speedFixed = monster.MoveSpeedF32 > 0 ? monster.MoveSpeedF32 : monster.WalkSpeedF32;
-            int stepFixed = UnitMover.CacheSpeedPerFrame(speedFixed, monster.SpeedMod + monster.GetActiveAttributeModifierValue("SPEEDMOD"), out _);
+            int stepFixed = ResolveMonsterMovementStepFixed(monster, out _);
             int turnRateFixed = UnitMover.TurnRatePerTickFixed(monster.TurnRateDegrees);
-            UnitMover.StepTowardFixedHeading(monster.PosFixedX, monster.PosFixedY, monster.HeadingFixed, monster.RetiredWanderTargetFixedX, monster.RetiredWanderTargetFixedY, stepFixed, turnRateFixed, out int nextFixedX, out int nextFixedY, out int nextHeadingFixed, out bool arrived);
+            UnitMover.StepTowardFixedHeading(monster.PosFixedX, monster.PosFixedY, monster.HeadingFixed, monster.RetiredWanderTargetFixedX, monster.RetiredWanderTargetFixedY,
+                stepFixed, turnRateFixed, monster.UnitMoverMovingThisFrame, out int nextFixedX, out int nextFixedY, out int nextHeadingFixed, out bool arrived);
             PathMap pathMap = PathMapCatalog.Instance.GetPathMap(!string.IsNullOrWhiteSpace(monster.InstanceKey) ? monster.InstanceKey : monster.ZoneName);
             ResolveMonsterMovementFixed(monster, pathMap, monster.PosFixedX, monster.PosFixedY, monster.PosFixedZ, nextFixedX, nextFixedY, out nextFixedX, out nextFixedY, out int nextFixedZ, _combatTick);
             monster.UnitMoverMovingThisFrame = nextFixedX != monster.PosFixedX || nextFixedY != monster.PosFixedY;
@@ -766,10 +775,12 @@ public partial class CombatRuntime
             int weaponDescRangeF32 = hasWeaponDescription
                 ? unchecked((ushort)authoredWeapon.GetInt("Range", 0)) << 8
                 : Math.Max(0, GetAuthoredFixed32(authoredWeapon, "Range", 0));
-            int projectileAnimationId = weaponUsesProjectile
-                ? AuthoredWeaponTypes.GetWeaponClassId(authoredWeapon) * 100 + (weaponShotType == 0 ? 10 : 15)
-                : 0;
-            AttackTiming attackTiming = ResolveAttackTiming(authoredDesc, weaponShotType != 0, spawnGcType ?? creatureData.gcType, projectileAnimationId);
+            string weaponClass = GetAuthoredString(authoredWeapon, "WeaponClass", "HTH");
+            int weaponClassId = hasWeaponDescription
+                ? AuthoredWeaponTypes.GetWeaponClassId(authoredWeapon)
+                : DamageResolver.ResolveWeaponClassId(weaponClass);
+            AttackTiming attackTiming = ResolveAttackTiming(authoredDesc, weaponClassId, weaponUsesProjectile,
+                weaponShotType, spawnGcType ?? creatureData.gcType);
             string attackType = GetAuthoredBehaviorString(authoredBehavior, authoredCreature, "AttackType", "0");
             string idleAction = GetAuthoredBehaviorString(authoredBehavior, authoredCreature, "IdleAction", "WANDER");
             string logicType = GetAuthoredBehaviorString(authoredBehavior, authoredCreature, "LogicType", "0");
@@ -952,7 +963,9 @@ public partial class CombatRuntime
                     : Math.Max(0, GetAuthoredInt(authoredWeapon, "StunMod", 100)),
                 StunMod = ResolveUnitDescStunMod(authoredDesc, isAlive),
                 StunResist = ResolveUnitDescStunResist(authoredDesc, isAlive),
-                WeaponClass = GetAuthoredString(authoredWeapon, "WeaponClass", "HTH"),
+                WeaponClass = weaponClass,
+                WeaponClassId = weaponClassId,
+                WeaponSpeed = GetAuthoredInt(authoredWeapon, "WeaponSpeed", 100),
                 WeaponDamageType = GetAuthoredString(authoredWeapon, "DamageType", "CRUSHING"),
                 WeaponUsesProjectile = weaponUsesProjectile,
                 WeaponShotType = weaponShotType,
@@ -1041,16 +1054,9 @@ public partial class CombatRuntime
                     authoredCreature?.GetChild("Behavior")?.Extends, "UnitBehavior", StringComparison.OrdinalIgnoreCase)
             };
 
-            if (NativeAuthoredClasses.IsDerivedFrom(authoredWeapon?.NativeClassName, "WeaponDesc"))
-            {
-                monster.WeaponClassId = AuthoredWeaponTypes.GetWeaponClassId(authoredWeapon);
-                monster.DamageTypeId = AuthoredWeaponTypes.GetDamageTypeId(authoredWeapon);
-            }
-            else
-            {
-                monster.WeaponClassId = DamageResolver.ResolveWeaponClassId(monster.WeaponClass);
-                monster.DamageTypeId = DamageResolver.ResolveDamageTypeId(monster.WeaponDamageType);
-            }
+            monster.DamageTypeId = hasWeaponDescription
+                ? AuthoredWeaponTypes.GetDamageTypeId(authoredWeapon)
+                : DamageResolver.ResolveDamageTypeId(monster.WeaponDamageType);
             monster.UnitMoverDesiredHeadingFixed = monster.HeadingFixed;
             monster.UnitMoverDesiredHeadingInit = true;
             int rawSpawnFixedZ = monster.PosFixedZ;

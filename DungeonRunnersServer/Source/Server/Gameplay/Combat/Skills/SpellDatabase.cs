@@ -7,6 +7,24 @@ using DungeonRunners.Networking;
 
 namespace DungeonRunners.Combat
 {
+    internal readonly record struct SpellEffectResistance(int DamageTypeId, int ScaleF32)
+    {
+        internal static SpellEffectResistance From(GCNode effect)
+        {
+            if (effect == null) return default;
+            int damageTypeId = effect.GetString("SpellSchool", "NONE").Trim().ToUpperInvariant() switch
+            {
+                "FIRE" or "0" => 3,
+                "ICE" or "1" => 4,
+                "POISON" or "2" => 5,
+                "SHADOW" or "3" => 6,
+                "DIVINE" or "4" => 7,
+                _ => 0,
+            };
+            return new SpellEffectResistance(damageTypeId, effect.GetFixed32("ResistMod", 0x100));
+        }
+    }
+
     public static partial class SpellDatabase
     {
         private static Dictionary<string, SpellData> _spells;
@@ -213,7 +231,8 @@ namespace DungeonRunners.Combat
                 InitUseRangeF32 = desc.GetFixed32("InitUseRange", 64000),
                 ClientSyncToleranceF32 = desc.GetFixed32("ClientSyncTolerance", 0),
                 RepeatCount = Math.Max(1, desc.GetInt("RepeatCount", 1)),
-                AnimationId = desc.GetInt("AnimationID", 0),
+                // ActiveSkillDesc initializes AnimationID to 60 before applying explicit overrides.
+                AnimationId = desc.GetInt("AnimationID", 60),
                 ManaCostModF32 = desc.GetFixed32Ceiling("ManaCostMod", 0),
                 GoldValueModF32 = desc.GetFixed32("GoldValueMod", 0),
                 MaxSkillLevel = desc.GetInt("MaxSkillLevel", 0),
@@ -448,6 +467,7 @@ namespace DungeonRunners.Combat
             spell.ChainDelayTicks = node.GetInt("ChainDelay", spell.ChainDelayTicks);
             spell.ChainLifespanTicks = node.GetInt("ChainLifespan", spell.ChainLifespanTicks);
             spell.NumForks = node.GetInt("NumForks", spell.NumForks);
+            spell.ChainStopsOnResist = node.GetBool("ResistInterruptable", spell.ChainStopsOnResist);
 
             string chainProjectilePath = node.GetString("ChainProjectile", null);
             GCNode chainProjectile = ResolveAuthoredNodeReference(chainProjectilePath, skillContext);
@@ -460,6 +480,7 @@ namespace DungeonRunners.Combat
                 spell.ChainDelayTicks = chainProjectileDesc.GetInt("ChainDelay", spell.ChainDelayTicks);
                 spell.ChainLifespanTicks = chainProjectileDesc.GetInt("ChainLifespan", spell.ChainLifespanTicks);
                 spell.NumForks = chainProjectileDesc.GetInt("NumForks", spell.NumForks);
+                spell.ChainStopsOnResist = chainProjectileDesc.GetBool("ResistInterruptable", spell.ChainStopsOnResist);
                 spell.ProjectileEffectId = chainProjectileDesc.GetString("Effect", spell.ProjectileEffectId);
             }
 
@@ -2896,6 +2917,7 @@ namespace DungeonRunners.Combat
         public int ChainRange;
         public int ChainDelayTicks;
         public int ChainLifespanTicks;
+        public bool ChainStopsOnResist;
         public int NumForks = 1;
         public bool IsWeaponSkill;
         public bool HasSpellDamageEffect;

@@ -82,6 +82,8 @@ public partial class GameServer
             public PlayerState State;
             public Combat.SpellData Spell;
             public Combat.SpellModifierData Modifier;
+            public ushort ComponentId;
+            public byte SlotId;
             public int SkillLevel;
             public string InstanceKey;
             public uint DueTick;
@@ -144,7 +146,8 @@ public partial class GameServer
 
         private bool CanAdmitSelfCastBehaviorAction(PendingSelfCastAction pending)
         {
-            if (!IsSelfCastActionCurrent(pending) || pending.State.CurrentHPWire == 0)
+            if (!IsSelfCastActionCurrent(pending) || pending.State.CurrentHPWire == 0
+                || !pending.Conn.Knockback.AcceptsPendingAction(pending.ActionResponseId))
                 return false;
             Combat.SpellData spell = ResolveSpellFromManip(pending.Conn, pending.SlotId);
             if (!SupportsSelfCast(spell, out string reason))
@@ -245,7 +248,38 @@ public partial class GameServer
             return modifier != null && modifier.Attributes != null && modifier.Attributes.Count > 0;
         }
 
-        private void QueuePendingSelfSpellEffect(RRConnection conn, PlayerState state, Combat.SpellData spell, Combat.SpellModifierData modifier, int skillLevel, uint dueTick)
+        private void InterruptSelfCast(RRConnection conn, uint tick)
+        {
+            // Behavior::doInterruptLocal discards the queued action, then stops the
+            // running Use. Its trigger may still be due in this tick's skill child.
+            DiscardPendingSelfCastBehaviorAction(conn);
+            lock (_pendingAoECastLock)
+            {
+                for (int i = _pendingAoECasts.Count - 1; i >= 0; --i)
+                {
+                    var cast = _pendingAoECasts[i];
+                    if (cast.Conn != conn || !cast.SkillUseCommitted || cast.AwaitingActionResponsePacket
+                        || cast.CastTick > tick || cast.DueTick < tick)
+                        continue;
+                    _pendingAoECasts.RemoveAt(i);
+                    StopInterruptedSkill(conn, cast.ComponentId, cast.SlotId, cast.Spell, cast.State, cast.SkillLevel);
+                }
+            }
+            lock (_pendingSelfSpellEffectLock)
+            {
+                for (int i = _pendingSelfSpellEffects.Count - 1; i >= 0; --i)
+                {
+                    var effect = _pendingSelfSpellEffects[i];
+                    if (effect.Conn != conn || effect.DueTick < tick)
+                        continue;
+                    _pendingSelfSpellEffects.RemoveAt(i);
+                    StopInterruptedSkill(conn, effect.ComponentId, effect.SlotId, effect.Spell, effect.State, effect.SkillLevel);
+                }
+            }
+        }
+
+        private void QueuePendingSelfSpellEffect(RRConnection conn, PlayerState state, Combat.SpellData spell,
+            Combat.SpellModifierData modifier, ushort componentId, byte slotId, int skillLevel, uint dueTick)
         {
             var pending = new PendingSelfSpellEffect
             {
@@ -253,6 +287,8 @@ public partial class GameServer
                 State = state,
                 Spell = spell,
                 Modifier = modifier,
+                ComponentId = componentId,
+                SlotId = slotId,
                 SkillLevel = skillLevel,
                 InstanceKey = GetInstanceZoneKey(conn),
                 DueTick = dueTick
@@ -895,6 +931,46 @@ public partial class GameServer
             }
         }
 
+        internal static bool IsRattleTooth(string type)
+        {
+            if (string.IsNullOrEmpty(type)) return false;
+            return type.Equals("creatures.whiskers.broodling.basic.champion", StringComparison.OrdinalIgnoreCase)
+                || type.Equals("world.dungeon00.mob.boss", StringComparison.OrdinalIgnoreCase)
+                || (type.StartsWith("world.dungeon00.", StringComparison.OrdinalIgnoreCase)
+                    && AuthoredWorldLayout.IsKindOf(GCDatabase.Instance.Resolve(type), "world.dungeon00.mob.boss"));
+        }
+
+        private static bool IsBossGate(WorldEntityData data) =>
+            data?.IsGate == true && !string.IsNullOrEmpty(data.GCType)
+            && AuthoredWorldLayout.IsBossGate(GCDatabase.Instance.Resolve(data.GCType));
+
+        private void OpenBossGate(string instanceKey)
+        {
+            if (!PathMapCatalog.Instance.OpenBossGate(instanceKey)) return;
+            foreach (var viewer in GetConnectionInsertionOrderSnapshot())
+            {
+                if (viewer == null || !viewer.IsConnected || !viewer.IsSpawned
+                    || !string.Equals(RoomRuntime.NormalizeInstanceKey(viewer.RuntimeInstanceKey), instanceKey,
+                        StringComparison.OrdinalIgnoreCase)
+                    || !_worldEntityRuntimeOrderByConn.TryGetValue(viewer.ConnId, out var ids))
+                    continue;
+
+                // Each viewer received its own entity ids during zone admission.
+                foreach (ushort id in ids)
+                {
+                    if (!WorldEntitySpawner.Instance.TryGetEntity(id, out var entity) || !IsBossGate(entity)) continue;
+                    var writer = new LEWriter();
+                    writer.WriteByte(0x03);
+                    writer.WriteUInt16(id);
+                    writer.WriteByte(0x0A);
+                    writer.WriteByte(0x00);
+                    viewer.MessageQueue.Enqueue(writer.ToArray());
+                }
+                SendSystemMessage(viewer, "The boss gate is open!");
+                if (viewer.QuestManagerId != 0) SendBossGatePopup(viewer);
+            }
+        }
+
         private void ProcessMonsterKill(RRConnection conn, Combat.Monster monster, string source)
         {
             bool ownerRewardEligible = TryAdmitMonsterKillOwnerRewards(
@@ -962,73 +1038,8 @@ public partial class GameServer
             else if (ownerRewardEligible)
                 Debug.LogError($"[CONTROL] Skip ProcessMonsterKill reset target={monster.EntityId} targetingKilledMonster={targetingKilledMonster} killedTargetWeaponBusy={killedTargetWeaponBusy}");
 
-            if (monster.GCType != null && (
-                monster.GCType.Equals("creatures.whiskers.broodling.basic.champion", StringComparison.OrdinalIgnoreCase) ||
-                monster.GCType.Equals("world.dungeon00.mob.boss", StringComparison.OrdinalIgnoreCase)))
-            {
-                Debug.LogError($"[BOSS]  RATTLE TOOTH KILLED! Opening boss gate ");
-
-                if (WorldEntitySpawner.Instance.FindEntityByName("BossGate", monster.ZoneName, out ushort gateId, out var gateData))
-                {
-                    var gateWriter = new LEWriter();
-                    gateWriter.WriteByte(0x03);
-                    gateWriter.WriteUInt16(gateId);
-                    gateWriter.WriteByte(0x0A);
-                    gateWriter.WriteByte(0x00);
-                    byte[] gatePacket = gateWriter.ToArray();
-
-                    Debug.LogError($"[BOSS] Gate entity {gateId} (0x{gateId:X4}), monster.ZoneName={monster.ZoneName}, monster.InstanceKey={monsterInstanceKey}");
-
-                    int sentCount = 0;
-                    var bossInstanceConnections = new System.Collections.Generic.List<RRConnection>();
-                    foreach (var zoneConn in GetConnectionInsertionOrderSnapshot())
-                    {
-                        if (zoneConn == null || !zoneConn.IsConnected || !zoneConn.IsSpawned) continue;
-                        if (string.IsNullOrWhiteSpace(monster.InstanceKey) || string.IsNullOrWhiteSpace(zoneConn.RuntimeInstanceKey)) continue;
-                        if (!string.Equals(RoomRuntime.NormalizeInstanceKey(zoneConn.RuntimeInstanceKey), monsterInstanceKey, StringComparison.OrdinalIgnoreCase)) continue;
-                        bossInstanceConnections.Add(zoneConn);
-                        zoneConn.MessageQueue.Enqueue(gatePacket);
-                        sentCount++;
-                    }
-
-                    Debug.LogError($"[BOSS] Sent gate open (0x03/0x0A flags=0) for entity {gateId} to {sentCount} players");
-
-                    const string bossGateMessage = "The boss gate is open!";
-                    var _bossMsgSeen = new System.Collections.Generic.HashSet<int>();
-                    int bossMessageSent = 0;
-
-                    foreach (RRConnection bossConn in bossInstanceConnections)
-                    {
-                        if (!_bossMsgSeen.Add(bossConn.ConnId)) continue;
-                        SendSystemMessage(bossConn, bossGateMessage);
-                        bossMessageSent++;
-                    }
-
-                    Debug.LogError($"[BOSS] Boss-gate message '{bossGateMessage}' sent to {bossMessageSent} player(s) (zone+instance+group dedup'd)");
-
-                    try
-                    {
-                        int _popupSent = 0;
-                        var _popupSeen = new System.Collections.Generic.HashSet<int>();
-                        foreach (RRConnection popupConn in bossInstanceConnections)
-                        {
-                            if (popupConn.QuestManagerId == 0) continue;
-                            if (!_popupSeen.Add(popupConn.ConnId)) continue;
-                            SendBossGatePopup(popupConn);
-                            _popupSent++;
-                        }
-                        Debug.LogError($"[BOSS-POPUP] Triggered popup sequence for {_popupSent} player(s)");
-                    }
-                    catch (Exception _popupEx)
-                    {
-                        Debug.LogError($"[BOSS-POPUP] FAILED (non-fatal): {_popupEx.Message}");
-                    }
-                }
-                else
-                {
-                    Debug.LogError($"[BOSS] bossGate missing zone={monster.ZoneName}");
-                }
-            }
+            if (IsRattleTooth(monster.GCType))
+                OpenBossGate(monsterInstanceKey);
 
             if (!ownerRewardEligible)
             {

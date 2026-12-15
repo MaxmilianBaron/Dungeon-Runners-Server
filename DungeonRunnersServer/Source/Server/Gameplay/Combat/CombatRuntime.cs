@@ -1159,6 +1159,10 @@ namespace DungeonRunners.Combat
                     || !monster.IsAlive
                     || !monster.UnitDescIsAlive
                     || monster.Behavior?.SpawnActive == true
+                    // UnitFinder2 first visits cells covered by the predicted avatar
+                    // radius. Only the subsequent overlap test adds the other radius.
+                    || !UnitFinderScanContainsMembershipFixed(player.PredictedLocation2DFixedX, player.PredictedLocation2DFixedY,
+                        actorRadiusFixed, monster.PosFixedX, monster.PosFixedY)
                     || !IsMonsterEntityUpdateAdmitted(monster, simulationTick)
                     || !string.Equals(instanceKey, RoomRuntime.NormalizeInstanceKey(monster.InstanceKey), StringComparison.OrdinalIgnoreCase)
                     || !TryPeekMonsterClientVisiblePositionFixed(monster, entityId, out int monsterFixedX, out int monsterFixedY, out _))

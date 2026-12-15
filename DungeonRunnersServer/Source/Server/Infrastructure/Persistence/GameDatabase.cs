@@ -84,7 +84,55 @@ namespace DungeonRunners.Database
             return OpenConnection();
         }
 
-        private static SqliteConnection OpenConnection()
+        internal static SqliteConnection GetRuntimeConnection()
+        {
+            Initialize();
+            return OpenConnection(attachCatalogs: false);
+        }
+
+        // Character transactions touch only the runtime database. Never reserve a write lock
+        // on the separate item cache or authored data when spending mana or saving a character.
+        internal sealed class RuntimeTransaction : IDisposable
+        {
+            internal SqliteConnection Connection { get; }
+            private readonly SqliteTransaction _transaction;
+
+            internal RuntimeTransaction()
+            {
+                for (int attempt = 0; ; ++attempt)
+                {
+                    var connection = GetRuntimeConnection();
+                    try
+                    {
+                        _transaction = connection.BeginTransaction();
+                        Connection = connection;
+                        return;
+                    }
+                    catch (SqliteException ex) when (attempt == 0 && ex.ErrorCode == SQLiteErrorCode.ReadOnly)
+                    {
+                        // A file temporarily shared for reading can yield a read-only handle.
+                        // Reopen once at BEGIN only. No statement or commit can be replayed.
+                        connection.Dispose();
+                    }
+                    catch
+                    {
+                        connection.Dispose();
+                        throw;
+                    }
+                }
+            }
+
+            internal void Commit() => _transaction.Commit();
+            internal void Rollback() => _transaction.Rollback();
+
+            public void Dispose()
+            {
+                try { _transaction.Dispose(); }
+                finally { Connection.Dispose(); }
+            }
+        }
+
+        private static SqliteConnection OpenConnection(bool attachCatalogs = true)
         {
             if (string.IsNullOrWhiteSpace(_connectionString))
                 throw new InvalidOperationException("Database connection string is unavailable");
@@ -100,6 +148,7 @@ namespace DungeonRunners.Database
                     command.ExecuteNonQuery();
                     command.CommandText = "PRAGMA busy_timeout=5000";
                     command.ExecuteNonQuery();
+                    if (!attachCatalogs) return connection;
                     command.CommandText = "ATTACH DATABASE @authoredPath AS authored";
                     command.Parameters.AddWithValue("@authoredPath", _authoredDbPath);
                     command.ExecuteNonQuery();

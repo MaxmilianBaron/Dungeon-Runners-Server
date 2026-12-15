@@ -112,7 +112,7 @@ namespace DungeonRunners.Combat
             return Math.Max(0x100, damageHp << 8);
         }
 
-        public static WeaponDamageResult ResolveWeaponDamage(WeaponDamageInput input)
+        public static WeaponDamageResult ResolveWeaponDamage(WeaponDamageInput input, bool isSpellEffect = false)
         {
             var result = new WeaponDamageResult();
             if (input == null)
@@ -122,7 +122,9 @@ namespace DungeonRunners.Combat
             result.DefenseRating = input.DefenseRating;
             result.AttackerLevel = input.AttackerLevel;
             result.DefenderLevel = input.DefenderLevel;
-            result.BlockChance = input.BlockChance;
+            // Weapon::applyDamage disables shield blocks for a HitContext with a spell effect.
+            // Both paths still draw the block roll before deciding whether to roll damage.
+            result.BlockChance = isSpellEffect ? 0 : input.BlockChance;
             result.DamageLevel = input.DamageLevel;
             result.DamageBonus = input.DamageBonus;
             result.DamageMod = input.DamageMod;
@@ -155,7 +157,7 @@ namespace DungeonRunners.Combat
             result.BlockRoll = (int)(((result.BlockRaw >> 8) & 0xFF) % 100) + 1;
 
             result.IsHit = result.HitRoll < result.HitThreshold;
-            result.IsBlocked = result.IsHit && result.BlockRoll < input.BlockChance;
+            result.IsBlocked = result.IsHit && result.BlockRoll < result.BlockChance;
 
             if (!result.IsHit)
             {
@@ -910,15 +912,17 @@ namespace DungeonRunners.Combat
             return threshold;
         }
 
-        public static int ResolveAvatarAttackRating(PlayerState state)
+        public static int ResolveAvatarAttackRating(PlayerState state, int skillModifierPercent = 0)
         {
             if (state == null) return 0;
             int rateF32 = GCDatabase.Instance.GetRequiredKnobFixed32("AttackRatingPerAgility");
             int statModF32 = ResolveClassDamageStatModF32(state, "AttackRatingPerAgilityMod");
-            int modPercent = (IsRangedWeapon(state) ? 0 : state.MeleeAttackRatingModPercent)
+            // Weapon::applyDamage combines the skill, weapon and unit modifiers before scaling.
+            int rating = ResolvePerStatBonus(state.Agility, rateF32, statModF32, 0);
+            long percent = 100L + skillModifierPercent
+                + (IsRangedWeapon(state) ? 0 : state.MeleeAttackRatingModPercent)
                 + state.GetActiveAttributeModifierValue("ATTACK_RATING_MOD");
-            modPercent = Math.Max(-100, modPercent);
-            return Math.Max(0, ResolvePerStatBonus(state.Agility, rateF32, statModF32, modPercent));
+            return (int)Math.Clamp(rating * percent / 100L, 0L, int.MaxValue);
         }
 
         public static int ResolveMonsterDefenseRating(Monster monster, int attackerWeaponClassId)
@@ -967,8 +971,8 @@ namespace DungeonRunners.Combat
                 6 or 8 => unchecked(slots.Get(UnitSlot.TwoHandAttackRatingMod) + slots.Get(UnitSlot.MeleeAttackRatingMod)),
                 _ => 0
             };
-            int rating = unchecked(specificRating + slots.Get(UnitSlot.AttackRating));
-            int modifier = unchecked(specificModifier + slots.Get(UnitSlot.AttackRatingMod) + 100);
+            int rating = unchecked(specificRating + slots.Get(UnitSlot.AttackRating) + monster.GetActiveAttributeModifierValue("ATTACK_RATING"));
+            int modifier = unchecked(specificModifier + slots.Get(UnitSlot.AttackRatingMod) + monster.GetActiveAttributeModifierValue("ATTACK_RATING_MOD") + 100);
             return Math.Max(0, unchecked(rating * modifier) / 100);
         }
 

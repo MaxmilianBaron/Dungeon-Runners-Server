@@ -372,15 +372,23 @@ namespace DungeonRunners.Networking
         // the committed amount, with HP sampled in the same frame as the despawn.
         internal static bool QueueBlingGoldUpdate(RRConnection conn, uint amount, Func<RRConnection, LEWriter, bool> writeSynch)
         {
-            ushort containerId = conn.UnitContainerId;
-            return QueueSimulationComponentUpdate(conn, containerId, () =>
+            return QueueSynchronizedComponentUpdate(conn, conn.UnitContainerId, BuildGoldPickup(amount), writeSynch);
+        }
+
+        // Keep the committed payload fixed. Only sample HP when the outgoing frame is built.
+        internal static bool QueueSynchronizedComponentUpdate(RRConnection conn, ushort componentId,
+            byte[] payload, Func<RRConnection, LEWriter, bool> writeSynch)
+        {
+            if (payload == null || payload.Length == 0 || writeSynch == null)
+                return false;
+            return QueueSimulationComponentUpdate(conn, componentId, () =>
             {
                 var packet = new LEWriter();
                 packet.WriteByte(0x35);
-                packet.WriteUInt16(containerId);
-                packet.WriteBytes(BuildGoldPickup(amount));
+                packet.WriteUInt16(componentId);
+                packet.WriteBytes(payload);
                 if (!writeSynch(conn, packet))
-                    throw new InvalidOperationException("Bling Gnome gold synchronization failed");
+                    throw new InvalidOperationException($"Failed to synchronize component {componentId}");
                 return packet.ToArray();
             });
         }
@@ -1053,14 +1061,24 @@ namespace DungeonRunners.Networking
         internal static bool QueuePlayerStunAction(RRConnection conn, ushort componentId,
             CombatRuntime.PlayerStunActionResolved action, Func<byte[]> build)
         {
-            if (!QueueSimulationComponentUpdate(conn, componentId, build))
+            // SpellKnockBackEffect and the incoming interrupt both call doInterruptLocal.
+            // If recovery blocks the effect, the packet has its own chance on receipt.
+            // Neither attempt may queue a displacement beyond the current recovery.
+            bool knockback = action.ActionClassId == 0x0A;
+            bool blocked = knockback && conn != null && conn.Knockback.BlocksActions;
+            if (!QueueSimulationComponentUpdate(conn, componentId, blocked ? DeliverInterrupt : build))
                 return false;
-
-            // The local skill effect starts movement on the next simulation step.
-            // Serializing the action on a later network update must not restart it.
-            if (action.ActionClassId == 0x0A)
+            if (knockback && !blocked)
                 conn.Knockback.Schedule(action.HeadingWire, action.StrengthWire);
             return true;
+
+            byte[] DeliverInterrupt()
+            {
+                var packet = build();
+                if (packet is { Length: > 0 })
+                    conn.Knockback.Schedule(action.HeadingWire, action.StrengthWire);
+                return packet;
+            }
         }
 
         private void OnPlayerStunActionResolved(Monster monster, CombatPlayer target, CombatRuntime.PlayerStunActionResolved action)
@@ -1131,20 +1149,41 @@ namespace DungeonRunners.Networking
             }
             byte subtype = mod.Add ? (byte)0x00 : (byte)0x01;
             string packetName = mod.Add ? "PLAYER-MODIFIER-ADD" : "PLAYER-MODIFIER-REMOVE";
-            if (!ResolveEntitySynchInfoForComponent(targetConn, componentId, subtype, EntitySynchInfoContext.PlayerActionResponse, target.EntityId, packetName, out EntitySynchInfoDecision decision))
+            QueuePlayerModifierUpdate(targetConn, componentId, mod, () =>
             {
-                Debug.LogError($"[PLAYER-MODIFIER-PACKET] not-sent reason=entity-synch-info-decision player={target.Name}#{target.EntityId} add={mod.Add} gc={mod.GCType ?? ""} id={mod.ModifierId} decision={decision.Reason ?? "none"}");
-                return;
-            }
-            ResolvedEntitySynchInfo entitySynchInfo = decision.ToResolved(target.EntityId, componentId, subtype, $"{packetName} sourceFunction={mod.SourceFunction ?? "Modifiers::processUpdate"}");
-            byte[] packet = mod.Add
-                ? CombatPackets.BuildPlayerModifierAddPacket(componentId, mod.GCType, mod.ModifierId, mod.Level, mod.PowerLevel, mod.DurationTicks, mod.SourceIsSelf, entitySynchInfo)
-                : CombatPackets.BuildPlayerModifierRemovePacket(componentId, mod.ModifierId, entitySynchInfo);
-            bool sent = QueueClientEntityStream(targetConn, packet);
-            string lifecycle = mod.Lifecycle != null && mod.Lifecycle.HasClientLocalLifecycle
-                ? $"visual={mod.Lifecycle.Visual ?? ""} initSound={mod.Lifecycle.InitSound ?? ""} initEffect={mod.Lifecycle.InitEffect ?? ""} removeEffect={mod.Lifecycle.RemoveEffect ?? ""} overlay={mod.Lifecycle.OverlayIcon ?? ""} overlayDuration={mod.Lifecycle.OverlayDuration}"
-                : "none";
-            Debug.LogError($"[PLAYER-MODIFIER-PACKET] sent={sent} packet={packetName} monster={monster?.Name ?? "monster"}#{monster?.EntityId ?? 0} player={target.Name}#{target.EntityId} component=0x{componentId:X4} gc={mod.GCType ?? ""} id={mod.ModifierId} level={mod.Level} power={mod.PowerLevel} duration={mod.DurationTicks} sourceIsSelf={mod.SourceIsSelf} replace={mod.Replace} hp={entitySynchInfo.HPWire} skill={mod.SkillPath ?? ""} effect={mod.EffectPath ?? ""} lifecycle={lifecycle} source={mod.Source ?? "unknown"} sourceFunction={mod.SourceFunction ?? "Modifiers::processUpdate"}");
+                if (!ResolveEntitySynchInfoForComponent(targetConn, componentId, subtype, EntitySynchInfoContext.PlayerActionResponse,
+                    target.EntityId, packetName, out EntitySynchInfoDecision decision))
+                {
+                    Debug.LogError($"[PLAYER-MODIFIER-PACKET] not-sent reason=entity-synch-info-decision player={target.Name}#{target.EntityId} add={mod.Add} gc={mod.GCType ?? ""} id={mod.ModifierId} decision={decision.Reason ?? "none"}");
+                    return null;
+                }
+                ResolvedEntitySynchInfo entitySynchInfo = decision.ToResolved(target.EntityId, componentId, subtype,
+                    $"{packetName} sourceFunction={mod.SourceFunction ?? "Modifiers::processUpdate"}");
+                string lifecycle = mod.Lifecycle != null && mod.Lifecycle.HasClientLocalLifecycle
+                    ? $"visual={mod.Lifecycle.Visual ?? ""} initSound={mod.Lifecycle.InitSound ?? ""} initEffect={mod.Lifecycle.InitEffect ?? ""} removeEffect={mod.Lifecycle.RemoveEffect ?? ""} overlay={mod.Lifecycle.OverlayIcon ?? ""} overlayDuration={mod.Lifecycle.OverlayDuration}"
+                    : "none";
+                Debug.LogError($"[PLAYER-MODIFIER-PACKET] built=true packet={packetName} monster={monster?.Name ?? "monster"}#{monster?.EntityId ?? 0} player={target.Name}#{target.EntityId} component=0x{componentId:X4} gc={mod.GCType ?? ""} id={mod.ModifierId} level={mod.Level} power={mod.PowerLevel} duration={mod.DurationTicks} sourceIsSelf={mod.SourceIsSelf} replace={mod.Replace} hp={entitySynchInfo.HPWire} skill={mod.SkillPath ?? ""} effect={mod.EffectPath ?? ""} lifecycle={lifecycle} source={mod.Source ?? "unknown"} sourceFunction={mod.SourceFunction ?? "Modifiers::processUpdate"}");
+                return entitySynchInfo;
+            });
+        }
+
+        internal static bool QueuePlayerModifierUpdate(RRConnection conn, ushort componentId,
+            CombatRuntime.PlayerModifierNetworkEvent mod, Func<ResolvedEntitySynchInfo?> resolve)
+        {
+            // Keep the original modifier even if it expires before the outgoing frame.
+            bool add = mod.Add;
+            string type = mod.GCType;
+            uint id = mod.ModifierId, power = mod.PowerLevel, duration = mod.DurationTicks;
+            byte level = mod.Level, self = mod.SourceIsSelf;
+            return QueueSimulationComponentUpdate(conn, componentId, () =>
+            {
+                if (resolve() is not ResolvedEntitySynchInfo sync)
+                    return Array.Empty<byte>();
+                byte[] packet = add
+                    ? CombatPackets.BuildPlayerModifierAddPacket(componentId, type, id, level, power, duration, self, sync)
+                    : CombatPackets.BuildPlayerModifierRemovePacket(componentId, id, sync);
+                return StripClientEntityStreamEnvelope(packet);
+            });
         }
 
         private void OnPlayerAttributeModifierRemoved(CombatPlayer target, PlayerState.AttributeModifierRemoval removal)
@@ -3917,7 +3956,7 @@ namespace DungeonRunners.Networking
                 ushort skillsId = (ushort)AllocateGeneralEntityId();
                 ushort manipulatorsId = (ushort)AllocateGeneralEntityId();
                 ushort modifiersId = (ushort)AllocateGeneralEntityId();
-                uint npcHPWire = ResolveAuthoredUnitMaxHealthWire(ResolveNpcEntityGcType(npc.GCClass));
+                uint npcHPWire = ResolveNpcMaxHealthWire(npc.GCClass);
                 ClientEntityRootRecord root = BuildNpcRootRecord(npc, skillsId, manipulatorsId, modifiersId);
                 var pvpAccess = GetPvpAccessPoint(npc.GCClass);
                 if (pvpAccess != null)
@@ -3934,7 +3973,11 @@ namespace DungeonRunners.Networking
             foreach (ZoneNPC npc in npcs)
             {
                 if (!npc.IsInteractiveObject)
+                {
                     WriteNpcPlacementUpdate(writer, npc, npc.HitPointsWire);
+                    if (ServerDiagnostics.IsEnabled("desyncForensicsTracking"))
+                        Debug.LogError($"[NPC-PLACEMENT] entity={npc.Id} type={npc.GCClass} behavior={npc.UnitBehaviorId} level={NpcPlacementLevel} hp={npc.HitPointsWire}");
+                }
             }
             writer.WriteByte(0x06);
             byte[] packetData = writer.ToArray();

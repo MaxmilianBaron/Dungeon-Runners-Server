@@ -449,17 +449,13 @@ public partial class CombatRuntime
                 var mod = monster.AttributeModifiers[i];
                 if (mod.Permanent)
                     continue;
-                if (mod.RemainingTicks <= 0)
-                {
-                    monster.AttributeModifiers.RemoveAt(i);
+                if (mod.RemainingTicks > 0 && --mod.RemainingTicks > 0)
                     continue;
-                }
-                mod.RemainingTicks--;
-                if (mod.RemainingTicks == 0)
-                {
-                    monster.AttributeModifiers.RemoveAt(i);
-                    Debug.LogError($"[MON-ATTRMOD-EXPIRE] entity={monster.EntityId} key={mod.ModifierKey}");
-                }
+
+                monster.AttributeModifiers.RemoveAt(i);
+                Debug.LogError($"[MON-ATTRMOD-EXPIRE] entity={monster.EntityId} key={mod.ModifierKey}");
+                // A follow-up modifier starts at full duration on the same tick.
+                ExecuteExpiredMonsterSelfEffect(monster, mod);
             }
         }
 
@@ -482,7 +478,8 @@ public partial class CombatRuntime
             uint sourceEntityId,
             string skillPath,
             string effectPath,
-            byte skillLevel = 1, int terminateWhenHitChance = 0, MonsterProcModifierRuntime hitProc = null)
+            byte skillLevel = 1, int terminateWhenHitChance = 0, MonsterProcModifierRuntime hitProc = null,
+            string removeEffectPath = null)
         {
             if (monster == null || !monster.IsAlive || string.IsNullOrWhiteSpace(modifierPath))
                 return false;
@@ -528,6 +525,7 @@ public partial class CombatRuntime
                 RemainingTicks = Math.Max(0, durationTicks),
                 Permanent = durationTicks <= 0,
                 RemoveOnDeath = removeOnDeath,
+                RemoveEffectPath = removeEffectPath,
                 HitProc = hitProc?.CreateAttachment()
             };
             if (existingIndex >= 0)

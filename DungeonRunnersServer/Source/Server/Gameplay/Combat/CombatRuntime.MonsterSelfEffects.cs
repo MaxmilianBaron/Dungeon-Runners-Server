@@ -31,7 +31,7 @@ namespace DungeonRunners.Combat
             public string ModifierPath;
             public int ChanceWire = 0x6400;
             public bool AffectsFriends = true;
-            public MonsterSpellEffectResistance Resistance;
+            public SpellEffectResistance Resistance;
             public int RadiusF32;
             public int MaxTargets = int.MaxValue;
             public int PowerLevelF32;
@@ -42,6 +42,7 @@ namespace DungeonRunners.Combat
             public int HitPointRegenBonus;
             public bool OverrideTable;
             public string StackRule;
+            public string RemoveEffectPath;
             public Dictionary<string, int> Attributes;
             public MonsterAuraPlan Aura;
             public MonsterTargetEffectNode EnemyEffect;
@@ -315,7 +316,7 @@ namespace DungeonRunners.Combat
                     Kind = MonsterSelfEffectNodeKind.Sequence,
                     EffectPath = nodePath,
                     ChanceWire = ResolveSpellEffectChanceWire(authoredNode),
-                    Resistance = ResolveMonsterSpellEffectResistance(authoredNode)
+                    Resistance = SpellEffectResistance.From(authoredNode)
                 };
                 return TryBuildMonsterSelfEffectChildren(authoredNode, nodePath, skillContext, skillLevel, powerLevelF32, plan,
                     out reason, hasPositionContext);
@@ -480,6 +481,7 @@ namespace DungeonRunners.Combat
                 DurationTicks = durationTicks,
                 RemoveOnDeath = modifierDesc.GetBool("RemoveOnDeath", false),
                 PowerLevelF32 = powerLevelF32,
+                RemoveEffectPath = modifierDesc.GetString("RemoveEffect", null),
                 StackRule = modifierDesc.GetString("StackRule", authoredAttributes.Count == 0 ? "NONE" : ""),
                 Attributes = authoredAttributes,
                 HitProc = hitProc
@@ -493,6 +495,8 @@ namespace DungeonRunners.Combat
             {
                 case "HITPOINTREGENBONUS":
                 case "DAMAGEIMMUNITY":
+                case "SPEED":
+                case "ATTACKRATING":
                 case "SPEEDMOD":
                 case "SIZEMOD":
                 case "ATTACKSPEEDMOD":
@@ -580,11 +584,10 @@ namespace DungeonRunners.Combat
             return count <= 0 ? int.MaxValue : count;
         }
 
-        private (int X, int Y, int Z) ResolveMonsterSelfPositionEffectCenter(Monster monster)
+        // ActiveSkill::doSkillEffect scales the animation offset, rotates it by
+        // the caster's facing, and adds it to the source before invoking effects.
+        private (int X, int Y, int Z) ResolveMonsterSkillOrigin(Monster monster, int x, int y, int z)
         {
-            int x = monster.PosFixedX;
-            int y = monster.PosFixedY;
-            int z = monster.PosFixedZ;
             if (monster.SelectedActiveSkill != null
                 && SpellDatabase.TryParseSourceOffsetFixed(
                     ResolveMonsterActiveSkillAnimationRow(monster, monster.SelectedActiveSkill, out _, out _),
@@ -626,7 +629,7 @@ namespace DungeonRunners.Combat
                 MersenneTwister rng = GetRoomRngForMonster(sourceMonster);
                 if (rng == null)
                     return false;
-                var center = targetPosition ?? ResolveMonsterSelfPositionEffectCenter(target);
+                var center = targetPosition ?? ResolveMonsterSkillOrigin(target, target.PosFixedX, target.PosFixedY, target.PosFixedZ);
                 int radius = plan.RadiusF32 >> 8;
                 uint window = unchecked((uint)((plan.RadiusF32 << 1) >> 8));
                 bool handled = true;
@@ -721,11 +724,28 @@ namespace DungeonRunners.Combat
                     sourceMonster.SelectedActiveSkill?.Path,
                     plan.EffectPath,
                     plan.SkillLevel,
-                    hitProc: plan.HitProc);
+                    hitProc: plan.HitProc, removeEffectPath: plan.RemoveEffectPath);
             if (plan.Kind == MonsterSelfEffectNodeKind.EnemyDamageAura)
                 return ApplyMonsterAuraModifier(sourceMonster, plan.Aura);
             Debug.LogError($"[MON-SKILL-VISUAL] source={sourceMonster.Name}#{sourceMonster.EntityId} target={target.Name}#{target.EntityId} effect={plan.EffectPath ?? "none"} modifier={plan.ModifierPath ?? "none"} durationTicks={plan.DurationTicks} sourceFunction=SpellEffect::doEffect@0x00545DD0");
             return true;
+        }
+
+        private void ExecuteExpiredMonsterSelfEffect(Monster monster, MonsterAttributeModifier modifier)
+        {
+            if (string.IsNullOrWhiteSpace(modifier.RemoveEffectPath) || modifier.SourceEntityId != monster.EntityId
+                || !monster.IsAlive || monster.CurrentHPWire == 0)
+                return;
+
+            var skill = ResolveAuthoredNodeReference(modifier.SkillPath, null);
+            var effect = ResolveAuthoredNodeReference(modifier.RemoveEffectPath, skill);
+            if (!TryBuildMonsterSelfEffectNode(effect, modifier.RemoveEffectPath, skill, modifier.SkillLevel,
+                unchecked((int)modifier.PowerLevel), out var plan, out var reason))
+            {
+                Debug.LogError($"[MON-ATTRMOD-REMOVE] entity={monster.EntityId} effect={modifier.RemoveEffectPath} reason={reason}");
+                return;
+            }
+            ExecuteMonsterSelfEffectPlan(plan, monster, monster, false);
         }
 
         private bool PassesMonsterEffectChance(Monster sourceMonster, Monster target, int chanceWire, string effectPath)

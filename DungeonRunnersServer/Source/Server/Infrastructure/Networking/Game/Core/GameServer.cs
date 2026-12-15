@@ -996,6 +996,35 @@ namespace DungeonRunners.Networking
             return true;
         }
 
+        internal sealed class QuestInventoryExchange(GameServer server, RRConnection conn)
+        {
+            private QuestItemRemovalMutation items;
+            private QuestRewardMutation rewards;
+
+            internal bool TryStage(ActiveQuest active, QuestData definition, int choice)
+            {
+                // A turn-in can release the only cell that fits a reward. Send in the
+                // same order so the client never sees two items occupying that cell.
+                return server.TryStageQuestItemRemoval(conn, active, out items)
+                    && server.TryStageQuestRewards(conn, active, definition, choice, out rewards);
+            }
+
+            internal QuestRewardSnapshotCommitResult Save() => server.TryCommitQuestRewardSnapshot(conn, rewards);
+
+            internal void Rollback()
+            {
+                server.RollbackQuestRewards(conn, rewards);
+                server.RollbackQuestItemRemoval(conn.ConnId.ToString(), items);
+            }
+
+            internal void Send()
+            {
+                foreach (byte[] packet in items.Packets)
+                    server.SendCompressedA(conn, 0x01, 0x0F, packet);
+                server.CommitQuestRewards(conn, rewards);
+            }
+        }
+
         private bool TryCommitQuestTurnIn(RRConnection conn, uint instanceId, bool recordCompletion, QuestData questData, int rewardChoiceIndex, out ActiveQuest completingQuest, ZoneNPC turnInNpc = null)
         {
             completingQuest = null;
@@ -1011,17 +1040,14 @@ namespace DungeonRunners.Networking
                 return false;
             var previousCompletions = new List<string>(questState.CompletedQuests);
             var previousTimestamps = new Dictionary<string, long>(questState.CompletedAtUnixSeconds, StringComparer.OrdinalIgnoreCase);
-            QuestItemRemovalMutation itemMutation = null;
+            var exchange = new QuestInventoryExchange(this, conn);
             QuestProgressMutation itemProgress = null;
-            QuestRewardMutation rewardMutation = null;
             bool durableCommitted = false;
             using (RandomStreams.GlobalStaticTransaction rngTransaction = RandomStreams.BeginGlobalStaticTransaction("quest-turn-in"))
             {
                 try
                 {
-                    if (!TryStageQuestRewards(conn, active, questData, rewardChoiceIndex, out rewardMutation))
-                        return false;
-                    if (!TryStageQuestItemRemoval(conn, active, out itemMutation))
+                    if (!exchange.TryStage(active, questData, rewardChoiceIndex))
                         return false;
                     questState.ActiveQuests.RemoveAt(activeIndex);
                     if (recordCompletion)
@@ -1035,7 +1061,7 @@ namespace DungeonRunners.Networking
                         questState.CompletedAtUnixSeconds.Remove(active.QuestId);
                     }
                     itemProgress = QuestManager.Instance.StageItemObjectives(conn);
-                    QuestRewardSnapshotCommitResult rewardCommit = TryCommitQuestRewardSnapshot(conn, rewardMutation);
+                    QuestRewardSnapshotCommitResult rewardCommit = exchange.Save();
                     if (rewardCommit == QuestRewardSnapshotCommitResult.Failed)
                         return false;
                     if (rewardCommit == QuestRewardSnapshotCommitResult.AlreadyCommitted)
@@ -1045,15 +1071,13 @@ namespace DungeonRunners.Networking
                     }
                     durableCommitted = true;
                     rngTransaction.Commit();
-                    CommitQuestRewards(conn, rewardMutation);
+                    exchange.Send();
                     QuestManager.Instance.SendFinalizePacket(conn, instanceId);
                     ClearPendingQuest(conn);
                     QuestData followup = QuestManager.FindDefinition(questData.followupQuest);
                     if (turnInNpc != null && followup != null
                         && followup.offeringNpcs.Contains(turnInNpc.GCClass, StringComparer.OrdinalIgnoreCase))
                         QueryQuestFromGiver(conn, followup.hash, turnInNpc);
-                    foreach (byte[] packet in itemMutation.Packets)
-                        SendCompressedA(conn, 0x01, 0x0F, packet);
                     QuestManager.Instance.CommitProgress(conn, itemProgress);
                     QuestManager.Instance.SendAvailableQuestUpdateForZone(conn);
                     completingQuest = active;
@@ -1072,8 +1096,7 @@ namespace DungeonRunners.Networking
                     if (!durableCommitted)
                     {
                         QuestManager.Instance.RollbackProgress(itemProgress);
-                        RollbackQuestItemRemoval(conn.ConnId.ToString(), itemMutation);
-                        RollbackQuestRewards(conn, rewardMutation);
+                        exchange.Rollback();
                         questState.CompletedQuests = previousCompletions;
                         questState.CompletedAtUnixSeconds = previousTimestamps;
                         if (!questState.ActiveQuests.Contains(active))
@@ -2592,7 +2615,7 @@ namespace DungeonRunners.Networking
                 ushort manipulatorsId = (ushort)AllocateGeneralEntityId();
                 ushort modifiersId = (ushort)AllocateGeneralEntityId();
                 ushort merchantId = (ushort)AllocateGeneralEntityId();
-                uint npcHPWire = ResolveAuthoredUnitMaxHealthWire(displayTypes[n]);
+                uint npcHPWire = ResolveNpcMaxHealthWire(displayTypes[n]);
                 var npc = new ZoneNPC
                 {
                     Id = npcId,

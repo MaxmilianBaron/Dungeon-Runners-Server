@@ -300,8 +300,6 @@ public partial class GameServer
                     Debug.LogError($"[ACTION-READ] targetEntityID={targetEntityID}, remaining={reader.Remaining}");
 
                     Debug.LogError($"[ACTION] ActionType=0x{actionType:X2}, ResponseId={responseId}, SessionID={sessionID}, Target={targetEntityID}");
-                    if (actionType != 0x50 && actionType != 0x51 && conn.HasActiveUseTarget)
-                        ClearUseTargetAndReleaseControl(conn, $"ACTION-0x{actionType:X2}", componentId);
                     if (actionType == 0x06 || actionType == 0x50)
                     {
                         conn.ReflectedAvatarMovementStreamAdmitted = false;
@@ -309,6 +307,17 @@ public partial class GameServer
                         conn.ReflectedAvatarMovementPostAdmissionBarrierPending = false;
                         conn.ReflectedAvatarMovementIdleBatchBarrierPending = false;
                     }
+
+                    if (actionType == 0x06 && componentIsPlayerOwned && conn.HasActiveUseTarget
+                        && BlingGnomeRuntime.Instance.TryResolveGnomeTargetPositionFixed(conn, targetEntityID, out _, out _, out _))
+                    {
+                        conn.SessionID = sessionID;
+                        if (QueueCompanionActivation(conn, componentId, targetEntityID, responseId, sessionID, WritePlayerEntitySynch))
+                            RelayTargetActionToPeers(conn, responseId, actionType, sessionID, targetEntityID, "MP-ACTION-06");
+                        return;
+                    }
+                    if (actionType != 0x50 && actionType != 0x51 && conn.HasActiveUseTarget)
+                        ClearUseTargetAndReleaseControl(conn, $"ACTION-0x{actionType:X2}", componentId);
 
                     if (actionType == 0x06)
                     {
@@ -1361,9 +1370,13 @@ public partial class GameServer
             writer.WriteByte(followClient ? (byte)0x01 : (byte)0x00);
             if (forcedHPWire.HasValue)
             {
-                GetValidationCutoff(out uint validationCutoffTick);
+                // Death is sent during damage resolution, before the completed validation tick advances.
+                uint damageTick = CombatRuntime.Instance.CombatTick;
                 uint avatarEntityId = conn?.Avatar != null ? (uint)conn.Avatar.Id : 0u;
-                return TryWriteResolvedEntitySynchInfo(writer, componentId, 0x64, EntitySynchInfoContext.ControlAck, packetName, EntitySynchInfoDecision.HP(EntitySynchInfoOwner.Avatar, forcedHPWire.Value, packetName, avatarEntityId, componentId, 0x64, $"forced-player-hp; validationCutoffTick={validationCutoffTick}", validationCutoffTick));
+                var decision = EntitySynchInfoDecision.HP(EntitySynchInfoOwner.Avatar, forcedHPWire.Value, packetName,
+                    avatarEntityId, componentId, 0x64, $"forced-player-hp; damageTick={damageTick}", damageTick,
+                    conn?.RuntimeInstanceKey, damageTick, hpMutationSource: packetName);
+                return TryWriteResolvedEntitySynchInfo(writer, componentId, 0x64, EntitySynchInfoContext.ControlAck, packetName, decision);
             }
             return TryWriteEntitySynchForComponent(conn, writer, componentId, 0x64, EntitySynchInfoContext.ControlAck, packetName);
         }
@@ -1992,8 +2005,11 @@ public partial class GameServer
         private void StartPlayerUsePositionBehaviorAction(
             RRConnection conn,
             PendingPlayerUsePositionBehaviorAction action,
-            uint simulationTick)
+            uint simulationTick,
+            bool promoted = false)
         {
+            if (!action.WeaponAction && !StartPositionSpell(action.SpellInput, simulationTick, promoted))
+                return;
             uint busyUntilTick = ResolveUsePositionBehaviorBusyUntilTick(conn, action, simulationTick);
             conn.UsePositionActionMirrored = true;
             conn.UsePositionActionStoppedFollowClient = false;
@@ -2062,7 +2078,7 @@ public partial class GameServer
                 if (action.WeaponAction
                     && !TryRegisterPendingPlayerUsePositionWeaponAction(conn, action, simulationTick))
                     continue;
-                StartPlayerUsePositionBehaviorAction(conn, action, simulationTick);
+                StartPlayerUsePositionBehaviorAction(conn, action, simulationTick, promoted: true);
             }
         }
 
@@ -2096,6 +2112,20 @@ public partial class GameServer
             return true;
         }
 
+        private void BeginPendingUseTarget(RRConnection conn, ushort componentId, byte responseId,
+            byte sessionId, byte flags, ushort targetId)
+        {
+            ClearPendingUseTargetBehaviorAction(conn);
+            conn.HasPendingUseTargetAction = true;
+            conn.PendingUseTargetActionId = targetId;
+            conn.PendingUseTargetFlags = flags;
+            conn.PendingUseTargetComponentId = componentId;
+            conn.PendingUseTargetSessionId = sessionId;
+            conn.PendingUseTargetResponseId = responseId;
+            conn.PendingUseTargetReceivedTick = _combatTick;
+            conn.PendingUseTargetActionSequence = conn.LastPlayerUseTargetActionSequence;
+        }
+
         private static void ClearPendingUseTargetBehaviorAction(RRConnection conn)
         {
             if (conn == null)
@@ -2110,6 +2140,7 @@ public partial class GameServer
             conn.PendingUseTargetResponseId = 0;
             conn.PendingUseTargetReceivedTick = 0;
             conn.PendingUseTargetActionSequence = 0;
+            conn.PendingUseTargetIsActivation = false;
             conn.PendingUseTargetIsRedundant = false;
         }
 
@@ -2134,27 +2165,28 @@ public partial class GameServer
             return manipulatorEquivalent && currentTargetId == incomingTargetId;
         }
 
-        private void QueuePendingUseTargetBehaviorAction(RRConnection conn, ushort componentId, byte responseId,
-            byte manipulatorId, byte useFlags, ushort targetId, Combat.Monster monster)
+        private bool PreparePendingUseTarget(RRConnection conn, byte responseId)
         {
-            if (conn == null || monster == null)
-                return;
+            // Behavior::processUpdate checks the generation before replacing the pending action.
+            if (!conn.Knockback.AcceptsPendingAction(responseId))
+                return false;
             DiscardPendingPlayerUsePositionWeaponBehaviorAction(conn, "UseTarget-replaces-pending-UsePosition");
             DiscardPendingPlayerSpellBehaviorAction(conn, 0, "UseTarget-replaces-pending-UsePosition");
             DiscardPendingSelfCastBehaviorAction(conn);
+            return true;
+        }
+
+        private void QueuePendingUseTargetBehaviorAction(RRConnection conn, ushort componentId, byte responseId,
+            byte manipulatorId, byte useFlags, ushort targetId, Combat.Monster monster)
+        {
+            if (conn == null || monster == null || !PreparePendingUseTarget(conn, responseId))
+                return;
             bool replaced = conn.HasPendingUseTargetAction;
             ushort replacedTarget = conn.PendingUseTargetActionId;
             bool isRedundant = conn.HasActiveUseTarget
                 && IsUseTargetActionRedundant(conn.ActiveUseTargetFlags, conn.ActiveUseTargetId, useFlags, targetId);
-            conn.HasPendingUseTargetAction = true;
-            conn.PendingUseTargetActionId = targetId;
+            BeginPendingUseTarget(conn, componentId, responseId, manipulatorId, useFlags, targetId);
             conn.PendingUseTargetMonsterEntityId = monster.EntityId;
-            conn.PendingUseTargetFlags = useFlags;
-            conn.PendingUseTargetComponentId = componentId;
-            conn.PendingUseTargetSessionId = manipulatorId;
-            conn.PendingUseTargetResponseId = responseId;
-            conn.PendingUseTargetReceivedTick = _combatTick;
-            conn.PendingUseTargetActionSequence = conn.LastPlayerUseTargetActionSequence;
             conn.PendingUseTargetIsRedundant = isRedundant;
             Debug.LogError($"[PLAYER-ACTION-PENDING] action=UseTarget conn={conn.ConnId} current={conn.ActiveUseTargetId} currentManipulator={conn.ActiveUseTargetFlags} target={targetId} incomingManipulator={useFlags} redundant={isRedundant} monster={monster.EntityId} replaced={replaced} replacedTarget={replacedTarget} tick={_combatTick} sourceFunction=Behavior::doActionLocal@0x00515130->UseTarget::IsRedundant@0x005482E0 slot=Behavior+0x78");
         }
@@ -2162,26 +2194,15 @@ public partial class GameServer
         private void QueuePendingUseTargetBehaviorAction(RRConnection conn, ushort componentId, byte responseId,
             byte manipulatorId, byte useFlags, ushort targetId, RRConnection targetPlayer)
         {
-            if (conn == null || targetPlayer == null)
+            if (conn == null || targetPlayer == null || !PreparePendingUseTarget(conn, responseId))
                 return;
-            DiscardPendingPlayerUsePositionWeaponBehaviorAction(conn, "UseTarget-replaces-pending-UsePosition");
-            DiscardPendingPlayerSpellBehaviorAction(conn, 0, "UseTarget-replaces-pending-UsePosition");
-            DiscardPendingSelfCastBehaviorAction(conn);
             bool replaced = conn.HasPendingUseTargetAction;
             ushort replacedTarget = conn.PendingUseTargetActionId;
             bool isRedundant = conn.HasActiveUseTarget
                 && conn.ActiveUseTargetPlayerConnId == targetPlayer.ConnId
                 && IsUseTargetActionRedundant(conn.ActiveUseTargetFlags, conn.ActiveUseTargetId, useFlags, targetId);
-            conn.HasPendingUseTargetAction = true;
-            conn.PendingUseTargetActionId = targetId;
-            conn.PendingUseTargetMonsterEntityId = 0;
+            BeginPendingUseTarget(conn, componentId, responseId, manipulatorId, useFlags, targetId);
             conn.PendingUseTargetPlayerConnId = targetPlayer.ConnId;
-            conn.PendingUseTargetFlags = useFlags;
-            conn.PendingUseTargetComponentId = componentId;
-            conn.PendingUseTargetSessionId = manipulatorId;
-            conn.PendingUseTargetResponseId = responseId;
-            conn.PendingUseTargetReceivedTick = _combatTick;
-            conn.PendingUseTargetActionSequence = conn.LastPlayerUseTargetActionSequence;
             conn.PendingUseTargetIsRedundant = isRedundant;
             Debug.LogError($"[PLAYER-ACTION-PENDING] action=UseTargetPvp conn={conn.ConnId} current={conn.ActiveUseTargetId} currentManipulator={conn.ActiveUseTargetFlags} target={targetId} targetConn={targetPlayer.ConnId} incomingManipulator={useFlags} redundant={isRedundant} replaced={replaced} replacedTarget={replacedTarget} tick={_combatTick}");
         }
@@ -2221,7 +2242,15 @@ public partial class GameServer
             byte responseId = conn.PendingUseTargetResponseId;
             uint receivedTick = conn.PendingUseTargetReceivedTick;
             long admissionSequence = conn.PendingUseTargetActionSequence;
+            bool activateCompanion = conn.PendingUseTargetIsActivation;
             ClearPendingUseTargetBehaviorAction(conn);
+            if (activateCompanion)
+            {
+                if (BlingGnomeRuntime.Instance.TryResolveGnomeTargetPositionFixed(conn, targetId, out int x, out int y, out _)
+                    && StartActivateMoving(conn, targetId, x, y, ACTIVATE_UNIT_TARGET_RADIUS_FIXED, movingEntityId: targetId))
+                    AdmitPlayerActivateAction(conn, simulationTick, 0, conn.UnitFollowClientReceivedOrdinal);
+                return;
+            }
             Combat.Monster monster = CombatRuntime.Instance.GetMonster(monsterEntityId);
             RRConnection targetPlayer = targetPlayerConnId != 0 && _connections.TryGetValue(targetPlayerConnId, out RRConnection resolvedTargetPlayer)
                 ? resolvedTargetPlayer
@@ -2907,6 +2936,8 @@ public partial class GameServer
                     {
                         conn.ActiveUseTargetActionSequence = input.AdmissionSequence;
                         ProcessPlayerUseTargetStart(conn, simulationTick);
+                        if (conn.UseTargetMovingActive && conn.UseTargetMovingMoverStarted)
+                            conn.UseTargetMovingBeforeUpdateTick = simulationTick;
                         if (input.UseFlags < 100 && conn.Avatar != null && conn.Avatar.Id > 0)
                             Combat.WeaponUseRuntime.Instance.ProcessPlayerUseTargetInput((uint)conn.Avatar.Id, simulationTick);
                     }
@@ -2952,6 +2983,8 @@ public partial class GameServer
                 Debug.LogError($"[PLAYER-ACTION-APPLY-SKIP] action=UsePositionWeapon conn={input.ConnId} session={input.SessionId} instance='{input.InstanceKey}' packetWriterTick={input.PacketWriterTick} simulationApplyTick={simulationTick} reason=stale-instance");
                 return false;
             }
+            if (!conn.Knockback.AcceptsPendingAction(input.ResponseId))
+                return false;
             PlayerState state = GetPlayerState(conn.ConnId.ToString());
             if (state == null || conn.Avatar == null || conn.Avatar.Id <= 0)
                 return false;
@@ -3024,8 +3057,8 @@ public partial class GameServer
             return true;
         }
 
-        private bool ApplyPendingPlayerUsePositionSpellActionInput(
-            ref PendingSpell pending,
+        private void AdmitPositionSpell(
+            PendingSpell pending,
             uint simulationTick)
         {
             RRConnection conn = pending.Conn;
@@ -3039,7 +3072,14 @@ public partial class GameServer
                 if (pending.ProjectileSubEntityRegistered)
                     CombatRuntime.Instance.RemoveClientSubEntity(ClientSubEntityKind.PlayerSpellProjectile, pending.Sequence, pending.InstanceKey);
                 Debug.LogError($"[SPELL-ACTION-APPLY-SKIP] conn={conn?.ConnId ?? 0} sequence={pending.Sequence} session={pending.ActionResponseSessionId} simulationApplyTick={simulationTick} reason=runtime-unavailable");
-                return false;
+                return;
+            }
+            if (!conn.Knockback.AcceptsPendingAction(pending.ActionResponseId))
+            {
+                if (pending.ProjectileSubEntityRegistered)
+                    CombatRuntime.Instance.RemoveClientSubEntity(ClientSubEntityKind.PlayerSpellProjectile, pending.Sequence, pending.InstanceKey);
+                Debug.LogError($"[SPELL-ACTION-APPLY-SKIP] conn={conn.ConnId} sequence={pending.Sequence} session={pending.ActionResponseSessionId} simulationApplyTick={simulationTick} reason=stale-generation");
+                return;
             }
             if (!Combat.SpellDatabase.TryValidatePlayerUsePositionRuntime(pending.Spell, out string positionRuntimeReason))
             {
@@ -3048,7 +3088,7 @@ public partial class GameServer
                 SkillEffectTracker.RecordPlayerGraph(conn.Avatar != null ? (uint)conn.Avatar.Id : 0u, 0, pending.Spell.SkillId, pending.Spell.TargetType, pending.Spell.OrderedEffects?.Count ?? 0, "rejected", positionRuntimeReason, simulationTick);
                 SendUsePositionActionFailure(conn, pending.ComponentId, pending.ActionResponseId, positionRuntimeReason ?? "unsupported-player-position-runtime");
                 Debug.LogError($"[SPELL-ACTION-APPLY-SKIP] conn={conn.ConnId} sequence={pending.Sequence} session={pending.ActionResponseSessionId} manipulator={pending.UseFlags} simulationApplyTick={simulationTick} reason={positionRuntimeReason ?? "unsupported-player-position-runtime"} resourceCommit=False sourceFunction=UsePosition::validateManipulator@0x00547760->ActiveSkill::validateUse@0x00538710");
-                return false;
+                return;
             }
             if (_currentClientActionInputBatch.HasValue && ResolveCanonicalUnitFollowClientViewer(conn) == null)
                 pending.FollowClientRecordsAtAdmission = conn.UnitFollowClientMovementSamples.Count;
@@ -3064,37 +3104,7 @@ public partial class GameServer
                 if (pending.ProjectileSubEntityRegistered)
                     CombatRuntime.Instance.RemoveClientSubEntity(ClientSubEntityKind.PlayerSpellProjectile, pending.Sequence, pending.InstanceKey);
                 Debug.LogError($"[SPELL-ACTION-APPLY-SKIP] conn={conn.ConnId} sequence={pending.Sequence} session={pending.ActionResponseSessionId} manipulator={pending.UseFlags} simulationApplyTick={simulationTick} distanceF32={distanceF32} rangeF32={allowedRangeF32} reason=check-init-use-failed sourceFunction=UsePosition::CheckInitUse@0x00547850");
-                return false;
-            }
-            int skillLevel = GetPlayerSkillLevel(conn, pending.Spell);
-            if (!CommitActiveSkillUse(
-                    conn,
-                    pending.State,
-                    pending.Spell,
-                    pending.ComponentId,
-                    pending.UseFlags,
-                    skillLevel,
-                    unchecked((int)simulationTick),
-                    false))
-            {
-                Debug.LogError($"[SPELL-ACTION-APPLY-SKIP] conn={conn.ConnId} sequence={pending.Sequence} session={pending.ActionResponseSessionId} manipulator={pending.UseFlags} simulationApplyTick={simulationTick} reason=manipulator-use-failed sourceFunction=UsePosition::validateManipulator@0x00547760->ActiveSkill::use@0x00538DD0");
-                return false;
-            }
-            pending.ActionAdmissionApplied = true;
-            pending.SkillUseTick = simulationTick;
-            pending.SkillUseCommitted = true;
-            pending.StartsAfterSkillsChild = false;
-            pending.FireTick = ResolveActiveSkillEffectTickBeforeSkillsChild(simulationTick, pending.Spell, pending.State);
-            pending.LastUpdateTick = pending.FireTick;
-            pending.DueTick = ResolvePendingSpellDueTick(pending.FireTick, pending.Spell, pending.ProjectileDelayTicks);
-            ClearZoneSpawnInvulnerability(conn, $"ACTION-0x51 manipulator={pending.UseFlags}");
-            if (conn.UsePositionActionMirrored
-                && !conn.UsePositionWeaponAction
-                && conn.UsePositionManipulatorId == pending.UseFlags
-                && TryGetActiveSkillBusyUntilTick(conn, pending.ComponentId, pending.UseFlags, out uint currentBusyUntilTick))
-            {
-                conn.UsePositionActionBusyUntilTick = currentBusyUntilTick;
-                ArmPeerUsePositionTermination(conn, conn.UsePositionActionSessionId, currentBusyUntilTick - 1);
+                return;
             }
             AdmitPlayerUsePositionBehaviorAction(
                 conn,
@@ -3113,9 +3123,24 @@ public partial class GameServer
                     WireMessageIndex = pending.ActionResponseWireMessageIndex,
                     SourceSequence = pending.Sequence,
                     FollowClientRecordsAtAdmission = pending.FollowClientRecordsAtAdmission,
-                    WeaponAction = false
+                    SpellInput = pending
                 },
                 simulationTick);
+        }
+
+        private bool StartPositionSpell(PendingSpell pending, uint simulationTick, bool promoted)
+        {
+            // A queued UsePosition can be replaced without ever reaching ActiveSkill::use.
+            // Promotion happens in the behavior update, after the current skill update.
+            RRConnection conn = pending.Conn;
+            pending.SchedulePositionCast(simulationTick, promoted);
+            if (!CommitPendingActiveSkillUse(ref pending, unchecked((int)simulationTick)))
+            {
+                Debug.LogError($"[SPELL-ACTION-APPLY-SKIP] conn={conn.ConnId} sequence={pending.Sequence} session={pending.ActionResponseSessionId} manipulator={pending.UseFlags} simulationApplyTick={simulationTick} reason=manipulator-use-failed sourceFunction=UsePosition::validateManipulator@0x00547760->ActiveSkill::use@0x00538DD0");
+                return false;
+            }
+            ClearZoneSpawnInvulnerability(conn, $"ACTION-0x51 manipulator={pending.UseFlags}");
+            _pendingSpells.Enqueue(pending);
             Debug.LogError($"[SPELL-ACTION-APPLY] conn={conn.ConnId} sequence={pending.Sequence} session={pending.ActionResponseSessionId} manipulator={pending.UseFlags} packetWriterTick={pending.ActionResponseWriterTick} simulationApplyTick={simulationTick} messageIndex={pending.ActionResponseWireMessageIndex} admissionSequence={pending.ActionAdmissionSequence} fireTick={pending.FireTick} dueTick={pending.DueTick} sourceFunction=ClientEntityManager::update@0x005D9E30->UsePosition::CheckInitUse@0x00547850->ActiveSkill::use@0x00538DD0");
             return true;
         }
@@ -3177,9 +3202,7 @@ public partial class GameServer
                     ApplyPendingPlayerUsePositionWeaponActionInput(admission.WeaponInput, simulationTick);
                     continue;
                 }
-                PendingSpell pending = admission.SpellInput;
-                if (ApplyPendingPlayerUsePositionSpellActionInput(ref pending, simulationTick))
-                    _pendingSpells.Enqueue(pending);
+                AdmitPositionSpell(admission.SpellInput, simulationTick);
             }
         }
 

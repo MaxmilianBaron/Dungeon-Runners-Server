@@ -1124,7 +1124,7 @@ namespace DungeonRunners.Networking
             PlayerState state = attacker.PlayerState;
             int arMod = ResolveSpellEffectPercent(spell.ARModMin, spell.ARModMax, spell.ARModInc, skillLevel, 100);
             int damageModRaw = ResolveSpellEffectRawMod(spell.WeaponEffectDamageModMin, spell.WeaponEffectDamageModMax, spell.WeaponEffectDamageModInc, skillLevel);
-            int attackRating = (int)Math.Clamp((long)DamageResolver.ResolveAvatarAttackRating(state) * Math.Max(0, 100 + arMod) / 100L, 0L, 0xFFFFL);
+            int attackRating = DamageResolver.ResolveAvatarAttackRating(state, arMod);
             int remapDamageMod = DamageResolver.ResolveDamageMod(state, damageModRaw);
             bool ranged = DamageResolver.IsRangedWeapon(state);
             var input = new WeaponDamageInput
@@ -1153,7 +1153,7 @@ namespace DungeonRunners.Networking
                 AttackerState = state,
                 IncludeWeaponDamageAdds = true
             };
-            WeaponDamageResult result = DamageResolver.ResolveWeaponDamage(input);
+            WeaponDamageResult result = DamageResolver.ResolveWeaponDamage(input, isSpellEffect: true);
             if (!result.IsHit || result.IsBlocked || result.DamageWire == 0)
                 return 0;
             CombatRuntime.PvpDamageResolution damage = CombatRuntime.Instance.ApplyPvpDamageQueryWire(

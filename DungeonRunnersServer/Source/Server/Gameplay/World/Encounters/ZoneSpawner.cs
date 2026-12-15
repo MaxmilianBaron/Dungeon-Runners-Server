@@ -20,7 +20,7 @@ namespace DungeonRunners.Gameplay
         private readonly object _proceduralPreparationLock = new object();
         private readonly Dictionary<string, ProceduralSnapshotPreparation> _proceduralPreparations = new Dictionary<string, ProceduralSnapshotPreparation>(StringComparer.OrdinalIgnoreCase);
 
-        private sealed class ProceduralSnapshotPreparation
+        internal sealed class ProceduralSnapshotPreparation
         {
             public string ZoneName;
             public uint LayoutSeed;
@@ -174,7 +174,7 @@ namespace DungeonRunners.Gameplay
 
             string key = string.IsNullOrEmpty(instanceKey) ? zoneName : instanceKey;
             uint clientLayoutSeed = layoutSeed;
-            if (TryCommitProceduralSnapshotPreparation(zoneName, key, clientLayoutSeed, roomSeed, out var preparedSnapshot))
+            if (CommitProceduralSnapshotPreparation(zoneName, key, clientLayoutSeed, roomSeed, out var preparedSnapshot) != PreparationState.Pending)
                 return preparedSnapshot;
             if (TryGetProceduralSnapshot(key, out var snapshot))
             {
@@ -244,24 +244,25 @@ namespace DungeonRunners.Gameplay
             Debug.LogError($"[DUNGEON-PREP] instance='{key}' zone={zoneName} layoutSeed=0x{clientLayoutSeed:X8} state=started");
         }
 
-        public bool TryCompleteProceduralSnapshotPreparation(string zoneName, string instanceKey, uint layoutSeed)
+        internal enum PreparationState { Pending, Ready, Failed }
+
+        internal PreparationState PollProceduralSnapshot(string zoneName, string instanceKey, uint layoutSeed)
         {
             if (string.IsNullOrEmpty(zoneName) || !DungeonMazeSpawner.IsProceduralZone(zoneName))
-                return true;
+                return PreparationState.Ready;
             if (layoutSeed == 0)
             {
                 Debug.LogError($"[DUNGEON-PREP] instance='{instanceKey ?? ""}' zone={zoneName} reason=missing-layout-seed state=blocked");
-                return false;
+                return PreparationState.Failed;
             }
             string key = string.IsNullOrEmpty(instanceKey) ? zoneName : instanceKey;
-            uint clientLayoutSeed = layoutSeed;
-            if (TryCommitProceduralSnapshotPreparation(zoneName, key, clientLayoutSeed, 0, out _))
-                return true;
-            BeginProceduralSnapshotPreparation(zoneName, key, clientLayoutSeed);
-            return TryCommitProceduralSnapshotPreparation(zoneName, key, clientLayoutSeed, 0, out _);
+            var state = CommitProceduralSnapshotPreparation(zoneName, key, layoutSeed, 0, out _);
+            if (state == PreparationState.Pending)
+                BeginProceduralSnapshotPreparation(zoneName, key, layoutSeed);
+            return state;
         }
 
-        private bool TryCommitProceduralSnapshotPreparation(
+        private PreparationState CommitProceduralSnapshotPreparation(
             string zoneName,
             string key,
             uint layoutSeed,
@@ -279,16 +280,16 @@ namespace DungeonRunners.Gameplay
                     if (!snapshot.AnchorsResolved)
                     {
                         snapshot = null;
-                        return false;
+                        return PreparationState.Failed;
                     }
                     if (snapshot.RoomSeed == 0 && roomSeed != 0)
                         snapshot.RoomSeed = roomSeed;
-                    return true;
+                    return PreparationState.Ready;
                 }
                 snapshot = null;
                 if (!_proceduralPreparations.TryGetValue(key, out preparation)
                     || !preparation.Task.IsCompleted)
-                    return false;
+                    return PreparationState.Pending;
                 invalidated = preparation.Invalidated || preparation.LayoutSeed != layoutSeed
                     || !string.Equals(preparation.ZoneName, zoneName, StringComparison.OrdinalIgnoreCase);
                 _proceduralPreparations.Remove(key);
@@ -296,13 +297,13 @@ namespace DungeonRunners.Gameplay
             if (invalidated)
             {
                 Debug.LogError($"[DUNGEON-PREP] instance='{key}' zone={zoneName} layoutSeed=0x{layoutSeed:X8} state=discarded");
-                return false;
+                return PreparationState.Pending;
             }
             if (preparation.Task.IsFaulted || preparation.Task.IsCanceled)
             {
                 string detail = preparation.Task.Exception?.GetBaseException().Message ?? "canceled";
                 Debug.LogError($"[DUNGEON-PREP] instance='{key}' zone={zoneName} layoutSeed=0x{layoutSeed:X8} state=failed message='{detail}'");
-                return false;
+                return PreparationState.Failed;
             }
             snapshot = preparation.Task.GetAwaiter().GetResult();
             if (snapshot != null && snapshot.RoomSeed == 0 && roomSeed != 0)
@@ -311,10 +312,10 @@ namespace DungeonRunners.Gameplay
             {
                 Debug.LogError($"[DUNGEON-PREP] instance='{key}' zone={zoneName} layoutSeed=0x{layoutSeed:X8} reason=missing-authored-anchor state=blocked");
                 snapshot = null;
-                return false;
+                return PreparationState.Failed;
             }
             Debug.LogError($"[DUNGEON-PREP] instance='{key}' zone={zoneName} layoutSeed=0x{layoutSeed:X8} state=committed nodes={snapshot.PathMap?.NodeCount ?? 0}");
-            return true;
+            return PreparationState.Ready;
         }
 
         private bool BuildAndRegisterInstancePathMap(string key, DungeonMazeSpawner.ProceduralDungeonSnapshot snapshot)
@@ -386,7 +387,7 @@ namespace DungeonRunners.Gameplay
                 return;
             bool hadInstancePathMap = _instancePathMapsBuilt.Remove(zoneKey);
             CombatRuntime.Instance.RemoveMoveToPointPathManagersForInstance(zoneKey);
-            if (hadInstancePathMap || IsProceduralInstanceKey(zoneKey))
+            if (hadInstancePathMap || IsProceduralInstanceKey(zoneKey) || PathMapCatalog.Instance.HasOpenBossGate(zoneKey))
             {
                 PathMapCatalog.Instance.UnregisterInstancePathMap(zoneKey);
             }

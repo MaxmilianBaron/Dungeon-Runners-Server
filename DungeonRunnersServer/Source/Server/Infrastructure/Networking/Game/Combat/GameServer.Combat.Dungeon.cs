@@ -26,7 +26,10 @@ using DungeonRunners.Infrastructure;
 namespace DungeonRunners.Networking
 {
 public partial class GameServer
-    {        private bool TryResolveUseTargetMovingTargetFixedReadOnly(RRConnection conn, out int targetFixedX, out int targetFixedY, out string lostReason)
+    {
+        private bool TryResolveUseTargetMovingTargetFixedReadOnly(
+            RRConnection conn, out int targetFixedX, out int targetFixedY, out string lostReason,
+            bool forWeaponFacing = false)
         {
             targetFixedX = conn.UseTargetMovingTargetFixedX;
             targetFixedY = conn.UseTargetMovingTargetFixedY;
@@ -62,6 +65,15 @@ public partial class GameServer
                 {
                     if (!monster.IsAlive)
                     {
+                        // UseTarget::States faces the target before polling the weapon.
+                        // A lethal hit in the manipulator child still has a final facing
+                        // update. Do not make the corpse eligible for a new action.
+                        if (forWeaponFacing && Combat.WeaponUseRuntime.Instance.IsWeaponBusyOnKilledTarget(conn, monster))
+                        {
+                            targetFixedX = monster.PosFixedX;
+                            targetFixedY = monster.PosFixedY;
+                            return true;
+                        }
                         lostReason = "entity-dead";
                         return false;
                     }

@@ -79,6 +79,23 @@ public partial class GameServer
         private sealed record PickupPosition(int X, int Y);
         private readonly ConditionalWeakTable<byte[], PickupPosition> _pickupPositions = new();
 
+        // Activate faces the selected drop even if there is no room in the bag.
+        // Capture the position with this response so ID reuse cannot turn the player.
+        private byte[] TrackPickupFacing(byte[] message, int dropX, int dropY)
+        {
+            if (message.Length != 0)
+                _pickupPositions.Add(message, new PickupPosition(dropX, dropY));
+            return message;
+        }
+
+        internal bool QueueFullInventoryActivation(RRConnection conn, ushort behaviorId, ushort dropId,
+            byte responseId, byte sessionId, int dropX, int dropY, Func<RRConnection, LEWriter, bool> writeSynch)
+        {
+            return QueueSimulationComponentUpdate(conn, behaviorId, () =>
+                TrackPickupFacing(BuildActivationResponse(conn, behaviorId, dropId, responseId, sessionId, writeSynch),
+                    dropX, dropY));
+        }
+
         // Item state belongs to the committed pickup. Each component's HP belongs
         // to the simulation step immediately preceding the outgoing message.
         internal bool QueuePickupUpdate(RRConnection conn, ushort behaviorId, ushort dropId,
@@ -113,12 +130,8 @@ public partial class GameServer
                     if (!writeSynch(conn, writer)) return Array.Empty<byte>();
                 }
 
-                // The live drop is gone before Activate runs. Keep its position with
-                // this exact message so a reused entity ID cannot change the facing.
                 byte[] message = writer.ToArray();
-                if (includeActivation)
-                    _pickupPositions.Add(message, new PickupPosition(dropX, dropY));
-                return message;
+                return includeActivation ? TrackPickupFacing(message, dropX, dropY) : message;
             });
         }
 
@@ -367,7 +380,8 @@ public partial class GameServer
                 ReleaseDroppedItemAcquisition(targetEntityID);
                 SendSystemMessage(conn, "Your inventory is full!");
                 if (includeActivateResponse)
-                    QueueActivationResponse(conn, componentId, targetEntityID, responseId, sessionID, WritePlayerEntitySynch);
+                    QueueFullInventoryActivation(conn, componentId, targetEntityID, responseId, sessionID,
+                        pickupInfo.PosFixedX, pickupInfo.PosFixedY, WritePlayerEntitySynch);
                 return;
             }
 

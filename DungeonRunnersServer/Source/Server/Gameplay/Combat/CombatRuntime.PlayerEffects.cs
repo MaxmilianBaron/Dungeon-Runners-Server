@@ -47,6 +47,15 @@ namespace DungeonRunners.Combat
     {
         internal void ApplyPlayerSkillModifiers(Monster target, uint owner, SpellData spell, int level, MersenneTwister rng)
         {
+            // The area effect checks the school once per target, before applying its modifiers.
+            if (spell.PlayerEffects is { Kind: PlayerEffectKind.Debuff, Resistance: { DamageTypeId: > 0 } resistance })
+            {
+                int casterLevel = GetPlayer(owner)?.PlayerState?.Level ?? 1;
+                var result = CheckMonsterDamageResist(target, 3, resistance.DamageTypeId, resistance.ScaleF32,
+                    casterLevel, out _, out _, spell.SkillId);
+                if (result is DamageResistResult.Immune or DamageResistResult.Resisted) return;
+            }
+
             int power = spell.ResolvePowerLevelF32(level);
             foreach (var mod in spell.ModifierEffects)
             {

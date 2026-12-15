@@ -152,6 +152,8 @@ namespace DungeonRunners.Networking
             if (source == null || entity == null)
                 return;
             string sourceInstance = RoomRuntime.NormalizeInstanceKey(GetInstanceZoneKey(source));
+            if (entity.IsChest || string.Equals(entity.EntityType, "boss_chest", StringComparison.OrdinalIgnoreCase))
+                PathMapCatalog.Instance.RemoveChest(sourceInstance, entity.PosFixedX, entity.PosFixedY, entity.PosFixedZ);
             foreach (RRConnection viewer in GetConnectionInsertionOrderSnapshot())
             {
                 if (viewer == null || !viewer.IsSpawned)

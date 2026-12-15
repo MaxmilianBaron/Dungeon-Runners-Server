@@ -306,7 +306,7 @@ public partial class GameServer
                     0,
                     0);
                 pending.SkillUseCommitted = skillUseCommitted;
-                _pendingSpells.Enqueue(pending);
+                EnqueueTargetSpell(pending);
                 Debug.LogError($"[SPELL] UseTarget projectile runtime: slotId={useFlags} on {monster.Name} fireTick={pending.FireTick} firstUpdateTick={pending.FireTick + 1} delayTicks={pending.ProjectileDelayTicks} hitHintF32={pending.ProjectileHitDistanceF32} speedF32={pending.ProjectileSpeedF32} stepF32={pending.StepDistanceF32} initPreStepF32={pending.InitialDistanceF32} maxDistF32={pending.MaxDistanceF32} seq={pending.Sequence} source={source ?? "UseTarget"}");
                 return true;
             }
@@ -316,9 +316,57 @@ public partial class GameServer
                 ? ResolveActiveSkillEffectTickAfterSkillsChild(skillUseTick, actionSpell, state)
                 : ResolveActiveSkillEffectTickBeforeSkillsChild(skillUseTick, actionSpell, state);
             int dueTick = fireTick + projectileDelayTicks;
-            _pendingSpells.Enqueue(new PendingSpell { Sequence = ++_nextPendingSpellProjectileSequence, Conn = conn, State = state, Monster = monster, Spell = actionSpell, ManipId = manipulatorId, UseFlags = useFlags, ComponentId = componentId, StartFixedX = sourceFixedX, StartFixedY = sourceFixedY, AimFixedX = aimFixedX, AimFixedY = aimFixedY, InstanceKey = GetInstanceZoneKey(conn), SkillUseTick = skillUseTick, StartsAfterSkillsChild = behaviorChildStart, FireTick = fireTick, DueTick = dueTick, ProjectileHitDistanceF32 = projectileHitDistanceF32, ProjectileDelayTicks = projectileDelayTicks, SkillUseCommitted = skillUseCommitted });
+            EnqueueTargetSpell(new PendingSpell
+            {
+                Sequence = ++_nextPendingSpellProjectileSequence, Conn = conn, State = state, Monster = monster,
+                Spell = actionSpell, ManipId = manipulatorId, UseFlags = useFlags, ComponentId = componentId,
+                StartFixedX = sourceFixedX, StartFixedY = sourceFixedY, AimFixedX = aimFixedX, AimFixedY = aimFixedY,
+                InstanceKey = GetInstanceZoneKey(conn), SkillUseTick = skillUseTick, StartsAfterSkillsChild = behaviorChildStart,
+                FireTick = fireTick, DueTick = dueTick, ProjectileHitDistanceF32 = projectileHitDistanceF32,
+                ProjectileDelayTicks = projectileDelayTicks, SkillUseCommitted = skillUseCommitted
+            });
             Debug.LogError($"[SPELL] UseTarget spell: slotId={useFlags} on {monster.Name} queued skillUseTick={skillUseTick} fireTick={fireTick} delayTicks={projectileDelayTicks} hitDistF32={projectileHitDistanceF32} speedF32={actionSpell.ProjectileSpeedF32} dueTick={dueTick} source={source ?? "UseTarget"}");
             return true;
+        }
+
+        private void EnqueueTargetSpell(PendingSpell cast)
+        {
+            cast.Conn.ActiveUseTargetSpellSequence = cast.Sequence;
+            _pendingSpells.Enqueue(cast);
+        }
+
+        // KnockBack runs before the player's skill update. A release due in this
+        // update can still be stopped, but a projectile already in flight cannot.
+        private void InterruptTargetSpell(RRConnection conn, uint tick)
+        {
+            long sequence = conn.ActiveUseTargetSpellSequence;
+            if (sequence == 0) return;
+
+            int count = _pendingSpells.Count;
+            for (int i = 0; i < count && _pendingSpells.TryDequeue(out var cast); i++)
+            {
+                if (cast.Sequence != sequence || cast.Conn != conn || cast.ProjectileSubEntityRegistered
+                    || cast.FireTick < tick)
+                {
+                    _pendingSpells.Enqueue(cast);
+                    continue;
+                }
+
+                if (cast.SkillUseCommitted)
+                    StopInterruptedSkill(conn, cast.ComponentId, cast.UseFlags, cast.Spell, cast.State,
+                        GetPlayerSkillLevel(conn, cast.Spell));
+            }
+        }
+
+        // ActiveSkill::stop clears the animation timer and starts cooldown.
+        // Mana already charged by ActiveSkill::use stays spent.
+        private void StopInterruptedSkill(RRConnection conn, ushort componentId, byte slotId,
+            Combat.SpellData spell, PlayerState state, int level)
+        {
+            string key = GetActiveSkillBusyKey(conn, componentId, slotId);
+            _activeSkillBusyUntilTick.Remove(key);
+            _activeSkillBusyKeys.Remove(key);
+            StartActiveSkillCooldown(conn, componentId, slotId, spell, state, level, false);
         }
 
         private static string GetActiveSkillBusyKey(RRConnection conn, ushort componentId, byte actionId)
@@ -329,13 +377,16 @@ public partial class GameServer
 
         private static string GetActiveSkillCooldownKey(RRConnection conn, Combat.SpellData spell, byte actionId)
         {
-            int connId = conn != null ? conn.ConnId : 0;
             string skillIdentity = !string.IsNullOrWhiteSpace(spell?.SkillId)
-                ? spell.SkillId.Trim().Replace('\\', '.').Replace('/', '.').ToUpperInvariant()
-                : !string.IsNullOrWhiteSpace(spell?.ShortName)
-                    ? spell.ShortName.Trim().ToUpperInvariant()
-                    : $"ACTION-{actionId}";
-            return $"{connId}:skill:{skillIdentity}";
+                ? spell.SkillId
+                : !string.IsNullOrWhiteSpace(spell?.ShortName) ? spell.ShortName : $"ACTION-{actionId}";
+            return GetActiveSkillCooldownKey(conn, skillIdentity);
+        }
+
+        private static string GetActiveSkillCooldownKey(RRConnection conn, string skillIdentity)
+        {
+            string normalized = skillIdentity.Trim().Replace('\\', '.').Replace('/', '.').ToUpperInvariant();
+            return $"{conn?.ConnId ?? 0}:skill:{normalized}";
         }
 
         private void ClearActiveSkillBusyRuntimeForConnection(RRConnection conn)
@@ -436,17 +487,20 @@ public partial class GameServer
 
         private bool IsActiveSkillCooldown(RRConnection conn, Combat.SpellData spell, byte actionId, out uint remainingTicks)
         {
-            remainingTicks = 0;
-            string key = GetActiveSkillCooldownKey(conn, spell, actionId);
-            if (!_activeSkillCooldownUntilTick.TryGetValue(key, out uint cooldownUntilTick))
-                return false;
-            if (_combatTick < cooldownUntilTick)
-            {
-                remainingTicks = cooldownUntilTick - _combatTick;
-                return true;
-            }
+            remainingTicks = RemainingActiveSkillCooldown(GetActiveSkillCooldownKey(conn, spell, actionId));
+            return remainingTicks != 0;
+        }
+
+        private uint RemainingActiveSkillCooldown(string key)
+        {
+            if (!_activeSkillCooldownUntilTick.TryGetValue(key, out uint untilTick))
+                return 0;
+            uint now = _combatTick;
+            if (now < untilTick)
+                return untilTick - now;
+
             _activeSkillCooldownUntilTick.Remove(key);
-            return false;
+            return 0;
         }
 
         private void StartActiveSkillBusy(RRConnection conn, ushort componentId, byte actionId, Combat.SpellData spell, PlayerState state, bool startsAfterSkillsChild)
@@ -496,6 +550,7 @@ public partial class GameServer
             conn.ActiveUseTargetResponseId = responseId;
             conn.ActiveUseTargetActionFailureQueued = false;
             conn.ActiveUseTargetActionSequence = conn.LastPlayerUseTargetActionSequence;
+            conn.ActiveUseTargetSpellSequence = 0;
             conn.ActiveUseTargetInitUseEvaluationTick = uint.MaxValue;
             conn.ActiveUseTargetInitUseEvaluationTargetId = 0;
             conn.ActiveUseTargetStartedWeaponUse = false;
@@ -528,6 +583,7 @@ public partial class GameServer
             conn.ActiveUseTargetResponseId = 0;
             conn.ActiveUseTargetActionFailureQueued = false;
             conn.ActiveUseTargetActionSequence = 0;
+            conn.ActiveUseTargetSpellSequence = 0;
             conn.ActiveUseTargetInitUsePassed = false;
             conn.ActiveUseTargetInitUseEvaluationTick = uint.MaxValue;
             conn.ActiveUseTargetInitUseEvaluationTargetId = 0;
@@ -589,6 +645,16 @@ public partial class GameServer
             return false;
         }
 
+        private bool HasPendingPositionBehaviorAction(RRConnection conn)
+        {
+            for (int actionIndex = 0; actionIndex < _pendingPlayerUsePositionBehaviorActions.Count; actionIndex++)
+            {
+                if (_pendingPlayerUsePositionBehaviorActions[actionIndex].ConnId == conn.ConnId)
+                    return true;
+            }
+            return false;
+        }
+
         private bool HasPendingPlayerActionResponseAheadOfControlReset(RRConnection conn)
         {
             if (conn == null)
@@ -608,11 +674,8 @@ public partial class GameServer
                         || !pending.ActionAdmissionApplied && pending.ActionAdmissionSequence > 0))
                     return true;
             }
-            for (int actionIndex = 0; actionIndex < _pendingPlayerUsePositionBehaviorActions.Count; actionIndex++)
-            {
-                if (_pendingPlayerUsePositionBehaviorActions[actionIndex].ConnId == conn.ConnId)
-                    return true;
-            }
+            if (HasPendingPositionBehaviorAction(conn))
+                return true;
             lock (_pendingAoECastLock)
             {
                 for (int i = 0; i < _pendingAoECasts.Count; i++)
@@ -757,14 +820,24 @@ public partial class GameServer
             }
         }
 
-        private void StopPlayerUseTargetActionSlot(RRConnection conn, string source, bool preserveActiveWeaponChild = false)
+        private enum TargetActionEnd { Interrupted, Completed, Replaced }
+
+        private void StopPlayerUseTargetActionSlot(RRConnection conn, string source, TargetActionEnd end = TargetActionEnd.Interrupted)
         {
             if (conn == null)
                 return;
             if (conn.HasActiveUseTarget)
             {
                 byte actionSessionId = conn.ActiveUseTargetSessionId;
-                ClearUseTargetAndReleaseControl(conn, source, preserveActiveWeaponChild: preserveActiveWeaponChild);
+                // A moving cast can finish draining the owner's last steps while
+                // the skill is busy. Retire that generation before restoring control.
+                if (end == TargetActionEnd.Completed)
+                    StopLogicalFollowClientForUseTarget(conn);
+                // On normal completion the client restores movement locally. Toggling
+                // control clears its counter for actions already sent but still in flight.
+                ClearUseTargetAndReleaseControl(conn, source,
+                    sendClientControlReset: end == TargetActionEnd.Interrupted,
+                    preserveActiveWeaponChild: end == TargetActionEnd.Replaced);
                 MarkPeerUseTargetTerminated(conn, actionSessionId, _combatTick);
                 conn.PlayerBehaviorActionStoppedTick = _combatTick;
             }
@@ -796,7 +869,8 @@ public partial class GameServer
                     return;
             }
             if ((conn.HasPendingUseTargetAction && !conn.PendingUseTargetIsRedundant)
-                || HasPendingSelfCastBehaviorAction(conn))
+                || HasPendingSelfCastBehaviorAction(conn)
+                || HasPendingPositionBehaviorAction(conn))
             {
                 if (conn.ActiveUseTargetFlags >= 100)
                 {
@@ -810,7 +884,7 @@ public partial class GameServer
                 }
                 Debug.LogError($"[CONTROL] UseTarget slot target={conn.ActiveUseTargetId} currentManipulator={conn.ActiveUseTargetFlags} pendingTarget={conn.PendingUseTargetActionId} pendingManipulator={conn.PendingUseTargetFlags} tick={simulationTick} state=pending-nonredundant sourceFunction=Behavior::doActionLocal@0x00515130->UseTarget::IsRedundant@0x005482E0->Use::shutdown@vtable+0xB4");
                 StopLogicalFollowClientForUseTarget(conn);
-                StopPlayerUseTargetActionSlot(conn, "Behavior::doActionLocal-pending-nonredundant", preserveActiveWeaponChild: true);
+                StopPlayerUseTargetActionSlot(conn, "Behavior::doActionLocal-pending-nonredundant", TargetActionEnd.Replaced);
                 return;
             }
             if (conn.ActiveUseTargetPlayerConnId != 0)
@@ -826,12 +900,12 @@ public partial class GameServer
                     Combat.SpellData pvpSpell = ResolveActionSpell(conn, pvpSkillState, conn.ActiveUseTargetFlags);
                     if (pvpSpell != null && IsActiveSkillBusy(conn, conn.ActiveUseTargetComponentId, conn.ActiveUseTargetFlags, pvpSpell, out _))
                         return;
-                    StopPlayerUseTargetActionSlot(conn, "PVP-UseTarget-skill-complete");
+                    StopPlayerUseTargetActionSlot(conn, "PVP-UseTarget-skill-complete", TargetActionEnd.Completed);
                     return;
                 }
                 if (IsPvpWeaponUseBusy(playerEntityId))
                     return;
-                StopPlayerUseTargetActionSlot(conn, "PVP-UseTarget-weapon-complete");
+                StopPlayerUseTargetActionSlot(conn, "PVP-UseTarget-weapon-complete", TargetActionEnd.Completed);
                 return;
             }
             if (conn.ActiveUseTargetFlags >= 100)
@@ -845,10 +919,23 @@ public partial class GameServer
                 Combat.SpellData spell = ResolveActionSpell(conn, state, conn.ActiveUseTargetFlags);
                 if (Combat.SpellDatabase.IsBlingGnomeConversionSkill(spell))
                     UpdateBlingGnomeSkillFacing(conn);
+                else if (TargetSkillOwnsFacing(conn) && !conn.ActiveUseTargetRemoved)
+                {
+                    var target = CombatRuntime.Instance.GetMonster(conn.ActiveUseTargetId);
+                    if (CombatRuntime.Instance.TryPeekMonsterClientVisiblePositionFixed(
+                        target, playerEntityId, out int targetX, out int targetY, out _))
+                        UpdateUseTargetActionFacingFromOwnerAck(conn, targetX, targetY, ownsLogicalFacing: true);
+                    else if (target is { DeathLifecycleActive: true, DeathRemoveSent: false } && IsCastingAtRemovedTarget(conn))
+                    {
+                        // The effect can kill the moving target before UseTarget faces it this frame.
+                        // Only the cast already in progress retains its last position.
+                        UpdateUseTargetActionFacingFromOwnerAck(conn, target.PosFixedX, target.PosFixedY, ownsLogicalFacing: true);
+                    }
+                }
                 if (spell != null && IsActiveSkillBusy(conn, conn.ActiveUseTargetComponentId, conn.ActiveUseTargetFlags, spell, out _))
                     return;
                 Debug.LogError($"[CONTROL] UseTarget slot target={conn.ActiveUseTargetId} tick={simulationTick} state=skill-complete sourceFunction=UseTarget::States@0x00548370->ActiveSkill::isBusy@0x005394F0");
-                StopPlayerUseTargetActionSlot(conn, "UseTarget::States-skill-complete");
+                StopPlayerUseTargetActionSlot(conn, "UseTarget::States-skill-complete", TargetActionEnd.Completed);
                 return;
             }
             if (conn.ActiveUseTargetWeaponReleasePending)
@@ -878,8 +965,7 @@ public partial class GameServer
                     }
                 }
                 Debug.LogError($"[CONTROL] UseTarget slot target={conn.ActiveUseTargetId} tick={simulationTick} state=weapon-complete sourceFunction=UseTarget::States@0x00548370 state=0x18->4");
-                StopLogicalFollowClientForUseTarget(conn);
-                StopPlayerUseTargetActionSlot(conn, "UseTarget::States-weapon-complete");
+                StopPlayerUseTargetActionSlot(conn, "UseTarget::States-weapon-complete", TargetActionEnd.Completed);
                 return;
             }
             if (conn.ActiveUseTargetRemoved)
@@ -1863,23 +1949,23 @@ public partial class GameServer
             Debug.LogError($"[SPELL] {spell.DisplayName} (Lv{skillLevel}) cast by {conn.LoginName} on {monster.Name} (flags={useFlags} manip={manipulatorId}) AoE={spell.IsAoE}");
 
             var rng = CombatRuntime.Instance.GetRoomRngForMonster(monster);
-            ApplySpellDamageToMonster(conn, state, spell, monster, rng, skillLevel, false, sourceTag, monsterOnAttackedAlreadyAdmitted);
+            var impact = ApplySpellDamageToMonster(conn, state, spell, monster, rng, skillLevel, false, sourceTag, monsterOnAttackedAlreadyAdmitted);
             if (spell.IsChainSpell && monster != null)
-                HandleChainSpell(conn, state, monster, spell, rng, skillLevel);
+                HandleChainSpell(conn, state, monster, spell, rng, skillLevel, impact);
         }
 
-        private void ApplySpellDamageToMonster(RRConnection conn, PlayerState state,
+        private SpellImpact ApplySpellDamageToMonster(RRConnection conn, PlayerState state,
             Combat.SpellData spell, Combat.Monster target, Combat.MersenneTwister rng,
             int skillLevel, bool isAoETarget, string sourceTag = null,
             bool monsterOnAttackedAlreadyAdmitted = false, (int X, int Y)? effectSourcePosition = null)
         {
-            if (spell == null || target == null) return;
+            if (spell == null || target == null) return SpellImpact.NoEffect;
             string tag = !string.IsNullOrEmpty(sourceTag) ? sourceTag : (isAoETarget ? "SPELL-AOE" : "SPELL");
             if (rng == null)
             {
                 Debug.LogError($"[{tag}] {spell.DisplayName} -> {target.Name}: room RNG unavailable, damage not applied");
                 LogMonsterOnAttackedBlocked(conn, target, tag, "missing-rng-no-Damage::apply");
-                return;
+                return SpellImpact.NoEffect;
             }
 
             SpellWeaponDamageEffectResult weaponEffect = default;
@@ -1889,12 +1975,12 @@ public partial class GameServer
                 if (!weaponEffect.Landed)
                 {
                     LogMonsterOnAttackedBlocked(conn, target, tag, "weapon-effect-not-landed");
-                    return;
+                    return SpellImpact.NoEffect;
                 }
                 if (!weaponEffect.Applied)
                 {
                     LogMonsterOnAttackedBlocked(conn, target, tag, "weapon-effect-not-applied");
-                    return;
+                    return SpellImpact.NoEffect;
                 }
 
                 bool lethalWeaponDamage = weaponEffect.Died || weaponEffect.NewHPWire == 0 || CombatRuntime.Instance.PeekMonsterCurrentHPWire(target) == 0;
@@ -1915,16 +2001,16 @@ public partial class GameServer
                     CombatRuntime.Instance.CancelMonsterPendingAttack(target, $"{tag}-weapon-kill");
                     if (IsUseTargetingMonster(conn, target))
                         ReleaseKilledTarget(conn, $"{tag}-weapon-kill");
-                    return;
+                    return SpellImpact.NoEffect;
                 }
             }
 
             if (spell.PlayerEffects != null && !spell.HasImmediateWeaponDamageEffect)
             {
                 CombatRuntime.Instance.ApplyPlayerSkillModifiers(target, (uint)conn.Avatar.Id, spell, skillLevel, rng);
-                if (!spell.HasDirectDamageEffect && !spell.HasProjectileModifierDamage) return;
+                if (!spell.HasDirectDamageEffect && !spell.HasProjectileModifierDamage) return SpellImpact.NoEffect;
             }
-            if (spell.PlayerEffects?.Kind is PlayerEffectKind.Splash or PlayerEffectKind.FearChain) return;
+            if (spell.PlayerEffects?.Kind is PlayerEffectKind.Splash or PlayerEffectKind.FearChain) return SpellImpact.NoEffect;
             if (spell.HasProjectileModifierDamage && !weaponEffect.ReferencedModifierHandled)
             {
                 uint sourceEntityId = conn?.Avatar != null ? (uint)conn.Avatar.Id : 0;
@@ -1941,20 +2027,20 @@ public partial class GameServer
                 {
                     Debug.LogError($"[{tag}] {spell.DisplayName} -> {target.Name}: projectile modifier not applied reason={modifierResult.Reason} hp={CombatRuntime.Instance.PeekMonsterCurrentHPWire(target)} rngAfter={rng.CallsSinceReseed}");
                     LogMonsterOnAttackedBlocked(conn, target, tag, $"modifier-not-applied:{modifierResult.Reason}");
-                    return;
+                    return SpellImpact.NoEffect;
                 }
 
                 Debug.LogError($"[POISON-SHOT-CHAIN] spell={spell.SkillId} projectileEffect={spell.ProjectileEffectId} modifier={spell.ProjectileModifierId} modifierEffect={spell.ProjectileModifierEffectId} ticks={modifierResult.TicksApplied} hp={modifierResult.OldHPWire}->{modifierResult.NewHPWire} rngAfterImpact={rng.CallsSinceReseed} status=modifier-attached-first-tick-deferred");
                 if (spell.PlayerEffects == null || !spell.HasDirectDamageEffect)
                 {
                     LogMonsterOnAttackedBlocked(conn, target, tag, "modifier-attached-no-Damage::apply");
-                    return;
+                    return SpellImpact.NoEffect;
                 }
             }
 
             if (spell.HasImmediateWeaponDamageEffect && (!spell.HasDirectDamageEffect || spell.FriendlySummon?.IsHitProc == true))
             {
-                return;
+                return SpellImpact.NoEffect;
             }
 
             int attackerLevel = Math.Max(1, state != null ? state.Level : 1);
@@ -1968,7 +2054,7 @@ public partial class GameServer
                     out spellEffectVulnerable))
             {
                 Debug.LogError($"[COMBAT-EVENT] actor=player-spell actorId={(conn?.Avatar != null ? conn.Avatar.Id : 0)} target=monster targetId={target.EntityId} result=RESISTED damageWire=0 hp={CombatRuntime.Instance.PeekMonsterCurrentHPWire(target)}->{CombatRuntime.Instance.PeekMonsterCurrentHPWire(target)} spell={spell.DisplayName} rngAfter={rng.CallsSinceReseed} marker={tag}");
-                return;
+                return SpellImpact.Resisted;
             }
 
             if (spell.HasSpellKnockDownEffect)
@@ -2001,7 +2087,7 @@ public partial class GameServer
             if (result.Type == Combat.AttackResultType.Miss || result.DamageF32 <= 0)
             {
                 Debug.LogError($"[COMBAT-EVENT] actor=player-spell actorId={(conn?.Avatar != null ? conn.Avatar.Id : 0)} target=monster targetId={target.EntityId} result={resultName} damageWire=0 hp={CombatRuntime.Instance.PeekMonsterCurrentHPWire(target)}->{CombatRuntime.Instance.PeekMonsterCurrentHPWire(target)} spell={spell.DisplayName} rngAfter={rng.CallsSinceReseed} marker={tag}");
-                return;
+                return SpellImpact.NoEffect;
             }
 
             bool applied = CombatRuntime.Instance.ApplyPlayerDamageToMonsterWire(
@@ -2023,7 +2109,7 @@ public partial class GameServer
             if (!applied)
             {
                 Debug.LogError($"[{tag}] {spell.DisplayName} -> {target.Name}: damage not applied alive={target.IsAlive} hp={CombatRuntime.Instance.PeekMonsterCurrentHPWire(target)}");
-                return;
+                return SpellImpact.NoEffect;
             }
             DispatchPlayerHit(conn, state, spell, target, rng, false);
             uint appliedDamageWire = oldHPWire > newHPWire ? oldHPWire - newHPWire : 0u;
@@ -2070,8 +2156,8 @@ public partial class GameServer
                 CombatRuntime.Instance.CancelMonsterPendingAttack(target, $"{tag}-kill");
                 if (IsUseTargetingMonster(conn, target))
                     ReleaseKilledTarget(conn, $"{tag}-kill");
-                return;
             }
+            return SpellImpact.Applied;
         }
 
         private bool ApplySpellWeaponDamageChildEffects(
@@ -2157,8 +2243,7 @@ public partial class GameServer
             int arMod = ResolveSpellEffectPercent(spell.ARModMin, spell.ARModMax, spell.ARModInc, skillLevel, 100);
             int damageModRaw = ResolveSpellEffectRawMod(spell.WeaponEffectDamageModMin, spell.WeaponEffectDamageModMax, spell.WeaponEffectDamageModInc, skillLevel);
             int baseAttackRating = DamageResolver.ResolveAvatarAttackRating(state);
-            long attackRatingScaled = (long)baseAttackRating * Math.Max(0, 100 + arMod);
-            int attackRating = (int)Math.Clamp(attackRatingScaled / 100L, 0L, 0xFFFFL);
+            int attackRating = DamageResolver.ResolveAvatarAttackRating(state, arMod);
             int baseDamageMod = DamageResolver.ResolveDamageMod(state);
             int damageMod = DamageResolver.ResolveDamageMod(state, damageModRaw);
             int attackerLevel = Math.Max(0, state.Level);
@@ -2190,7 +2275,7 @@ public partial class GameServer
             };
 
             DamageResolver.LogDamageSlots(state, damageInput, target, damageInput.Source);
-            WeaponDamageResult damageResult = DamageResolver.ResolveWeaponDamage(damageInput);
+            WeaponDamageResult damageResult = DamageResolver.ResolveWeaponDamage(damageInput, isSpellEffect: true);
             result.HitRaw = damageResult.HitRaw;
             result.BlockRaw = damageResult.BlockRaw;
             result.DamageRaw = damageResult.DamageRaw;
@@ -2292,7 +2377,7 @@ public partial class GameServer
         }
 
         private void HandleChainSpell(RRConnection conn, PlayerState state, Combat.Monster source,
-    Combat.SpellData spell, Combat.MersenneTwister rng, int skillLevel = 1)
+            Combat.SpellData spell, Combat.MersenneTwister rng, int skillLevel, SpellImpact impact)
         {
             if (conn == null || source == null || spell == null || rng == null || spell.NumChains <= 1)
                 return;
@@ -2322,14 +2407,13 @@ public partial class GameServer
                 InstanceKey = instanceKey,
                 ZoneName = zoneName,
                 ViewerEntityId = chainViewerEntityId,
-                DueTick = unchecked((int)_combatTick) + Math.Max(1, spell.ChainDelayTicks),
-                ActiveBranchExpiryTick = unchecked((int)_combatTick) + Math.Max(1, spell.ChainLifespanTicks),
-                RemainingChains = spell.NumChains - 1,
+                RemainingChains = spell.NumChains,
                 LastFixedX = lastFixedX,
                 LastFixedY = lastFixedY,
                 LastFixedZ = lastFixedZ,
                 SkillLevel = skillLevel
             };
+            pending.ScheduleAfterImpact(_combatTick, impact);
             _pendingChainSpells.Enqueue(pending);
             CombatRuntime.Instance.RegisterClientSubEntity(
                 ClientSubEntityKind.PlayerSpellChainProjectile,
@@ -2337,6 +2421,15 @@ public partial class GameServer
                 pending.InstanceKey,
                 RemovePendingChainSpellRuntime);
             Debug.LogError($"[SPELL-CHAIN] state=init seq={pending.Sequence} source={source.EntityId} dueTick={pending.DueTick} expiryTick={pending.ActiveBranchExpiryTick} delay={spell.ChainDelayTicks} lifespan={spell.ChainLifespanTicks} remaining={pending.RemainingChains} sourceFunction=SpellChainEffect::doEffect@0x0054AC70->SpellChainProjectile::init@0x0054BD80");
+        }
+
+        internal static bool HasChainLineOfSight(string zone, string instance,
+            int x, int y, int z, int targetX, int targetY, int targetZ)
+        {
+            // UnitFinder2::trimByLOS tests a one-unit radius from the chain
+            // origin to a point ten units above the candidate's ground position.
+            return !WorldCollision.Instance.TrySegmentHitFixed(zone, instance, x, y, z,
+                targetX, targetY, targetZ + 10 * UnitMover.Fixed, UnitMover.Fixed, out _);
         }
 
         private bool TryResolveNextChainSpellTarget(
@@ -2385,17 +2478,8 @@ public partial class GameServer
                         out int candidateFixedY,
                         out int candidateFixedZ))
                     continue;
-                if (WorldCollision.Instance.TrySegmentHitFixed(
-                        pending.ZoneName,
-                        pending.InstanceKey,
-                        centerFixedX,
-                        centerFixedY,
-                        centerFixedZ,
-                        candidateFixedX,
-                        candidateFixedY,
-                        candidateFixedZ,
-                        0,
-                        out _))
+                if (!HasChainLineOfSight(pending.ZoneName, pending.InstanceKey,
+                    centerFixedX, centerFixedY, centerFixedZ, candidateFixedX, candidateFixedY, candidateFixedZ))
                     continue;
                 next = candidate;
                 nextFixedX = candidateFixedX;
@@ -2463,6 +2547,8 @@ public partial class GameServer
                             state,
                             spell,
                             selfModifier,
+                            componentId,
+                            slotID,
                             skillLevel,
                             unchecked((uint)(startsAfterSkillsChild
                                 ? ResolveActiveSkillEffectTickAfterSkillsChild(skillUseTick, spell, state)

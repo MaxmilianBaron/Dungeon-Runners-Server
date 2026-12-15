@@ -13,7 +13,8 @@ namespace DungeonRunners.Combat
 
     // References are resolved once when the skill catalog is built, never during a room tick.
     internal sealed record PlayerEffectPlan(PlayerEffectKind Kind, SpellData Secondary = null,
-        SpellData Auxiliary = null, int Quantity = 1, int Radius = 0, int Delay = 0, GCNode ClosingSpeed = null);
+        SpellData Auxiliary = null, int Quantity = 1, int Radius = 0, int Delay = 0, GCNode ClosingSpeed = null,
+        SpellEffectResistance Resistance = default);
 
     internal sealed record PlayerTrigger(string Event, string Filter, int ChanceDivisor, SpellData Effect, int Level);
 
@@ -74,7 +75,12 @@ namespace DungeonRunners.Combat
                         ? new(PlayerEffectKind.Rage, damage, haste) : null;
                 }
                 case "Blight" or "SlowDebuff" when spell.HasAoEEffect && HasMod("AttributeModifier"):
-                    return new(PlayerEffectKind.Debuff);
+                {
+                    var area = ResolveInheritedNode(FindFirstEffectNode(root, "SpellAOEEffect"));
+                    var effect = area?.EnumerateChildrenInOrder().Select(ResolveInheritedNode)
+                        .FirstOrDefault(n => n?.HasProperty("SpellSchool") == true);
+                    return new(PlayerEffectKind.Debuff, Resistance: SpellEffectResistance.From(effect));
+                }
                 case "Cleave" when spell.HasImmediateWeaponDamageEffect && spell.ResolveWeaponEffectArcF32(1) > 0:
                     return new(PlayerEffectKind.Cleave);
                 case "Charge" when spell.HasImmediateWeaponDamageEffect && spell.HasSpellKnockDownEffect

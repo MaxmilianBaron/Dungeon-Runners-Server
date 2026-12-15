@@ -124,19 +124,31 @@ namespace DungeonRunners.Utilities
             int placementsSkippedNoCobj = 0;
             int placementsSkippedMissingDeclaredCobj = 0;
             int blockedCellsTotal = 0;
+            List<(AuthoredEntityCollision bounds, int x, int y, int z, int heading)> doors = null;
             var nativeCollisionPlacements = new List<NativeCollisionPlacement>();
             var nativeCollisionObjects = new Dictionary<string, HybridCollisionObject>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var cell in cells)
                 MarkMazeFootprintFixed(cell, inMazeFootprint, gridW, gridH, minFixedX, minFixedY);
 
+            collisionCache ??= WorldCollision.Instance.GetOrBuildCache(zoneName, zoneName);
+            // ValidatePathNode rejects a node if its center has no terrain height.
+            // A nearby corner sample cannot fill a gap on a steep cave wall.
+            bool useSampleHeights = staticWorld || collisionCache == null || collisionCache.HeightSurfaces.Count == 0;
             foreach (var (cell, layout) in layouts)
             {
                 foreach (var placement in layout.Placements)
                 {
                     if (AuthoredEntityCollision.TryResolve(placement.Definition, out var entityBounds))
                     {
-                        int heading = NativeZRotateTableIndex(placement.HeadingFixed);
+                        if (!staticWorld && AuthoredWorldLayout.IsKindOf(placement.Definition, "Door"))
+                    {
+                        (doors ??= new()).Add((entityBounds, cell.WorldOriginFixedX + placement.XFixed,
+                            cell.WorldOriginFixedY + placement.YFixed, placement.ZFixed, placement.HeadingFixed));
+                        placementsProcessed++;
+                        continue;
+                    }
+                    int heading = NativeZRotateTableIndex(placement.HeadingFixed);
                         nativeCollisionPlacements.Add(new NativeCollisionPlacement
                         {
                             EntityBounds = entityBounds,
@@ -168,19 +180,17 @@ namespace DungeonRunners.Utilities
                             out nativeCollisionPlacement);
 
                     placementsProcessed++;
-                    int blockedHere = ApplyCobjToBlockedGrid(
-                        cobj, placement, cell,
-                        !hasNativeCollision,
-                        blocked, heightGridFixed, heightKnown,
-                        gridW, gridH, minFixedX, minFixedY);
-                    blockedCellsTotal += blockedHere;
+                    if (useSampleHeights || !hasNativeCollision)
+                        blockedCellsTotal += ApplyCobjToBlockedGrid(
+                            cobj, placement, cell, !hasNativeCollision, useSampleHeights,
+                            blocked, heightGridFixed, heightKnown,
+                            gridW, gridH, minFixedX, minFixedY);
 
                     if (hasNativeCollision)
                         nativeCollisionPlacements.Add(nativeCollisionPlacement);
                 }
             }
 
-            collisionCache ??= WorldCollision.Instance.GetOrBuildCache(zoneName, zoneName);
             MaterializeWorldCollisionHeights(
                 collisionCache,
                 minFixedX,
@@ -233,6 +243,18 @@ namespace DungeonRunners.Utilities
                 heightGridFixed,
                 out int nativeConnectedCount,
                 out int inaccessibleCount);
+
+            // Keep the walkable terrain on both sides of closed doors. A door
+            // removes its own cells only after the terrain graph exists.
+            if (doors != null)
+            {
+                var doorCells = new HashSet<(int x, int y)>();
+                foreach (var door in doors)
+                    CollectBlockedCells(pathMap, doorCells, door.bounds, door.x, door.y, door.z, door.heading);
+                if (doorCells.Count != 0)
+                    pathMap = pathMap.WithoutCells(doorCells);
+                inaccessibleCount = pathMap.NodeCount - pathMap.WalkableCount;
+            }
 
             if (ServerDiagnostics.IsEnabled("pathMapTracking"))
                 Debug.LogError($"[PATHMAP-TRACK] phase=materialized zone='{zoneName ?? ""}' cells={cells.Count} seedFixed=({seedFixedX},{seedFixedY},{seedFixedZ}) boundsFixed=({minFixedX},{minFixedY})->({maxFixedX},{maxFixedY}) grid={gridW}x{gridH} nodes={pathMap.NodeCount} walkable={pathMap.WalkableCount} connected={nativeConnectedCount} inaccessible={inaccessibleCount} collisionPlacements={nativeCollisionPlacements.Count} blockedCells={blockedCellsTotal}");
@@ -294,7 +316,7 @@ namespace DungeonRunners.Utilities
 
         private static int ApplyCobjToBlockedGrid(
             CobjData cobj, TilePlacement placement, MazeGenerator.MazeCell cell,
-            bool applyBoundingBoxes,
+            bool applyBoundingBoxes, bool useSampleHeights,
             bool[,] blocked, int[,] heightGridFixed, bool[,] heightKnown,
             int gridW, int gridH, int minFixedX, int minFixedY)
         {
@@ -305,7 +327,7 @@ namespace DungeonRunners.Utilities
             int cellOriginFixedY = cell.WorldOriginFixedY;
 
             int blockedHere = 0;
-            if (cobj.Width1 > 0 && cobj.Height1 > 0)
+            if (useSampleHeights && cobj.Width1 > 0 && cobj.Height1 > 0)
             {
                 int cs = cobj.CellSize1;
                 for (int cy = 0; cy < cobj.Height1; cy++)

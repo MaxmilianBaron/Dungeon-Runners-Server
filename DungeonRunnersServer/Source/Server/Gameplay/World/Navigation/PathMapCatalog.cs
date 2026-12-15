@@ -33,13 +33,51 @@ namespace DungeonRunners.Core
                 {
                     var pathMap = PathMap.LoadFromSQLite(connection, zone);
                     string key = zone.ToLowerInvariant();
-                    _pathMaps.Add(key, pathMap);
+                    _pathMaps.Add(key, DungeonRunners.Utilities.PathMapBuilder.ApplyBossRoomBlockers(pathMap));
                     Debug.Log($"[PATHMAP-CATALOG] loaded zone='{key}' source=cache.db");
                 }
             }
 
             _loaded = true;
             Debug.Log($"[PATHMAP-CATALOG] loaded count={_pathMaps.Count}");
+        }
+
+        internal bool OpenBossGate(string instanceKey)
+        {
+            if (string.IsNullOrWhiteSpace(instanceKey)
+                || instanceKey.IndexOf("_inst", System.StringComparison.OrdinalIgnoreCase) <= 0)
+                return false;
+            var open = GetPathMap(instanceKey)?.WithBossGateOpen;
+            if (open == null) return false;
+            DungeonRunners.Combat.CombatRuntime.Instance.RemoveMoveToPointPathManagersForInstance(instanceKey);
+            RegisterInstancePathMap(instanceKey, open);
+            return true;
+        }
+
+        internal bool RemoveChest(string instanceKey, int x, int y, int z)
+        {
+            if (string.IsNullOrWhiteSpace(instanceKey)
+                || instanceKey.IndexOf("_inst", System.StringComparison.OrdinalIgnoreCase) <= 0)
+                return false;
+            var current = GetPathMap(instanceKey);
+            var next = current?.Blockers?.RemoveChest(current, (x, y, z));
+            if (next == null) return false;
+            DungeonRunners.Combat.CombatRuntime.Instance.RemoveMoveToPointPathManagersForInstance(instanceKey);
+            RegisterInstancePathMap(instanceKey, next);
+            return true;
+        }
+
+        internal bool HasRemovedBossChest(string instanceKey, int x, int y, int z) =>
+            !string.IsNullOrWhiteSpace(instanceKey)
+            && _pathMaps.TryGetValue(instanceKey.ToLowerInvariant(), out var map)
+            && map.RemovedChests?.Contains((x, y, z)) == true;
+
+        internal bool HasOpenBossGate(string instanceKey)
+        {
+            if (string.IsNullOrWhiteSpace(instanceKey)
+                || !_pathMaps.TryGetValue(instanceKey.ToLowerInvariant(), out var current))
+                return false;
+            return current.BossGateOpen;
         }
 
         public void RegisterInstancePathMap(string zoneName, PathMap pathMap)

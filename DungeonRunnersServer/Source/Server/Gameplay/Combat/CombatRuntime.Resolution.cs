@@ -61,7 +61,8 @@ public partial class CombatRuntime
         {
             if (monster == null || !monster.UnitMoverDesiredHeadingInit)
                 return;
-            bool translating = monster.SearchForAttackMoveActive
+            bool translating = monster.FleeActionActive
+                || monster.SearchForAttackMoveActive
                 || monster.FollowRepositionMoveActive
                 || monster.FollowFindLineOfSightMoveActive
                 || monster.Behavior?.FollowMovesTowardTarget == true
@@ -279,24 +280,8 @@ public partial class CombatRuntime
             Vulnerable = 3
         }
 
-        private readonly record struct MonsterSpellEffectResistance(int DamageTypeId, int ScaleF32);
-
-        private static MonsterSpellEffectResistance ResolveMonsterSpellEffectResistance(GCNode effect)
-        {
-            int damageTypeId = effect.GetString("SpellSchool", "NONE").Trim().ToUpperInvariant() switch
-            {
-                "FIRE" or "0" => 3,
-                "ICE" or "1" => 4,
-                "POISON" or "2" => 5,
-                "SHADOW" or "3" => 6,
-                "DIVINE" or "4" => 7,
-                _ => 0,
-            };
-            return new MonsterSpellEffectResistance(damageTypeId, effect.GetFixed32("ResistMod", 0x100));
-        }
-
         private static bool PassesMonsterSpellEffectResistance(
-            Monster source, Monster target, bool hostile, MonsterSpellEffectResistance resistance, string effectPath)
+            Monster source, Monster target, bool hostile, SpellEffectResistance resistance, string effectPath)
         {
             if (!hostile || resistance.DamageTypeId == 0 || ReferenceEquals(source, target))
                 return true;
@@ -392,7 +377,7 @@ public partial class CombatRuntime
                 return false;
             }
 
-            if (!StartMonsterDamageReaction(target, 0x0B, strength, sourceEntityId, $"{source}-SpellKnockDownEffect", !useWeaponImpactPosition,
+            if (!StartMonsterDamageReaction(target, 0x0B, strength, sourceEntityId, $"{source}-SpellKnockDownEffect", useWeaponImpactPosition,
                     effectSourcePosition.HasValue, effectSourcePosition?.X ?? 0, effectSourcePosition?.Y ?? 0))
             {
                 Debug.LogError($"[SPELL-KNOCKDOWN] target={target.Name}#{target.EntityId} result=ACTION_REJECTED actionId=0x0B strength={strength} chanceWire={normalizedChance} chanceRaw=0x{chanceRaw:X8} chanceRoll={chanceRoll} stunResistWire={stunResistWire} stunRaw=0x{stunRaw:X8} stunRoll={stunRoll} rngPos={rng.CallsSinceReseed} source={source} sourceFunction=SpellKnockDownEffect::doEffect@0x00553360 Behavior::doInterruptLocal@0x00515290");
@@ -414,6 +399,25 @@ public partial class CombatRuntime
             return resist;
         }
 
+        private static int ResolveResistanceChanceWire(int resistWire, int fixedScale, int attackerLevel,
+            int defenderLevel, bool applySpellLevels, bool avatar)
+        {
+            // Unit::CheckDamageResist truncates the scaled rating before multiplying by 75.
+            attackerLevel = Math.Max(1, attackerLevel);
+            long scaledResist = ((long)resistWire * fixedScale) >> 8;
+            long ratio = (scaledResist << 8) / (attackerLevel * 0x0D00);
+            int chance = (int)((ratio * 0x4B00L) >> 8);
+            int cap = avatar ? 0x5A00 : 0x6400;
+            if (applySpellLevels && chance < 0x6400)
+            {
+                chance += (defenderLevel - attackerLevel) * 0x500;
+                cap = 0x5A00;
+                if (chance > 0 && chance < 0x500)
+                    chance = 0x500;
+            }
+            return avatar ? Math.Clamp(chance, -0x6400, cap) : Math.Min(chance, cap);
+        }
+
         private static DamageResistResult CheckMonsterDamageResist(Monster monster, byte damageKind, int damageTypeId, int fixedScale, int attackerLevel, out int resistChanceWire, out uint resistRaw, string source)
         {
             resistChanceWire = 0;
@@ -433,20 +437,8 @@ public partial class CombatRuntime
                 resistWire += monster.Slots.Get(UnitSlot.MagicResist) * 0x100;
             resistWire += ResolveMonsterDamageTypeResist(monster, damageTypeId) * 0x100;
 
-            long scaledResist = ((long)resistWire * fixedScale) >> 8;
-            attackerLevel = Math.Max(1, attackerLevel);
-            int denom = Math.Max(1, attackerLevel * 0x0D00);
-            long q = (scaledResist << 8) / denom;
-            resistChanceWire = (int)((q * 0x4B00L) >> 8);
-            int upperCapWire = 0x6400;
-            if (damageKind == 3 && monster.UnitDescIsAlive && resistChanceWire < 0x6400)
-            {
-                resistChanceWire += ((int)monster.Level - attackerLevel) * 5 * 0x100;
-                upperCapWire = 0x5A00;
-                if (resistChanceWire > 0 && resistChanceWire < 0x500)
-                    resistChanceWire = 0x500;
-            }
-            if (resistChanceWire > upperCapWire) resistChanceWire = upperCapWire;
+            resistChanceWire = ResolveResistanceChanceWire(resistWire, fixedScale, attackerLevel, monster.Level,
+                applySpellLevels: damageKind == 3 && monster.UnitDescIsAlive, avatar: false);
             if (resistChanceWire >= 0x6400)
                 return DamageResistResult.Immune;
 
@@ -489,7 +481,8 @@ public partial class CombatRuntime
         private static DamageQueryResult ApplyPlayerDamageQueryWire(uint damageWire, CombatTarget target, Monster attacker, int damageTypeId, byte damageKind, string source, int attackerLevel, MersenneTwister rng, bool resistable)
         {
             if (target?.Monster != null)
-                return ApplyDamageQueryWire(damageWire, target.Monster, damageTypeId, damageKind, source, attackerLevel);
+                return ApplyDamageQueryWire(damageWire, target.Monster, damageTypeId, damageKind, source, attackerLevel,
+                    spellEffectResistResolved: !resistable);
             PlayerState state = target?.PlayerState;
             var result = new DamageQueryResult
             {
@@ -553,13 +546,8 @@ public partial class CombatRuntime
                 resistWire += GetEquipmentStatSum(state, "MAGIC_DAMAGE_RESIST", "MAGIC_RESIST", "MAGICDAMAGERESIST", "MAGICRESIST") * 0x100;
             resistWire += ResolvePlayerDamageTypeResist(state, damageTypeId) * 0x100;
 
-            long scaledResist = ((long)resistWire * fixedScale) >> 8;
-            attackerLevel = Math.Max(1, attackerLevel);
-            int denom = Math.Max(1, attackerLevel * 0x0D00);
-            long q = (scaledResist << 8) / denom;
-            resistChanceWire = (int)((q * 0x4B00L) >> 8);
-            if (resistChanceWire > 0x5A00) resistChanceWire = 0x5A00;
-            if (resistChanceWire < -0x6400) resistChanceWire = -0x6400;
+            resistChanceWire = ResolveResistanceChanceWire(resistWire, fixedScale, attackerLevel, target.Level,
+                applySpellLevels: damageKind == 3 && attacker != null, avatar: true);
 
             if (rng == null)
             {
@@ -1213,7 +1201,7 @@ public partial class CombatRuntime
             if (effect.DamageMod != 0)
                 damageInput.DamageMod = Math.Max(0, damageInput.DamageMod + effect.DamageMod);
 
-            WeaponDamageResult damageResult = DamageResolver.ResolveWeaponDamage(damageInput);
+            WeaponDamageResult damageResult = DamageResolver.ResolveWeaponDamage(damageInput, isSpellEffect: true);
             landed = damageResult.IsHit && !damageResult.IsBlocked;
             if (damageResult.IsBlocked) HandlePlayerMeleeDefense(monster, target, rng, true, 0);
             bool hpShifted = false;
@@ -1221,7 +1209,9 @@ public partial class CombatRuntime
             if (damageResult.IsHit && !damageResult.IsBlocked)
             {
                 uint damageWire = damageResult.DamageWire;
-                DamageQueryResult query = ApplyPlayerDamageQueryWire(damageWire, target, monster, damageResult.DamageTypeId, 0, source ?? marker ?? "SpellWeaponDamageEffect", damageResult.AttackerLevel, rng, true);
+                // A spell HitContext sets damage kind 3 even when the weapon deals physical damage.
+                DamageQueryResult query = ApplyPlayerDamageQueryWire(damageWire, target, monster, damageResult.DamageTypeId,
+                    3, source ?? marker ?? "SpellWeaponDamageEffect", damageResult.AttackerLevel, rng, true);
                 uint adjustedDamageWire = query.AdjustedDamageWire;
                 if (adjustedDamageWire == 0)
                 {
@@ -1382,7 +1372,7 @@ public partial class CombatRuntime
                 DamageMod = ResolveSkillLinearMod(weaponDamage, "DamageMod", skillLevel),
                 HasKnockBack = knockBack != null,
                 KnockBackEffectPath = knockBack != null ? BuildAuthoredEffectPath(effectPath, knockBack) : null,
-                KnockBackStrength = knockBack != null ? ResolveSkillLinearMod(knockBack, "Strength", skillLevel) : 0,
+                KnockBackStrength = knockBack != null ? ResolveStunStrength(knockBack, false, skillLevel) : 0,
                 KnockBackChanceWire = ResolveSpellEffectChanceWire(knockBack),
                 HasKnockDown = knockDown != null,
                 KnockDownEffectPath = knockDown != null ? BuildAuthoredEffectPath(effectPath, knockDown) : null,

@@ -24,7 +24,7 @@ namespace DungeonRunners.Networking
             ExperienceModifier
         }
 
-        private enum QuestRewardSnapshotCommitResult
+        internal enum QuestRewardSnapshotCommitResult
         {
             Failed,
             Committed,
@@ -58,16 +58,16 @@ namespace DungeonRunners.Networking
         {
             public string GCType;
             public int Count;
+            public bool InventoryFull;
             public readonly List<(uint Slot, int PreviousCount)> MergedSlots = new List<(uint, int)>();
             public readonly List<QuestRewardAddedSlot> AddedSlots = new List<QuestRewardAddedSlot>();
-            public readonly List<byte[]> Packets = new List<byte[]>();
+            public readonly List<byte[]> ContainerUpdates = new List<byte[]>();
             public QuestProgressMutation QuestMutation;
         }
 
         private sealed class QuestRewardEmission
         {
-            public byte[] Packet;
-            public bool Compressed;
+            public byte[] ContainerUpdate;
             public bool ExperienceModifier;
             public QuestRewardItemMutation ItemMutation;
             public QuestRewardWorldDropMutation WorldDropMutation;
@@ -289,15 +289,10 @@ namespace DungeonRunners.Networking
                     SetStackCount(connId, slot, newCount);
 
                     var writer = new LEWriter();
-                    writer.WriteByte(0x07);
-                    writer.WriteByte(0x35);
-                    writer.WriteUInt16(conn.UnitContainerId);
                     writer.WriteByte(0x22);
                     writer.WriteUInt32(slot);
                     writer.WriteByte(checked((byte)newCount));
-                    WritePlayerEntitySynch(conn, writer);
-                    writer.WriteByte(0x06);
-                    staged.Packets.Add(writer.ToArray());
+                    staged.ContainerUpdates.Add(writer.ToArray());
                 }
             }
 
@@ -311,7 +306,10 @@ namespace DungeonRunners.Networking
             {
                 var (freeX, freeY) = FindNextFreeInventorySlot(connId, itemWidth, itemHeight);
                 if (freeX < 0 || freeY < 0)
+                {
+                    staged.InventoryFull = true;
                     return false;
+                }
                 byte slotX = checked((byte)freeX);
                 byte slotY = checked((byte)freeY);
                 int stackSize = Math.Min(remaining, entry.MaxStackSize);
@@ -338,15 +336,10 @@ namespace DungeonRunners.Networking
                 };
 
                 var writer = new LEWriter();
-                writer.WriteByte(0x07);
-                writer.WriteByte(0x35);
-                writer.WriteUInt16(conn.UnitContainerId);
                 writer.WriteByte(0x1E);
                 writer.WriteByte(0x0B);
                 item.WriteInitForInventory(writer, slotX, slotY, slot, item.StoredLevel, checked((byte)stackSize));
-                WritePlayerEntitySynch(conn, writer);
-                writer.WriteByte(0x06);
-                staged.Packets.Add(writer.ToArray());
+                staged.ContainerUpdates.Add(writer.ToArray());
 
                 TrackInventoryItem(connId, slot, item, slotX, slotY);
                 OccupyInventorySlots(connId, slotX, slotY, itemWidth, itemHeight);
@@ -363,24 +356,6 @@ namespace DungeonRunners.Networking
 
             staged.QuestMutation = StageQuestItemAcquisition(conn, entry.GCType, entry.Count);
             return true;
-        }
-
-        private static byte[] BuildQuestRewardGoldPacket(GameServer server, RRConnection conn, uint amount)
-        {
-            if (server == null || conn == null || conn.UnitContainerId == 0 || amount == 0)
-                return null;
-            var writer = new LEWriter();
-            writer.WriteByte(0x07);
-            writer.WriteByte(0x35);
-            writer.WriteUInt16(conn.UnitContainerId);
-            writer.WriteByte(0x20);
-            writer.WriteUInt32(amount);
-            writer.WriteByte(0x00);
-            writer.WriteUInt32(0x00000000);
-            writer.WriteByte(0x01);
-            server.WritePlayerEntitySynch(conn, writer);
-            writer.WriteByte(0x06);
-            return writer.ToArray();
         }
 
         private bool TryBuildQuestRewardWorldActivationKey(
@@ -607,9 +582,8 @@ namespace DungeonRunners.Networking
                             return false;
                         }
                         playerState.Gold += entry.Gold;
-                        byte[] packet = BuildQuestRewardGoldPacket(this, conn, entry.Gold);
-                        if (packet != null)
-                            staged.Emissions.Add(new QuestRewardEmission { Packet = packet });
+                        if (entry.Gold != 0 && conn.UnitContainerId != 0)
+                            staged.Emissions.Add(new QuestRewardEmission { ContainerUpdate = BuildGoldPickup(entry.Gold) });
                         continue;
                     }
                     if (entry.Kind == QuestRewardPlanEntryKind.ExperienceModifier)
@@ -622,11 +596,13 @@ namespace DungeonRunners.Networking
                         if (itemMutation != null)
                             staged.ItemMutations.Add(itemMutation);
                         RollbackQuestRewards(conn, staged);
+                        if (itemMutation?.InventoryFull == true && completingQuest != null)
+                            SendSystemMessage(conn, "Your inventory is full!");
                         return false;
                     }
                     staged.ItemMutations.Add(itemMutation);
-                    foreach (byte[] packet in itemMutation.Packets)
-                        staged.Emissions.Add(new QuestRewardEmission { Packet = packet, Compressed = true });
+                    foreach (byte[] packet in itemMutation.ContainerUpdates)
+                        staged.Emissions.Add(new QuestRewardEmission { ContainerUpdate = packet });
                     staged.Emissions.Add(new QuestRewardEmission { ItemMutation = itemMutation });
                 }
             }
@@ -835,12 +811,12 @@ namespace DungeonRunners.Networking
                         "quest-reward");
                     continue;
                 }
-                if (emission.Packet == null)
-                    continue;
-                if (emission.Compressed)
-                    SendCompressedA(conn, 0x01, 0x0F, emission.Packet);
-                else
-                    SendToClient(conn, emission.Packet);
+                if (emission.ContainerUpdate != null
+                    && !QueueSynchronizedComponentUpdate(conn, conn.UnitContainerId, emission.ContainerUpdate, WritePlayerEntitySynch))
+                {
+                    QuarantineCommittedPersistenceSyncFailure(conn, "quest-reward-container", new InvalidOperationException("Failed to queue quest reward"));
+                    return;
+                }
             }
         }
     }

@@ -14,6 +14,51 @@ namespace DungeonRunners.Core
         Blocked
     }
 
+    // Keep the original edges. Removing one object must not reopen an overlapping
+    // object's footprint or mutate terrain shared by other instances.
+    internal sealed class RoomBlockers(PathMap terrain)
+    {
+        internal readonly HashSet<(int, int)> Permanent = new();
+        internal readonly HashSet<(int, int)> Gate = new();
+        private readonly Dictionary<(int, int, int), HashSet<(int, int)>> _chests = new();
+
+        internal HashSet<(int, int)> Chest(int x, int y, int z)
+        {
+            if (!_chests.TryGetValue((x, y, z), out var cells))
+                _chests.Add((x, y, z), cells = new());
+            return cells;
+        }
+
+        internal PathMap RemoveChest(PathMap current, (int, int, int) position)
+        {
+            if (!_chests.ContainsKey(position) || current.RemovedChests.Contains(position))
+                return null;
+            var removed = new HashSet<(int, int, int)>(current.RemovedChests) { position };
+            return Build(current.BossGateOpen, removed);
+        }
+
+        internal PathMap Build(bool gateOpen, IReadOnlySet<(int, int, int)> removed)
+        {
+            var blocked = new HashSet<(int, int)>(Permanent);
+            foreach (var (position, cells) in _chests)
+                if (!removed.Contains(position))
+                    blocked.UnionWith(cells);
+
+            var open = terrain.WithoutCells(blocked);
+            open.Blockers = this;
+            open.RemovedChests = removed;
+            if (Gate.Count == 0) return open;
+            open.BossGateOpen = true;
+            if (gateOpen) return open;
+
+            var closed = open.WithoutCells(Gate);
+            closed.Blockers = this;
+            closed.RemovedChests = removed;
+            closed.WithBossGateOpen = open;
+            return closed;
+        }
+    }
+
     public class PathNode
     {
         public int GridX;
@@ -60,6 +105,39 @@ namespace DungeonRunners.Core
         internal int NativeConnectedNodeCount => _nativeConnectedNodeCount;
 
         public int WalkableCount => _walkableCount;
+
+        internal RoomBlockers Blockers { get; set; }
+        internal IReadOnlySet<(int, int, int)> RemovedChests { get; set; }
+        internal bool BossGateOpen { get; set; }
+        internal PathMap WithBossGateOpen { get; set; }
+
+        // A placed object cuts edges in the existing terrain graph. Flooding from
+        // the entrance again would erase the room on the far side of the door.
+        internal PathMap WithoutCells(HashSet<(int x, int y)> cells)
+        {
+            var map = new PathMap { ZoneName = ZoneName };
+            map.SetFixedBounds(_worldOffsetFixedX, _worldOffsetFixedY, _minWorldFixedX, _maxWorldFixedX,
+                _minWorldFixedY, _maxWorldFixedY);
+            foreach (var (key, source) in _nodeGrid)
+            {
+                if (cells.Contains(key)) continue;
+                var node = new PathNode
+                {
+                    GridX = source.GridX, GridY = source.GridY, SolidFlag = source.SolidFlag,
+                    ConnectionFlags = source.ConnectionFlags, VisitedDirectionFlags = source.VisitedDirectionFlags
+                };
+                for (int i = 0; i < Directions.Length; i++)
+                {
+                    var (dx, dy) = Directions[i];
+                    if (cells.Contains((node.GridX + dx, node.GridY + dy))
+                        || (i % 2 != 0 && cells.Contains((node.GridX + dx, node.GridY))
+                            && cells.Contains((node.GridX, node.GridY + dy))))
+                        node.ConnectionFlags &= (byte)~(1 << i);
+                }
+                map.SetNodeFixed(node, source.WorldFixedX, source.WorldFixedY, source.HeightFixed);
+            }
+            return map;
+        }
 
         public static PathMap CreateEmptyFixed(string zoneName, int minFixedX, int maxFixedX, int minFixedY, int maxFixedY)
         {
@@ -154,13 +232,14 @@ namespace DungeonRunners.Core
             }
 
             using (var nodeReader = DungeonRunners.Database.GameDatabase.ExecuteReader(connection,
-                "SELECT gx, gy, wx, wy, h, c, s FROM cache.pathmap_nodes WHERE zone_name = @z ORDER BY id", ("@z", zoneName)))
+                "SELECT gx, gy, wx, wy, CAST(h * 256 AS INTEGER), c, s FROM cache.pathmap_nodes WHERE zone_name = @z ORDER BY id", ("@z", zoneName)))
             {
                 while (nodeReader.Read())
                 {
                     int worldFixedX = DungeonRunners.Database.GameDatabase.GetFixed8(nodeReader, "wx");
                     int worldFixedY = DungeonRunners.Database.GameDatabase.GetFixed8(nodeReader, "wy");
-                    int heightFixed = DungeonRunners.Database.GameDatabase.GetFixed8(nodeReader, "h");
+                    // Cached heights are world coordinates. Truncate at the fixed8 boundary.
+                    int heightFixed = nodeReader.GetInt32(4);
                     var node = new PathNode
                     {
                         GridX = nodeReader.GetInt32(0),

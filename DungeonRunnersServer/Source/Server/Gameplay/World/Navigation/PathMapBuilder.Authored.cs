@@ -18,7 +18,82 @@ namespace DungeonRunners.Utilities
                 return null;
             var cells = new[] { new MazeGenerator.MazeCell { TileType = world.Root.CanonicalPath } };
             WorldCollision.Instance.PrepareProceduralInstance(zoneName, zoneName, cells);
-            return Build(zoneName, cells, x, y, z, true);
+            return ApplyBossRoomBlockers(Build(zoneName, cells, x, y, z, true));
+        }
+
+        internal static PathMap ApplyBossRoomBlockers(PathMap terrain)
+        {
+            if (terrain == null) return null;
+            var world = AuthoredWorldLayout.FindWorld(terrain.ZoneName);
+            if (world == null || world.Generated || !world.Entities.Any(AuthoredWorldLayout.IsBossGate)) return terrain;
+
+            var layout = new RoomBlockers(terrain);
+            foreach (GCNode entity in world.Entities)
+            {
+                if (!AuthoredWorldLayout.TryPosition(entity, out int x, out int y, out int z)
+                    || !AuthoredEntityCollision.TryResolve(entity, out var bounds))
+                    continue;
+
+                var cells = AuthoredWorldLayout.IsBossGate(entity) ? layout.Gate
+                    : AuthoredWorldLayout.IsBossChest(entity) ? layout.Chest(x, y, z)
+                    : layout.Permanent;
+                int heading = entity.GetFixed32("Heading", 0);
+                CollectBlockedCells(terrain, cells, bounds, x, y, z, heading);
+            }
+
+            return layout.Build(false, new HashSet<(int, int, int)>());
+        }
+
+        // A generated room chooses its loot after building the terrain. Attach only
+        // the placements in this snapshot, preserving the terrain for later removal.
+        internal static PathMap ApplyGeneratedLootBlockers(PathMap terrain, IEnumerable<WorldEntityData> entities)
+        {
+            RoomBlockers layout = null;
+            foreach (var entity in entities)
+            {
+                if (!entity.IsChest || string.IsNullOrEmpty(entity.GCType)
+                    || !AuthoredEntityCollision.TryResolve(GCDatabase.Instance.GetNode(entity.GCType), out var bounds))
+                    continue;
+
+                layout ??= new RoomBlockers(terrain);
+                var cells = layout.Chest(entity.PosFixedX, entity.PosFixedY, entity.PosFixedZ);
+                CollectBlockedCells(terrain, cells, bounds, entity.PosFixedX, entity.PosFixedY, entity.PosFixedZ, entity.HeadingFixed);
+            }
+            return layout?.Build(false, new HashSet<(int, int, int)>()) ?? terrain;
+        }
+
+        private static void CollectBlockedCells(PathMap terrain, HashSet<(int x, int y)> cells,
+            AuthoredEntityCollision bounds, int x, int y, int z, int heading)
+        {
+            // PathMap::Invalidate converts both corners to grid coordinates.
+            // A lower edge on a cell boundary never invalidates the preceding cell.
+            int angle = NativeZRotateTableIndex(heading);
+            int cos = Combat.UnitMover.ZRotateCosFixed(angle), sin = Combat.UnitMover.ZRotateSinFixed(angle);
+            int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+            foreach (var corner in new[] { (bounds.MinX, bounds.MinY), (bounds.MinX, bounds.MaxY),
+                (bounds.MaxX, bounds.MinY), (bounds.MaxX, bounds.MaxY) })
+            {
+                RotateFixed(corner.Item1, corner.Item2, cos, sin, out int rx, out int ry);
+                minX = Math.Min(minX, rx); minY = Math.Min(minY, ry);
+                maxX = Math.Max(maxX, rx); maxY = Math.Max(maxY, ry);
+            }
+            var (left, bottom) = terrain.WorldToGridFixed(x + minX, y + minY);
+            var (right, top) = terrain.WorldToGridFixed(x + maxX, y + maxY);
+            for (int gx = left; gx <= right; gx++)
+            for (int gy = bottom; gy <= top; gy++)
+            {
+                var node = terrain.GetNodeAt(gx, gy);
+                if (node == null || !node.IsWalkable || node.HeightFixed - z > bounds.MaxZ
+                    || node.HeightFixed - z + NativeCollisionHeightFixed < bounds.MinZ) continue;
+                int dx = node.WorldFixedX - x, dy = node.WorldFixedY - y;
+                AuthoredEntityCollision.ToLocalFixed(dx - NativeCollisionHalfExtentFixed,
+                    dy - NativeCollisionHalfExtentFixed, heading, out int x0, out int y0);
+                AuthoredEntityCollision.ToLocalFixed(dx + NativeCollisionHalfExtentFixed,
+                    dy + NativeCollisionHalfExtentFixed, heading, out int x1, out int y1);
+                if (Math.Min(x0, x1) <= bounds.MaxX && Math.Max(x0, x1) >= bounds.MinX
+                    && Math.Min(y0, y1) <= bounds.MaxY && Math.Max(y0, y1) >= bounds.MinY)
+                    cells.Add((gx, gy));
+            }
         }
 
         private static bool TryComputeAuthoredWorldBoundsFixed(

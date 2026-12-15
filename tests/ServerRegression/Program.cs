@@ -3,9 +3,11 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using DungeonRunners.Combat;
+using DungeonRunners.Combat.Behavior;
 using DungeonRunners.Core;
 using DungeonRunners.Gameplay;
 using DungeonRunners.Networking;
+using DungeonRunners.Networking.EntitySynchInfo;
 using DungeonRunners.Runtime;
 
 if (args is ["--catalog", var serverRoot])
@@ -56,6 +58,41 @@ static void MonsterCooldown()
     skill.AdvanceCooldown(1388);
     skill.StartCooldown();
     Check(!skill.AdvanceCooldown(1388) && skill.CooldownRemainingTicks == 300, "Cast after child updated twice");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_activeMonsters")]
+static extern ref Dictionary<uint, Monster> Monsters(CombatRuntime runtime);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "IsMonsterBehaviorAssistSourceValid")]
+static extern bool HasAssistSource(CombatRuntime runtime, Monster listener, uint sourceId);
+
+static void ShoutBeforeDeath()
+{
+    var runtime = new CombatRuntime();
+    var listener = new Monster { EntityId = 32928, InstanceKey = "forest", BehaviorAssistSourceEntityId = 32940 };
+    var caller = new Monster
+    {
+        EntityId = 32940, InstanceKey = "forest",
+        Behavior = new DungeonRunners.Combat.Behavior.MonsterBehavior2()
+    };
+    Monsters(runtime)[caller.EntityId] = caller;
+    Check(HasAssistSource(runtime, listener, caller.EntityId), "Living caller was not visible");
+    // The listener updates after the player kills the caller, one tick after the alert.
+    caller.IsAlive = false;
+    caller.DeathLifecycleActive = true;
+    caller.StockUnitState = 8;
+    Check(HasAssistSource(runtime, listener, caller.EntityId), "A lethal hit discarded an already delivered alert");
+    Check(!runtime.CanReceiveMonsterShout(caller, 8130), "A dead caller could take a new alert");
+    listener.BehaviorAssistSourceEntityId = 0;
+    Check(!HasAssistSource(runtime, listener, caller.EntityId), "New alert came from a dead caller");
+    listener.BehaviorAssistSourceEntityId = caller.EntityId;
+    caller.InstanceKey = "other";
+    Check(!HasAssistSource(runtime, listener, caller.EntityId), "Alert crossed a room boundary");
+    caller.InstanceKey = "forest";
+    caller.DeathRemoveSent = true;
+    Check(!HasAssistSource(runtime, listener, caller.EntityId), "Removed caller still visible");
+    Monsters(runtime).Remove(caller.EntityId);
+    Check(!HasAssistSource(runtime, listener, caller.EntityId), "Unregistered caller still visible");
 }
 
 static void MonsterShoutAdmission()
@@ -165,13 +202,205 @@ static void ConsecutiveCharges()
         if (tick == 10685) Charge(49);
     }
     Check(conn.Knockback.AdvanceRecovery(), "First charge did not finish");
+    Check(!conn.Knockback.BlocksActions, "An interrupt started before its packet arrived");
     conn.MessageQueue.DequeueAll();
-    Check(conn.Knockback.Starting, "Lost the second charge during recovery");
+    Check(conn.Knockback.Starting, "An interrupt delivered after recovery did not start");
     for (int tick = 10688; tick <= 10693; ++tick)
         Check(conn.Knockback.TryStep(0, 0, out int x, out int y) && x < 0 && y > 0, "Second charge direction");
     for (int tick = 10694; tick < 10725; ++tick)
         Check(!conn.Knockback.AdvanceRecovery() && conn.Knockback.BlocksActions, "Ranged attack started during second charge");
     Check(conn.Knockback.AdvanceRecovery() && !conn.Knockback.BlocksActions, "Second charge did not release");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "QueuePendingUseTargetBehaviorAction")]
+static extern void QueueMonsterTarget(GameServer server, RRConnection conn, ushort componentId,
+    byte responseId, byte manipulatorId, byte useFlags, ushort targetId, Monster monster);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "QueueTargetSkillUse")]
+static extern bool QueueTargetCast(GameServer server, RRConnection conn, PlayerState player, Monster target,
+    SpellData skill, byte manipulator, byte flags, ushort component, string source, bool behaviorChild);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InterruptTargetForKnockback")]
+static extern void KnockbackInterrupt(GameServer server, RRConnection conn, uint tick);
+
+static void InterruptedSelfCast()
+{
+    var server = new GameServer();
+    var fighter = new RRConnection(1, null, null) { UnitBehaviorId = 1021, RuntimeInstanceKey = "forest" };
+    var second = new RRConnection(2, null, null) { UnitBehaviorId = 1101, RuntimeInstanceKey = "forest" };
+    var state = server.GetPlayerState("1");
+    var stomp = new SpellData { SkillId = "skills.generic.Stomp", CooldownF32 = 20 << 8 };
+    uint now = SimulationClock.SimulationTick;
+    var field = typeof(GameServer).GetField("_pendingAoECasts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    var queue = (System.Collections.IList)field.GetValue(server)!;
+    Type entry = field.FieldType.GetGenericArguments()[0];
+    void Queue(RRConnection conn)
+    {
+        object item = Activator.CreateInstance(entry)!;
+        void Set(string key, object value) => entry.GetField(key)!.SetValue(item, value);
+        Set("Conn", conn);
+        Set("State", server.GetPlayerState(conn.ConnId.ToString()));
+        Set("Spell", stomp);
+        Set("SkillLevel", 1);
+        Set("ComponentId", (ushort)conn.UnitBehaviorId);
+        Set("SlotId", (byte)100);
+        Set("SkillUseCommitted", true);
+        Set("InstanceKey", "forest");
+        Set("CastTick", now);
+        Set("DueTick", now + 13);
+        queue.Add(item);
+    }
+    var late = new RRConnection(3, null, null) { UnitBehaviorId = 1201, RuntimeInstanceKey = "forest" };
+    Queue(fighter);
+    Queue(second);
+    SkillDeadlines(server)["1:1021:100"] = now + 35;
+    SkillDeadlines(server)["2:1101:100"] = now + 35;
+    state.SetCurrentMana(25220, "test");
+    uint mana = state.CurrentManaWire;
+    KnockbackInterrupt(server, fighter, now + 1);
+    Check(queue.Count == 1 && ReferenceEquals(entry.GetField("Conn")!.GetValue(queue[0]), second),
+        "Knockback did not cancel exactly the interrupted Stomp");
+    Check(!SkillDeadlines(server).ContainsKey("1:1021:100") && SkillDeadlines(server).ContainsKey("2:1101:100")
+        && state.CurrentManaWire == mana, "Interrupted skill kept the action busy or changed committed mana");
+    var writer = new DungeonRunners.Utilities.LEWriter();
+    server.WriteActiveSkillManipulatorChild(writer, fighter, stomp.SkillId, 100, 1);
+    Check(writer.ToArray() is [.., 1, 88, 2], "Interrupted Stomp did not start its 600 tick cooldown");
+    KnockbackInterrupt(server, second, now + 13);
+    Check(queue.Count == 0, "An interrupt before the skill child on its trigger tick did not stop the cast");
+    Queue(late);
+    KnockbackInterrupt(server, late, now + 14);
+    Check(queue.Count == 1, "Late knockback recalled an already released effect");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "QueuePendingSelfSpellEffect")]
+static extern void QueueSelfEffect(GameServer server, RRConnection conn, PlayerState state,
+    SpellData skill, SpellModifierData modifier, ushort component, byte slot, int level, uint due);
+
+static void InterruptedSelfModifier()
+{
+    var server = new GameServer();
+    var owner = new RRConnection(1, null, null) { UnitBehaviorId = 1021, RuntimeInstanceKey = "forest" };
+    var other = new RRConnection(2, null, null) { UnitBehaviorId = 1101, RuntimeInstanceKey = "forest" };
+    var skill = new SpellData { SkillId = "test.resistance", CooldownF32 = 12 << 8 };
+    var modifier = new SpellModifierData();
+    uint tick = SimulationClock.SimulationTick;
+    QueueSelfEffect(server, owner, server.GetPlayerState("1"), skill, modifier, 1021, 102, 1, tick + 10);
+    QueueSelfEffect(server, other, server.GetPlayerState("2"), skill, modifier, 1101, 102, 1, tick + 10);
+    var effects = (System.Collections.ICollection)typeof(GameServer)
+        .GetField("_pendingSelfSpellEffects", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(server)!;
+    SkillDeadlines(server)["1:1021:102"] = tick + 15;
+    SkillDeadlines(server)["1:1021:100"] = tick + 12;
+    KnockbackInterrupt(server, owner, tick + 2);
+    KnockbackInterrupt(server, owner, tick + 3);
+    Check(effects.Count == 1 && !SkillDeadlines(server).ContainsKey("1:1021:102")
+        && SkillDeadlines(server).ContainsKey("1:1021:100"), "A second interrupt changed an unrelated skill");
+    KnockbackInterrupt(server, other, tick + 11);
+    Check(effects.Count == 1, "Late interrupt removed a released self modifier");
+}
+
+static void InterruptedTargetCast()
+{
+    var server = new GameServer();
+    var effect = new SpellEffectNodeData { Family = "SpellDamageEffect", ChanceF32 = 25600 };
+    var skill = new SpellData
+    {
+        SkillId = "test.chain", TargetType = "ENEMY", EffectRoot = effect, OrderedEffects = [effect],
+        AnimationTriggerFrames = 5, PlayerEffects = new PlayerEffectPlan(PlayerEffectKind.Chain)
+    };
+    var target = new Monster { EntityId = 33468 };
+    RRConnection Cast(int id)
+    {
+        var conn = new RRConnection(id, null, null)
+        {
+            LoginName = $"tester{id}", IsSpawned = true, RuntimeInstanceKey = "forest",
+            Avatar = new DungeonRunners.Data.GCObject { Id = (ushort)(1018 + id) },
+            UnitBehaviorId = 1049, HasActiveUseTarget = true, ActiveUseTargetId = 33468, ActiveUseTargetFlags = 100,
+            ActiveUseTargetComponentId = 1049
+        };
+        Check(QueueTargetCast(server, conn, server.GetPlayerState(id.ToString()), target, skill, 100, 100, 1049,
+            "UseTarget", false), "Failed to queue targeted cast");
+        return conn;
+    }
+    var caster = Cast(1);
+    var other = Cast(2);
+    var queue = (System.Collections.ICollection)typeof(GameServer)
+        .GetField("_pendingSpells", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(server)!;
+    Check(queue.Count == 2, "Expected two independent casts");
+    uint tick = SimulationClock.SimulationTick;
+    KnockbackInterrupt(server, caster, tick + 1);
+    Check(!caster.HasActiveUseTarget && other.HasActiveUseTarget && queue.Count == 1,
+        "An interrupted skill fired during knockback or cancelled another player's spell");
+    KnockbackInterrupt(server, other, tick + 6);
+    Check(!other.HasActiveUseTarget && queue.Count == 1, "A knockback after release recalled an effect");
+}
+
+static void StaleTargetAfterCharge()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null);
+    var old = new Monster { EntityId = 33202 };
+    var next = new Monster { EntityId = 33208 };
+    conn.Knockback.Schedule(33, 90);
+    for (int step = 0; step < 6; step++)
+        Check(conn.Knockback.TryStep(0, 0, out _, out _), "Missing initial displacement");
+    for (int tick = 0; tick < 32; tick++)
+        conn.Knockback.AdvanceRecovery();
+    conn.Knockback.Schedule(33, 90);
+    QueueMonsterTarget(server, conn, 1017, 1, 10, 10, 33202, old);
+    Check(!conn.HasPendingUseTargetAction, "A pre-interrupt attack must not start a chase after recovery");
+    QueueMonsterTarget(server, conn, 1017, 2, 11, 100, 33208, next);
+    conn.Knockback.Schedule(220, 90);
+    QueueMonsterTarget(server, conn, 1017, 1, 10, 10, 33202, old);
+    Check(conn.HasPendingUseTargetAction && conn.PendingUseTargetActionId == 33208 && conn.PendingUseTargetResponseId == 2,
+        "An obsolete response displaced the new spell during recovery");
+}
+
+static void RetargetDuringKnockback()
+{
+    var conn = new RRConnection(1, null, null);
+    var target = new Monster { EntityId = 32999 };
+    conn.Knockback.Schedule(235, 90);
+    for (int step = 0; step < 6; step++)
+    {
+        if (step == 2) conn.Knockback.Schedule(244, 90);
+        Check(conn.Knockback.TryStep(0, 0, out int dx, out int dy) && dx > 0 && dy < 0,
+            "The original displacement must finish");
+    }
+    for (int tick = 1; tick <= 32; tick++)
+    {
+        if (tick == 17) QueueMonsterTarget(new GameServer(), conn, 1054, 1, 2, 10, 32999, target);
+        Check(conn.Knockback.BlocksActions && conn.Knockback.AdvanceRecovery() == (tick == 32),
+            "Retargeting must preserve the current recovery");
+    }
+    Check(!conn.Knockback.BlocksActions && conn.HasPendingUseTargetAction && conn.PendingUseTargetActionId == 32999,
+        "The earlier overlapping impact displaced the newer attack");
+}
+
+static void HitDuringPendingAttack()
+{
+    var conn = new RRConnection(1, null, null)
+    {
+        IsSpawned = true, RuntimeInstanceKey = "forest_inst2", Avatar = new DungeonRunners.Data.GCObject { Id = 986 }
+    };
+    var target = new Monster { EntityId = 33150 };
+    conn.Knockback.Schedule(180, 90);
+    for (int tick = 3965; tick <= 3970; tick++)
+        Check(conn.Knockback.TryStep(0, 0, out _, out _), "First impact stopped early");
+    int writes = 0;
+    for (int tick = 3971; tick <= 4002; tick++)
+    {
+        if (tick == 3988) QueueMonsterTarget(new GameServer(), conn, 1017, 1, 1, 10, 33150, target);
+        if (tick == 3990)
+        {
+            var action = new CombatRuntime.PlayerStunActionResolved { ActionClassId = 0x0A, HeadingWire = 178, StrengthWire = 90 };
+            Check(GameServer.QueuePlayerStunAction(conn, 1017, action, () => { writes++; return [0x35, 0xf9, 3, 4, 10]; }),
+                "Second impact must still be sent");
+        }
+        if (tick == 3992) conn.MessageQueue.DequeueAll();
+        Check(conn.Knockback.BlocksActions && conn.Knockback.AdvanceRecovery() == (tick == 4002), "First recovery changed");
+    }
+    Check(writes == 1 && !conn.Knockback.BlocksActions && conn.HasPendingUseTargetAction && conn.PendingUseTargetActionId == 33150,
+        "An interrupt rejected both locally and on receipt displaced the pending attack");
 }
 
 static void OverlappingKnockback()
@@ -205,12 +434,8 @@ static void OverlappingKnockback()
     Check(x == 106676 && y == -299303 && !conn.Knockback.Active, $"Second impact redirected or extended knockback at {x},{y}");
     for (int tick = 11976; tick < 12007; tick++)
         Check(conn.Knockback.BlocksActions && !conn.Knockback.AdvanceRecovery(), "Attack promoted during recovery");
-    Check(conn.Knockback.AdvanceRecovery() && conn.Knockback.Starting, "Pending impact did not take the released slot");
-    for (int step = 0; step < 6; ++step)
-        Check(conn.Knockback.TryStep(0, 0, out int dx, out int dy) && dx == -765 && dy == 51,
-            "Queued impact lost its heading or strength");
-    for (int tick = 0; tick < 32; ++tick) conn.Knockback.AdvanceRecovery();
-    Check(!conn.Knockback.BlocksActions, "Knockback did not release its action slot");
+    Check(conn.Knockback.AdvanceRecovery() && !conn.Knockback.BlocksActions,
+        "An interrupt received while locked must not replay after recovery");
     Hit(90);
     Check(conn.Knockback.TryStep(x, y, out x, out y) && x == 105908, "Next independent impact was ignored");
 }
@@ -421,6 +646,107 @@ static void GnomeGoldDuringRegeneration()
     Check(GameServer.QueueBlingGoldUpdate(conn, 10, WriteSync), "Second collection failed");
     conn.RuntimeInstanceKey = "town";
     Check(conn.MessageQueue.DequeueAll().Count == 0 && writes == 1, "Gold update crossed a room boundary");
+}
+
+static void ModifierDuringCombat()
+{
+    var conn = new RRConnection(1, null, null)
+    {
+        IsSpawned = true, RuntimeInstanceKey = "hall", Avatar = new DungeonRunners.Data.GCObject { Id = 996 },
+        ModifiersId = 1025
+    };
+    var effect = new CombatRuntime.PlayerModifierNetworkEvent
+    {
+        Add = true, GCType = "Demo", ModifierId = 7, Level = 1, PowerLevel = 2, DurationTicks = 60
+    };
+    uint hp = 188730;
+    int writes = 0;
+    bool Schedule(byte subtype) => GameServer.QueuePlayerModifierUpdate(conn, 1025, effect, () =>
+    {
+        writes++;
+        return new ResolvedEntitySynchInfo(EntitySynchInfoPayload.FromHP(hp), 996, 1025, subtype, "test", "modifier");
+    });
+    Check(Schedule(0), "Modifier add rejected");
+    effect.Add = false;
+    effect.DurationTicks = 0;
+    Check(Schedule(1) && writes == 0, "Modifier sampled HP before the outgoing frame");
+    hp += 3 * 630;
+    hp -= 11545;
+    var messages = conn.MessageQueue.DequeueAll().ToArray();
+    byte[] add = [0x35, 1, 4, 0, 0xff, .."Demo"u8, 0, 7, 0, 0, 0, 1, 2, 0, 0, 0, 60, 0, 0, 0, 0, 2, ..BitConverter.GetBytes(hp)];
+    byte[] remove = [0x35, 1, 4, 1, 7, 0, 0, 0, 2, ..BitConverter.GetBytes(hp)];
+    Check(writes == 2 && messages.Length == 2 && messages[0].SequenceEqual(add) && messages[1].SequenceEqual(remove),
+        "Modifier order, duration or HP changed during simultaneous damage and regeneration");
+    Check(Schedule(1), "Modifier removal rejected");
+    conn.RuntimeInstanceKey = "town";
+    Check(conn.MessageQueue.DequeueAll().Count == 0 && writes == 2, "Modifier crossed the portal");
+}
+
+static void QuestRewardDuringRegeneration()
+{
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, RuntimeInstanceKey = "hall",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 1354 }, UnitContainerId = 1373, ModifiersId = 1383
+    };
+    uint hp = 172301;
+    int writes = 0;
+    bool WriteSync(RRConnection owner, DungeonRunners.Utilities.LEWriter writer)
+    {
+        writes++;
+        writer.WriteByte(2);
+        writer.WriteUInt32(hp);
+        return true;
+    }
+    byte[] gold = [0x20, 0xee, 2, 0, 0, 0, 0, 0, 0, 0, 1];
+    byte[] modifier = [0x00, 0xff, 0x71];
+    byte[] stack = [0x22, 3, 0, 0, 0, 5];
+    Check(GameServer.QueueSynchronizedComponentUpdate(conn, 1373, gold, WriteSync)
+        && GameServer.QueueSynchronizedComponentUpdate(conn, 1383, modifier, WriteSync)
+        && GameServer.QueueSynchronizedComponentUpdate(conn, 1373, stack, WriteSync)
+        && writes == 0, "Quest reward captured HP during turn-in");
+    hp += 119;
+    var messages = conn.MessageQueue.DequeueAll().ToArray();
+    byte[] Expected(ushort id, byte[] payload) => [0x35, ..BitConverter.GetBytes(id), ..payload, 2, ..BitConverter.GetBytes(hp)];
+    Check(writes == 3 && messages.Length == 3 && messages[0].SequenceEqual(Expected(1373, gold))
+        && messages[1].SequenceEqual(Expected(1383, modifier)) && messages[2].SequenceEqual(Expected(1373, stack)),
+        "Committed rewards changed order or used an earlier regeneration tick");
+    Check(GameServer.QueueSynchronizedComponentUpdate(conn, 1373, gold, WriteSync), "Next reward rejected");
+    conn.Avatar = new DungeonRunners.Data.GCObject { Id = 1355 };
+    Check(conn.MessageQueue.DequeueAll().Count == 0 && writes == 3, "Reward crossed an avatar change");
+}
+
+static void FullInventoryPickupFacing()
+{
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, RuntimeInstanceKey = "forest",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 1275 }, UnitBehaviorId = 1306,
+        OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode, UnitFollowClientClientControlEnabled = true,
+        PlayerPosFixedX = 61353, PlayerPosFixedY = 143390, PlayerHeadingFixed = 51 << 8
+    };
+    var server = new GameServer();
+    Registry(server).Add(conn);
+    int writes = 0;
+    bool WriteSync(RRConnection owner, DungeonRunners.Utilities.LEWriter writer)
+    {
+        writes++;
+        writer.WriteByte(2);
+        writer.WriteUInt32(283648);
+        return true;
+    }
+    Check(server.QueueFullInventoryActivation(conn, 1306, 49169, 0, 2, 67774, 143216, WriteSync) && writes == 0,
+        "Rejected pickup must still queue the activation");
+    var messages = conn.MessageQueue.DequeueAll();
+    byte[] expected = [0x35, 0x1A, 5, 1, 0, 6, 2, 0x11, 0xC0, 2, ..BitConverter.GetBytes(283648)];
+    Check(writes == 1 && messages.Single().SequenceEqual(expected),
+        "A full inventory must leave the drop in the world and send one activation");
+    QueueInputs(server, conn, messages, 11068, 1);
+    ApplyInputs(server, 11068);
+    Check(conn.OwnerAckFollowClientHeadingFixed == (268 << 8)
+        && conn.UnitFollowClientHeadingFixed == (268 << 8)
+        && conn.UnitFollowClientPosFixedX == 61353 && conn.UnitFollowClientPosFixedY == 143390,
+        "Rejected pickup did not face the item before the next movement");
 }
 
 static void PickupDuringRegeneration()
@@ -676,6 +1002,675 @@ static extern void ApplyInputs(GameServer server, uint tick);
 [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "StopLogicalFollowClientForUseTarget")]
 static extern void StopForCast(GameServer server, RRConnection conn);
 
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AdvanceActionMirroredMoveToPoint")]
+static extern bool AdvanceApproach(GameServer server, RRConnection conn, PathMap map, int speed,
+    int arrival, bool sendMovement, bool initialHeadingOnly);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "EndFailedTargetApproach")]
+static extern void EndApproach(GameServer server, RRConnection conn, string reason);
+
+static void ChaseBeforeUpdate()
+{
+    var conn = new RRConnection(1, null, null)
+    {
+        UseTargetMovingMoverActive = true, UseTargetMovingMoverStarted = true,
+        UseTargetMovingPathRequestId = 11, UseTargetMovingPathRequestTick = 9088,
+        UseTargetMovingBeforeUpdateTick = 9088
+    };
+    for (uint tick = 9088; tick <= 9117; tick++)
+    {
+        Check(GameServer.AdvanceTargetRetargetTimer(conn, tick) == (tick == 9102 || tick == 9117),
+            $"Direct chase refreshed at the wrong time at tick {tick}");
+        conn.UseTargetMovingPathRequestId = -1;
+    }
+}
+
+static void ChaseMovingBoss()
+{
+    var server = new GameServer();
+    var map = PathMap.CreateEmptyFixed("lair", 300 << 8, 400 << 8, -1200 << 8, -1100 << 8);
+    map.SetNodeFixed(new PathNode { GridX = 6, GridY = 2 }, 365 << 8, -1175 << 8, 40 << 8);
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, HasActiveUseTarget = true, ActiveUseTargetFlags = 10,
+        UseTargetMovingActive = true, UseTargetMovingActionMirrored = true, UseTargetMovingMoverStarted = true,
+        UseTargetMovingHasFixedState = true, UseTargetMovingMoverActive = true, UseTargetMovingHeadingFixed = 2048,
+        UseTargetMovingPathRequestTick = 17919, UseTargetMovingPathRequestId = 94,
+        UseTargetMovingFixedX = 93779, UseTargetMovingFixedY = -300511, UseTargetMovingFixedZ = 10239,
+        OwnerUnitBehaviorMoverMode = UnitMover.MoveToPointMode, UnitFollowClientMoverMode = UnitMover.MoveToPointMode
+    };
+    conn.UseTargetMovingPathFixed.Add((93732, -300195));
+    for (uint tick = 17919; tick <= 17933; tick++)
+    {
+        Check(!GameServer.AdvanceTargetRetargetTimer(conn, tick), $"Replaced the chase before arrival at tick {tick}");
+        conn.UseTargetMovingPathRequestId = -1;
+    }
+    Check(AdvanceApproach(server, conn, map, 486, 600, false, false) && !conn.UseTargetMovingMoverActive
+        && conn.UseTargetMovingFixedX == 93732 && conn.UseTargetMovingFixedY == -300196,
+        $"Missed final chase step at {conn.UseTargetMovingFixedX},{conn.UseTargetMovingFixedY}");
+    Check(GameServer.AdvanceTargetRetargetTimer(conn, 17934) && conn.UseTargetMovingRetargetCountdown == 15,
+        "Expired chase skipped the moving target check");
+    conn.UseTargetMovingMoverActive = true;
+    for (uint tick = 17935; tick <= 17949; tick++)
+        Check(GameServer.AdvanceTargetRetargetTimer(conn, tick) == (tick == 17949), "Follow-up cadence changed");
+}
+
+static void BlockedTargetApproach()
+{
+    var server = new GameServer();
+    var map = PathMap.CreateEmptyFixed("corner", 0, 40 << 8, 0, 40 << 8);
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, HasActiveUseTarget = true, ActiveUseTargetFlags = 10,
+        UseTargetMovingActive = true, UseTargetMovingActionMirrored = true,
+        UseTargetMovingHasFixedState = true, UseTargetMovingMoverActive = true,
+        UseTargetMovingMoverStarted = true, UseTargetMovingFixedX = 5120, UseTargetMovingFixedY = 5120,
+        UnitFollowClientClientControlEnabled = true, OwnerUnitBehaviorMoverMode = UnitMover.MoveToPointMode,
+        UnitFollowClientMoverMode = UnitMover.MoveToPointMode, MovementGeneration = 47
+    };
+    // A final waypoint can coincide with the current position while the target is behind a wall.
+    conn.UseTargetMovingPathFixed.Add((5120, 5120));
+    Check(AdvanceApproach(server, conn, map, 486, 600, false, false) && !conn.UseTargetMovingMoverActive,
+        "An exhausted approach path stayed active");
+    Check(conn.OwnerUnitBehaviorMoverMode == UnitMover.StoppedMode &&
+        conn.UnitFollowClientMoverMode == UnitMover.StoppedMode && !conn.UnitFollowClientMovingThisFrame,
+        "Monsters must see a stopped blocker on the last waypoint");
+    EndApproach(server, conn, "state2-mover-stopped");
+    Check(!conn.HasActiveUseTarget && !conn.UseTargetMovingActive &&
+        conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode &&
+        conn.UnitFollowClientMoverMode == UnitMover.FollowClientMode && conn.MovementGeneration == 47,
+        "A failed melee approach must return movement control without another stop");
+    StopForCast(server, conn);
+    Check(conn.MovementGeneration == 48, "The next target reused the failed approach generation");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "DoActionLocal")]
+static extern bool StartLocal(MonsterBehavior2 behavior, IMonsterBehaviorContext context, MonsterBehavior2.ActionSlot action);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TerminateAllActionsLocal")]
+static extern void EndLocal(MonsterBehavior2 behavior, IMonsterBehaviorContext context, bool force);
+
+static void InterruptedMonsterApproach()
+{
+    var context = DispatchProxy.Create<IMonsterBehaviorContext, ApproachContext>();
+    var behavior = new MonsterBehavior2();
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.UseTarget) && behavior.UseTargetActive,
+        "Expected an active charge approach");
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.SearchForAttack) &&
+        behavior.UseTargetActive && behavior.PendingAction == MonsterBehavior2.ActionSlot.SearchForAttack,
+        "Ordinary replacement should request a deferred shutdown");
+    EndLocal(behavior, context, false);
+    Check(!behavior.HasCurrentAction && behavior.PendingAction == MonsterBehavior2.ActionSlot.None &&
+        behavior.AlternateAction == MonsterBehavior2.ActionSlot.UseTarget,
+        "Threat transition left an unlocked skill active");
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.AttackTarget2) &&
+        behavior.AttackTarget2Active && behavior.PendingAction == MonsterBehavior2.ActionSlot.None,
+        "The new attack must start during the same state transition");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AdvancePlayerUseTargetActionSlot")]
+static extern void AdvanceTargetSlot(GameServer server, uint entityId, uint tick);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AdvanceOwnerAckFollowClientQueue")]
+static extern void AdvanceOwnerQueue(GameServer server, uint entityId, uint tick);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AdvanceUnitFollowClientQueue")]
+static extern void AdvanceUnitQueue(GameServer server, uint entityId, uint tick);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "UpdateUseTargetActionFacingFromOwnerAck")]
+static extern bool FaceCastTarget(GameServer server, RRConnection conn, int x, int y, bool ownsFacing);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "StartActiveSkillCooldown")]
+static extern ushort StartSkillCooldown(GameServer server, RRConnection conn, ushort component, byte slot,
+    SpellData skill, PlayerState state, int level, bool afterSkillsChild);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "WriteClientControlUpdate")]
+static extern bool WriteDeathControl(GameServer server, RRConnection conn, DungeonRunners.Utilities.LEWriter writer,
+    ushort componentId, bool followClient, string packetName, uint? hpWire);
+
+static void DeathControlPayload()
+{
+    var server = new GameServer();
+    var owner = new RRConnection(1, null, null) { UnitBehaviorId = 1089, RuntimeInstanceKey = "forest" };
+    var writer = new DungeonRunners.Utilities.LEWriter();
+    Check(WriteDeathControl(server, owner, writer, 1089, false, "PLAYER-DEATH-CONTROL", 0), "Death control dropped");
+    Check(writer.ToArray().AsSpan().SequenceEqual(new byte[] { 0x35, 0x41, 0x04, 0x64, 0, 0x02, 0, 0, 0, 0 }),
+        "Death control must release control and carry zero HP");
+}
+
+static void ActiveSkillZoneCooldown()
+{
+    var server = new GameServer();
+    var owner = new RRConnection(1, null, null) { UnitBehaviorId = 1703 };
+    var other = new RRConnection(2, null, null);
+    var stomp = new SpellData { SkillId = "skills.generic.Stomp", CooldownF32 = 20 << 8 };
+    byte[] Init(RRConnection conn, string skill = "skills.generic.stomp")
+    {
+        var writer = new DungeonRunners.Utilities.LEWriter();
+        server.WriteActiveSkillManipulatorChild(writer, conn, skill, 101, 1);
+        return writer.ToArray();
+    }
+    byte[] ready = Init(owner);
+    Check(ready.Length == 11 && ready[^1] == 0, "Ready skill has unexpected init flags");
+    Check(StartSkillCooldown(server, owner, (ushort)owner.UnitBehaviorId, 100, stomp, server.GetPlayerState("1"), 1, true) == 600,
+        "Expected twenty second cooldown");
+    for (int i = 0; i < 433; i++) SimulationClock.Advance();
+    owner.UnitBehaviorId = 1740;
+    byte[] restored = Init(owner);
+    Check(restored.Length == ready.Length + 2 && restored.AsSpan(0, ready.Length - 1).SequenceEqual(ready.AsSpan(0, ready.Length - 1))
+        && restored[^3] == 1 && restored[^2] == 168 && restored[^1] == 0, "Cooldown lost on zone entry");
+    Check(Init(other).SequenceEqual(ready) && Init(owner, "skills.generic.other")[^1] == 0, "Cooldown leaked to another player or skill");
+    Check(Init(owner).SequenceEqual(restored), "Serializing a skill consumed its cooldown");
+    for (int i = 0; i < 168; i++) SimulationClock.Advance();
+    Check(Init(owner).SequenceEqual(ready), "Expired cooldown retained in zone init");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_players")]
+static extern ref Dictionary<uint, CombatPlayer> CombatPlayers(CombatRuntime runtime);
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_activeCycles")]
+static extern ref Dictionary<string, WeaponUseState> WeaponCycles(WeaponUseRuntime runtime);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TickUseTargetMoving")]
+static extern void TickTarget(GameServer server, uint entityId, uint tick);
+
+static void WithActiveAttack(ushort hero, ushort target, Action<GameServer, RRConnection, Monster, WeaponUseState> update)
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, Avatar = new DungeonRunners.Data.GCObject { Id = hero },
+        HasActiveUseTarget = true, ActiveUseTargetId = target, ActiveUseTargetFlags = 10,
+        ActiveUseTargetInitUsePassed = true, ActiveUseTargetStartedWeaponUse = true,
+        UseTargetMovingActive = true, UseTargetMovingActionMirrored = true, UseTargetMovingUsing = true,
+        UseTargetMovingEntityId = target, HasOwnerAckFollowClientPosition = true,
+        HasUnitFollowClientPosition = true, UnitFollowClientClientControlEnabled = true,
+        OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode, UnitFollowClientMoverMode = UnitMover.FollowClientMode
+    };
+    Registry(server).Add(conn);
+    server.GetPlayerState("1").AvatarHP = 283648;
+    var monster = new Monster { EntityId = target, AggroTriggered = true };
+    var cycle = new WeaponUseState { Monster = monster, Connection = conn, IsActive = true };
+    var actors = CombatPlayers(CombatRuntime.Instance);
+    var monsters = Monsters(CombatRuntime.Instance);
+    var cycles = WeaponCycles(WeaponUseRuntime.Instance);
+    Check(!actors.ContainsKey(hero) && !monsters.ContainsKey(target) && !cycles.ContainsKey("1"), "Fixture IDs already in use");
+    try
+    {
+        actors.Add(hero, new CombatPlayer { EntityId = hero });
+        monsters.Add(target, monster);
+        cycles.Add("1", cycle);
+        update(server, conn, monster, cycle);
+    }
+    finally
+    {
+        cycles.Remove("1");
+        monsters.Remove(target);
+        actors.Remove(hero);
+    }
+}
+
+static void FinalHitFacing()
+{
+    const ushort hero = 989;
+    WithActiveAttack(hero, 33085, (server, conn, monster, cycle) =>
+    {
+        conn.UnitFollowClientPosFixedX = conn.OwnerAckFollowClientPosFixedX = 116511;
+        conn.UnitFollowClientPosFixedY = conn.OwnerAckFollowClientPosFixedY = 65226;
+        monster.PosFixedX = 117065;
+        monster.PosFixedY = 65549;
+        TickTarget(server, hero, 5081);
+        Check(conn.OwnerAckFollowClientHeadingFixed == 76800, $"Approach heading {conn.OwnerAckFollowClientHeadingFixed}");
+        monster.PosFixedX = 116514;
+        monster.PosFixedY = 65230;
+        monster.IsAlive = false;
+        conn.ActiveUseTargetRemoved = true;
+        cycle.TargetDiedDuringCycle = true;
+        TickTarget(server, hero, 5082);
+        Check(conn.OwnerAckFollowClientHeadingFixed == 0 && conn.UseTargetMovingTargetFixedX == 116514,
+            $"Final hit retained stale heading {conn.OwnerAckFollowClientHeadingFixed}");
+        cycle.IsActive = false;
+        monster.PosFixedX += 1024;
+        TickTarget(server, hero, 5083);
+        Check(conn.OwnerAckFollowClientHeadingFixed == 0, "Expired attack kept tracking the dead target");
+    });
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entityOrder")]
+static extern ref List<uint> EntityOrder(CombatRuntime runtime);
+
+static void ContactAcrossFinderCells()
+{
+    var runtime = new CombatRuntime();
+    var state = new PlayerState();
+    state.SetMovementSpeed(50 << 8, 118);
+    var player = new CombatPlayer
+    {
+        EntityId = 1416, PlayerState = state, InstanceKey = "forest",
+        PosFixedX = 507, PosFixedY = -228328,
+        PredictedLocation2DFixedX = 1566, PredictedLocation2DFixedY = -229392
+    };
+    var rat = new Monster
+    {
+        EntityId = 33970, InstanceKey = player.InstanceKey, AggroTriggered = true,
+        PosFixedX = -769, PosFixedY = -229888, CollisionRadiusF32 = 1280
+    };
+    CombatPlayers(runtime).Add(player.EntityId, player);
+    Monsters(runtime).Add(rat.EntityId, rat);
+    EntityOrder(runtime).Add(rat.EntityId);
+    // The circles overlap, but the predicted scan only reaches the cell to the right of x=0.
+    runtime.UpdatePlayerUnitMoverTouchingMonsters(player.EntityId, 21744);
+    Check(!player.OwnerAckFollowClientTouchingMonsters && player.OwnerAckFollowClientEffectiveSpeedModF32 == 118 << 8,
+        $"Out-of-cell contact halved follower speed to {player.OwnerAckFollowClientEffectiveSpeedModF32 >> 8}");
+
+    // Translate both points by the same distance. The cell now contains both centers.
+    player.PredictedLocation2DFixedX += 4096;
+    rat.PosFixedX += 4096;
+    runtime.UpdatePlayerUnitMoverTouchingMonsters(player.EntityId, 21745);
+    Check(player.OwnerAckFollowClientTouchingMonsterEntityId == rat.EntityId
+        && player.OwnerAckFollowClientEffectiveSpeedModF32 == 59 << 8, "In-cell contact did not slow movement");
+
+    player.PredictedLocation2DFixedY += 4096;
+    runtime.UpdatePlayerUnitMoverTouchingMonsters(player.EntityId, 21746);
+    Check(!player.OwnerAckFollowClientTouchingMonsters && player.OwnerAckFollowClientTouchingMonsterEntityId == 0,
+        "Grid membership alone was treated as a collision");
+}
+
+static void MovingWeaponFacing()
+{
+    const ushort hero = 1453;
+    WithActiveAttack(hero, 33714, (server, conn, monster, cycle) =>
+    {
+        server.GetPlayerState("1").SetMovementSpeed(50 << 8, 118);
+        conn.UnitFollowClientPosFixedX = conn.OwnerAckFollowClientPosFixedX = -162459;
+        conn.UnitFollowClientPosFixedY = conn.OwnerAckFollowClientPosFixedY = 63099;
+        conn.UnitFollowClientHeadingFixed = conn.OwnerAckFollowClientHeadingFixed = 45312;
+        monster.PosFixedX = -161281;
+        monster.PosFixedY = 67839;
+        int[] headings = [88576, 88832, 89088, 89088, 89344, 89344];
+        for (int i = 0; i < headings.Length; ++i)
+        {
+            int steps = Math.Min(5, i + 1);
+            int x = -162459 - 26 * steps;
+            int y = 63099 - 502 * steps;
+            byte moveType = (byte)(i == 5 ? 1 : 0);
+            conn.OwnerAckFollowClientMovementSamples.Enqueue((moveType, 45312, x, y, 17760, ++conn.OwnerAckFollowClientReceivedOrdinal));
+            conn.UnitFollowClientMovementSamples.Enqueue((moveType, 45312, x, y, 17760, ++conn.UnitFollowClientReceivedOrdinal));
+        }
+        // The projectile kills the target while the last four steps are still queued.
+        for (int i = 0; i < headings.Length; ++i)
+        {
+            if (i == 2)
+            {
+                monster.IsAlive = false;
+                conn.ActiveUseTargetRemoved = true;
+                cycle.TargetDiedDuringCycle = true;
+            }
+            uint tick = 17760 + (uint)i;
+            TickTarget(server, hero, tick);
+            AdvanceOwnerQueue(server, hero, tick);
+            AdvanceUnitQueue(server, hero, tick);
+            Check(conn.UnitFollowClientAppliedOrdinal == (ulong)i + 1 && conn.OwnerAckFollowClientAppliedOrdinal == (ulong)i + 1
+                && conn.UnitFollowClientHeadingFixed == headings[i] && conn.OwnerAckFollowClientHeadingFixed == headings[i],
+                $"Moving attack at {tick}: unit {conn.UnitFollowClientAppliedOrdinal}/{conn.UnitFollowClientHeadingFixed}, owner {conn.OwnerAckFollowClientAppliedOrdinal}/{conn.OwnerAckFollowClientHeadingFixed}");
+        }
+        Check(conn.UnitFollowClientPosFixedX == -162589 && conn.UnitFollowClientPosFixedY == 60589,
+            "Follower received a stale attack position");
+    });
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "UpdateUsePositionActionFacing")]
+static extern void AdvancePositionCast(GameServer server, uint entityId, uint tick);
+
+static void PositionCastMovement()
+{
+    const ushort hero = 948;
+    const int x = 142107, y = 159881;
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, Avatar = new DungeonRunners.Data.GCObject { Id = hero },
+        UnitBehaviorId = 979, UsePositionActionMirrored = true, UsePositionActionComponentId = 979,
+        UsePositionManipulatorId = 105, UsePositionActionSessionId = 1, UsePositionActionApplyTick = 4164, UsePositionActionBusyUntilTick = 4184,
+        UsePositionActionTargetFixedX = 142080, UsePositionActionTargetFixedY = 157440,
+        HasOwnerAckFollowClientPosition = true, OwnerAckFollowClientPosFixedX = x, OwnerAckFollowClientPosFixedY = y,
+        OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode, MovementGeneration = 255,
+        UnitFollowClientClientControlEnabled = true, UnitFollowClientFollowingClient = true
+    };
+    Registry(server).Add(conn);
+    server.GetPlayerState("1").SetMovementSpeed(50 << 8, 115);
+    AdvancePositionCast(server, hero, 4164);
+    Check(conn.UsePositionActionStoppedFollowClient && conn.OwnerUnitBehaviorMoverMode == UnitMover.StoppedMode
+        && conn.MovementGeneration == 0, $"Position cast retained movement generation {conn.MovementGeneration}");
+    for (uint tick = 4165; tick < 4184; ++tick) AdvancePositionCast(server, hero, tick);
+    Check(!conn.UsePositionActionMirrored && conn.MovementGeneration == 0
+        && conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode && conn.OwnerAckFollowClientHeadingFixed == 46080,
+        $"Position cast did not release its own movement at completion: {conn.OwnerAckFollowClientHeadingFixed}");
+    StopForCast(server, conn);
+    Check(conn.MovementGeneration == 1, "The next targeted cast must own generation 1");
+}
+
+static void MovingPositionCast()
+{
+    const ushort hero = 948;
+    foreach (bool moreInput in new[] { false, true })
+    {
+        var server = new GameServer();
+        var conn = new RRConnection(1, null, null)
+        {
+            LoginName = "demo", IsSpawned = true, Avatar = new DungeonRunners.Data.GCObject { Id = hero },
+            UnitBehaviorId = 979, UsePositionActionMirrored = true, UsePositionActionComponentId = 979,
+            UsePositionManipulatorId = 105, UsePositionActionSessionId = 3, UsePositionActionApplyTick = 2408,
+            UsePositionActionBusyUntilTick = 2428, UsePositionActionAdmissionFollowClientRecords = 6,
+            UsePositionActionTargetFixedX = 139520, UsePositionActionTargetFixedY = -52480,
+            HasOwnerAckFollowClientPosition = true, OwnerAckFollowClientPosFixedX = 142121, OwnerAckFollowClientPosFixedY = -59498,
+            HasUnitFollowClientPosition = true, UnitFollowClientPosFixedX = 142121, UnitFollowClientPosFixedY = -59498,
+            OwnerAckFollowClientHeadingFixed = 46080, UnitFollowClientHeadingFixed = 46080,
+            OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode, UnitFollowClientMoverMode = UnitMover.FollowClientMode,
+            UnitFollowClientClientControlEnabled = true, UnitFollowClientFollowingClient = true, MovementGeneration = 1
+        };
+        Registry(server).Add(conn);
+        server.GetPlayerState("1").SetMovementSpeed(50 << 8, 115);
+        int[] x = [142121, 142126, 142126, 142131, 142131, 142132];
+        int[] y = [-59988, -60477, -60967, -61456, -61946, -61946];
+        int[] angles = [97280, 96768, 96512, 96512, 96256, 96000];
+        for (int i = 0; i < x.Length; ++i)
+        {
+            byte type = (byte)(i == 0 ? 2 : i == 5 ? 3 : 0);
+            conn.OwnerAckFollowClientMovementSamples.Enqueue((type, 46080, x[i], y[i], 2408, ++conn.OwnerAckFollowClientReceivedOrdinal));
+            conn.UnitFollowClientMovementSamples.Enqueue((type, 46080, x[i], y[i], 2408, ++conn.UnitFollowClientReceivedOrdinal));
+        }
+        for (int i = 0; i < x.Length; ++i)
+        {
+            uint tick = 2408 + (uint)i;
+            AdvancePositionCast(server, hero, tick);
+            AdvanceOwnerQueue(server, hero, tick);
+            AdvanceUnitQueue(server, hero, tick);
+            Check(conn.OwnerAckFollowClientHeadingFixed == angles[i] && conn.UnitFollowClientHeadingFixed == angles[i]
+                && conn.OwnerAckFollowClientPosFixedX == x[i] && conn.OwnerAckFollowClientPosFixedY == y[i],
+                $"Moving position cast at {tick}: {conn.OwnerAckFollowClientHeadingFixed}/{conn.UnitFollowClientHeadingFixed}");
+        }
+        for (uint tick = 2414; tick < 2427; tick++) AdvancePositionCast(server, hero, tick);
+        Check(conn.MovementGeneration == 1 && !conn.UsePositionActionStoppedFollowClient,
+            "The empty queue between steps must not stop a moving cast");
+        if (moreInput)
+            conn.OwnerAckFollowClientMovementSamples.Enqueue((0, 3840, x[5], y[5], 2427, ++conn.OwnerAckFollowClientReceivedOrdinal));
+        AdvancePositionCast(server, hero, 2427);
+        Check(!conn.UsePositionActionMirrored && conn.MovementGeneration == (moreInput ? 1 : 2)
+            && conn.OwnerAckFollowClientMovementSamples.Count == (moreInput ? 1 : 0),
+            "Position cast completion did not account for new movement");
+    }
+}
+
+static void LethalCastFacing()
+{
+    const ushort hero = 1022, target = 33193, component = 1053;
+    const int x = -162553, y = 60168;
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, Avatar = new DungeonRunners.Data.GCObject { Id = hero },
+        UnitBehaviorId = component, HasActiveUseTarget = true, ActiveUseTargetId = target,
+        ActiveUseTargetComponentId = component, ActiveUseTargetFlags = 100, ActiveUseTargetInitUsePassed = true,
+        HasOwnerAckFollowClientPosition = true, OwnerAckFollowClientPosFixedX = x, OwnerAckFollowClientPosFixedY = y,
+        OwnerAckFollowClientHeadingFixed = 91648, OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode,
+        UnitFollowClientClientControlEnabled = true, MovementGeneration = 22
+    };
+    Registry(server).Add(conn);
+    server.GetPlayerState("1").SetMovementSpeed(50 << 8, 115);
+    var monsters = Monsters(CombatRuntime.Instance);
+    monsters.Add(target, new Monster
+    {
+        EntityId = target, IsAlive = false, DeathLifecycleActive = true, PosFixedX = -162619, PosFixedY = 66320
+    });
+    try
+    {
+        SkillDeadlines(server)["1:1053:100"] = uint.MaxValue;
+        OnKilledTarget(server, conn, "skill");
+        AdvanceTargetSlot(server, hero, 8585);
+        Check(conn.OwnerAckFollowClientHeadingFixed == UnitMover.FullCircleFixed,
+            $"Last spell hit left heading {conn.OwnerAckFollowClientHeadingFixed}");
+        // After the cast, the first zero-heading sample retries for ten frames.
+        conn.HasActiveUseTarget = false;
+        conn.OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode;
+        conn.OwnerAckFollowClientMovementSamples.Enqueue((0, 0, x, y, 8644, ++conn.OwnerAckFollowClientReceivedOrdinal));
+        for (uint tick = 8644; tick <= 8653; tick++) AdvanceOwnerQueue(server, hero, tick);
+        Check(conn.MovementGeneration == 23 && conn.OwnerAckFollowClientMovementSamples.Count == 0,
+            "The next movement after a lethal spell still uses the previous generation");
+    }
+    finally
+    {
+        monsters.Remove(target);
+    }
+}
+
+static void MovingCastFacing()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, Avatar = new DungeonRunners.Data.GCObject { Id = 1058 },
+        UnitBehaviorId = 1089, HasActiveUseTarget = true, ActiveUseTargetId = 33382, ActiveUseTargetFlags = 100,
+        ActiveUseTargetInitUsePassed = true, UnitFollowClientClientControlEnabled = true,
+        OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode, UnitFollowClientMoverMode = UnitMover.FollowClientMode,
+        HasUnitFollowClientPosition = true, HasOwnerAckFollowClientPosition = true,
+        UnitFollowClientPosFixedX = 71885, UnitFollowClientPosFixedY = -243175,
+        OwnerAckFollowClientPosFixedX = 71885, OwnerAckFollowClientPosFixedY = -243175,
+        UnitFollowClientHeadingFixed = 22784, OwnerAckFollowClientHeadingFixed = 22784
+    };
+    Registry(server).Add(conn);
+    server.GetPlayerState("1").SetMovementSpeed(50 << 8, 115);
+    // The target is behind the moving caster. Old movement records still carry the opposite heading.
+    int[] x = [71640, 71395, 71150, 70905, 70905];
+    int[] y = [-243169, -243163, -243157, -243151, -243150];
+    int[] heading = [68096, 68096, 68352, 68352, 68352];
+    for (int i = 0; i < x.Length; ++i)
+    {
+        byte moveType = (byte)(i == 4 ? 5 : i == 1 ? 6 : 4);
+        conn.OwnerAckFollowClientMovementSamples.Enqueue((moveType, 22528, x[i], y[i], 11572, ++conn.OwnerAckFollowClientReceivedOrdinal));
+        conn.UnitFollowClientMovementSamples.Enqueue((moveType, 22528, x[i], y[i], 11572, ++conn.UnitFollowClientReceivedOrdinal));
+    }
+    StopForCast(server, conn);
+    for (int i = 0; i < x.Length; ++i)
+    {
+        Check(FaceCastTarget(server, conn, 74030, -243301, true), "Cannot face the spell target");
+        uint tick = 11572 + (uint)i;
+        AdvanceOwnerQueue(server, 1058, tick);
+        AdvanceUnitQueue(server, 1058, tick);
+        Check(conn.OwnerAckFollowClientHeadingFixed == heading[i] && conn.UnitFollowClientHeadingFixed == heading[i]
+            && conn.OwnerAckFollowClientAppliedOrdinal == (ulong)i + 1 && conn.UnitFollowClientAppliedOrdinal == (ulong)i + 1,
+            $"Cast facing at {tick}: owner {conn.OwnerAckFollowClientHeadingFixed}, unit {conn.UnitFollowClientHeadingFixed}, pending {conn.UnitFollowClientMovementSamples.Count}");
+    }
+    conn.HasActiveUseTarget = false;
+    conn.OwnerAckFollowClientMovementSamples.Enqueue((0, 74496, 70905, -243150, 11640, ++conn.OwnerAckFollowClientReceivedOrdinal));
+    conn.UnitFollowClientMovementSamples.Enqueue((0, 74496, 70905, -243150, 11640, ++conn.UnitFollowClientReceivedOrdinal));
+    AdvanceOwnerQueue(server, 1058, 11640);
+    AdvanceUnitQueue(server, 1058, 11640);
+    Check(conn.OwnerAckFollowClientHeadingFixed == 74496 && conn.UnitFollowClientHeadingFixed == 74496
+        && conn.OwnerAckFollowClientMovementSamples.Count == 0 && conn.UnitFollowClientMovementSamples.Count == 0,
+        "An expired skill must release facing to the next movement record");
+}
+
+static void MovingCastCompletion()
+{
+    foreach (bool alreadyStopped in new[] { false, true })
+    {
+        var server = new GameServer();
+        var conn = new RRConnection(1, null, null)
+        {
+            LoginName = "demo", IsSpawned = true, RuntimeInstanceKey = "forest",
+            Avatar = new DungeonRunners.Data.GCObject { Id = 947 }, UnitBehaviorId = 977, HasActiveUseTarget = true,
+            ActiveUseTargetId = 33146, ActiveUseTargetFlags = 100, MovementGeneration = 28,
+            UnitFollowClientClientControlEnabled = true, OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode
+        };
+        Registry(server).Add(conn);
+        if (!alreadyStopped)
+        {
+            conn.OwnerAckFollowClientReceivedOrdinal = 1;
+            conn.OwnerAckFollowClientMovementSamples.Enqueue((2, 0, -65287, -124160, 2560, 1));
+        }
+        StopForCast(server, conn);
+        Check(conn.MovementGeneration == (alreadyStopped ? 29 : 28), "Incorrect generation at the start of the cast");
+        if (!alreadyStopped)
+        {
+            conn.OwnerAckFollowClientMovementSamples.Dequeue();
+            conn.OwnerAckFollowClientAppliedOrdinal = 1;
+        }
+        AdvanceTargetSlot(server, 947, 4815);
+        Check(!conn.HasActiveUseTarget && conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode
+            && conn.MovementGeneration == 29 && !conn.PendingClientControlReset && conn.MessageQueue.Count == 0,
+            "Skill completion must retire the drained movement generation exactly once");
+    }
+}
+
+static void ActionCompletionPreservesInput()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, RuntimeInstanceKey = "forest",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 947 }, UnitBehaviorId = 977, HasActiveUseTarget = true,
+        ActiveUseTargetId = 32900, ActiveUseTargetFlags = 10, ActiveUseTargetWeaponReleasePending = true,
+        UnitFollowClientClientControlEnabled = true, OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode
+    };
+    Registry(server).Add(conn);
+    // A follow-up input can already be in flight, unknown to the server at the end of the swing.
+    AdvanceTargetSlot(server, 947, 2175);
+    Check(!conn.HasActiveUseTarget && conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode,
+        "Weapon completion did not restore movement");
+    Check(conn.MessageQueue.Count == 0 && !conn.PendingClientControlReset,
+        "Normal weapon completion reset the client while a skill request could be in flight");
+}
+
+static void SpellWeaponDamageBlock()
+{
+    // One shield, identical hit and block draws. Charge continues to the damage draw.
+    var rng = new MersenneTwister(0x61EE41A0);
+    for (int i = 0; i < 34; ++i) rng.Generate();
+    var attack = new WeaponDamageInput
+    {
+        Rng = rng.Copy(), AttackerLevel = 2, DefenderLevel = 6,
+        AttackRating = 240, DefenseRating = 676, BlockChance = 5,
+        DamageLevel = 15, DamageMod = 75, WeaponDamageF32 = 256,
+        WeaponVolatilityF32 = 128, CritThreshold = 10 << 8, CritDamagePercent = 200
+    };
+    var melee = DamageResolver.ResolveWeaponDamage(attack);
+    Check(melee.IsBlocked && melee.BlockRoll == 4 && melee.DamageWire == 0 && melee.RoomRngAfter == 36,
+        "An ordinary shield block must finish after two draws");
+    attack.Rng = rng;
+    var charge = DamageResolver.ResolveWeaponDamage(attack, isSpellEffect: true);
+    Check(charge.BlockRaw == melee.BlockRaw && charge.HitRaw == melee.HitRaw &&
+        charge.BlockChance == 0 && !charge.IsBlocked && charge.IsCritical && charge.DamageWire == 5196 &&
+        charge.RoomRngAfter == 37 && charge.DamageRaw == 0x33E6AC99 && attack.BlockChance == 5,
+        "A weapon spell must consume the block draw, bypass the shield and roll damage");
+}
+
+static void MovingTargetAtPathEnd()
+{
+    var wolf = new Monster { PosFixedX = 101250, PosFixedY = 46233 };
+    var mage = new CombatPlayer
+    {
+        MonsterActionTargetPosFixedX = 93689, MonsterActionTargetPosFixedY = 45303,
+        UnitFollowClientMovingThisFrame = true
+    };
+    Check(CombatRuntime.ShouldRefreshUseTargetPath(wolf, mage),
+        "The chase expired on the frame the target moved beyond the old endpoint");
+    mage.UnitFollowClientMovingThisFrame = false;
+    Check(!CombatRuntime.ShouldRefreshUseTargetPath(wolf, mage), "A stationary target restarted a completed path");
+    var ally = new Monster { UnitMoverMovingThisFrame = true, PosFixedX = 93000, PosFixedY = 45000 };
+    Check(CombatRuntime.ShouldRefreshUseTargetPath(wolf, ally), "Moving unit target was ignored");
+    wolf.UnitMoverPathOwner = 1;
+    Check(!CombatRuntime.ShouldRefreshUseTargetPath(wolf, ally), "A refresh replaced an unrelated action");
+}
+
+static void CompanionDuringAttack()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, RuntimeInstanceKey = "forest",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 1023 }, UnitBehaviorId = 1054,
+        HasActiveUseTarget = true, ActiveUseTargetId = 33235, ActiveUseTargetFlags = 10,
+        OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode, UnitFollowClientClientControlEnabled = true
+    };
+    Registry(server).Add(conn);
+    bool WriteSync(RRConnection owner, DungeonRunners.Utilities.LEWriter writer)
+    {
+        writer.WriteByte(2);
+        writer.WriteUInt32(283648);
+        return true;
+    }
+    Check(server.QueueCompanionActivation(conn, 1054, 24579, 0, 2, WriteSync), "Companion click rejected");
+    var messages = conn.MessageQueue.DequeueAll();
+    QueueInputs(server, conn, messages, 6808, 1702);
+    ApplyInputs(server, 6806);
+    Check(conn.HasActiveUseTarget && !conn.HasPendingUseTargetAction && !UnitMover.IsMoving(conn.OwnerUnitBehaviorMoverMode),
+        "The player stopped blocking monster positions before the companion action arrived");
+    ApplyInputs(server, 6808);
+    Check(conn.HasActiveUseTarget && conn.ActiveUseTargetId == 33235 && conn.HasPendingUseTargetAction
+        && conn.PendingUseTargetIsActivation && conn.PendingUseTargetActionId == 24579 && conn.PendingUseTargetSessionId == 2
+        && !UnitMover.IsMoving(conn.OwnerUnitBehaviorMoverMode),
+        "The companion activation must wait for the attack to terminate");
+}
+
+static void TargetActionMovementGeneration()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode,
+        UnitFollowClientClientControlEnabled = true, OwnerFollowClientRetries = 1,
+        OwnerAckFollowClientReceivedOrdinal = 119, OwnerAckFollowClientAppliedOrdinal = 119,
+        UnitFollowClientReceivedOrdinal = 119, UnitFollowClientAppliedOrdinal = 113
+    };
+    // A follow-up skill can hold the observer's queue while the owner finishes a melee swing.
+    for (ulong i = 114; i <= 119; i++)
+        conn.UnitFollowClientMovementSamples.Enqueue((0, 1792, 11585, -27063, 11168, i));
+    StopForCast(server, conn);
+    Check(conn.MovementGeneration == 0 && conn.OwnerFollowClientRetries == 0,
+        "An observer backlog blocked the owner's FF to 00 transition");
+    Check(conn.UnitFollowClientMovementSamples.Count == 0 && conn.UnitFollowClientAppliedOrdinal == 119
+        && conn.OwnerUnitBehaviorMoverMode == UnitMover.StoppedMode, "Stale movement survived a target stop");
+    StopForCast(server, conn);
+    Check(conn.MovementGeneration == 0, "One stop advanced the generation twice");
+
+    conn.OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode;
+    conn.OwnerAckFollowClientMovementSamples.Enqueue((2, 0, 11714, -16899, 11236, 120));
+    conn.OwnerAckFollowClientReceivedOrdinal = 120;
+    StopForCast(server, conn);
+    Check(conn.MovementGeneration == 0 && conn.OwnerAckFollowClientMovementSamples.Count == 1
+        && conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode, "Active owner input was cut short");
+}
+
+static void PickupAtFullTurn()
+{
+    const int x = -149797, y = 13126;
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, Avatar = new DungeonRunners.Data.GCObject { Id = 1051 }, UnitBehaviorId = 1081,
+        UseTargetMovingHasFixedState = true, UseTargetMovingActive = true, UseTargetMovingActivate = true,
+        UseTargetMovingFixedX = x, UseTargetMovingFixedY = y, UseTargetMovingFixedZ = 2559,
+        PlayerPosFixedX = x, PlayerPosFixedY = y, HasOwnerAckFollowClientPosition = true,
+        OwnerAckFollowClientPosFixedX = x, OwnerAckFollowClientPosFixedY = y,
+        UnitFollowClientClientControlEnabled = true, OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode,
+        MovementGeneration = 87
+    };
+    Registry(server).Add(conn);
+    server.GetPlayerState("1").SetMovementSpeed(50 << 8, 118);
+    CompleteActivation(server, conn, -149823, 21590);
+    Check(conn.OwnerAckFollowClientHeadingFixed == UnitMover.FullCircleFixed && conn.MovementGeneration == 87,
+        $"Pickup facing changed to {conn.OwnerAckFollowClientHeadingFixed}");
+    conn.OwnerAckFollowClientMovementSamples.Enqueue((0, 0, x, y, 11288, ++conn.OwnerAckFollowClientReceivedOrdinal));
+    for (uint tick = 11288; tick < 11297; tick++)
+        AdvanceOwnerQueue(server, 1051, tick);
+    Check(conn.OwnerFollowClientRetries == 9 && conn.OwnerAckFollowClientAppliedOrdinal == 0,
+        "Zero heading consumed a full-turn sample");
+    AdvanceOwnerQueue(server, 1051, 11297);
+    Check(conn.MovementGeneration == 88 && conn.OwnerAckFollowClientMovementSamples.Count == 0,
+        "Owner movement did not restart after ten retries");
+}
+
 static void Movement()
 {
     var conn = new RRConnection(1, null, null)
@@ -863,8 +1858,29 @@ var cases = new (string Name, Action Run)[]
     (nameof(Frames), Frames),
     (nameof(Connections), Connections),
     (nameof(RandomSequence), RandomSequence),
+    (nameof(ChaseBeforeUpdate), ChaseBeforeUpdate),
+    (nameof(ChaseMovingBoss), ChaseMovingBoss),
+    (nameof(BlockedTargetApproach), BlockedTargetApproach),
+    (nameof(InterruptedMonsterApproach), InterruptedMonsterApproach),
+    (nameof(ActionCompletionPreservesInput), ActionCompletionPreservesInput),
+    (nameof(MovingCastCompletion), MovingCastCompletion),
+    (nameof(FinalHitFacing), FinalHitFacing),
+    (nameof(MovingWeaponFacing), MovingWeaponFacing),
+    (nameof(ContactAcrossFinderCells), ContactAcrossFinderCells),
+    (nameof(PositionCastMovement), PositionCastMovement),
+    (nameof(MovingPositionCast), MovingPositionCast),
+    (nameof(LethalCastFacing), LethalCastFacing),
+    (nameof(MovingCastFacing), MovingCastFacing),
+    (nameof(SpellWeaponDamageBlock), SpellWeaponDamageBlock),
+    (nameof(MovingTargetAtPathEnd), MovingTargetAtPathEnd),
+    (nameof(CompanionDuringAttack), CompanionDuringAttack),
+    (nameof(TargetActionMovementGeneration), TargetActionMovementGeneration),
+    (nameof(PickupAtFullTurn), PickupAtFullTurn),
     (nameof(Movement), Movement),
     (nameof(GnomeGoldDuringRegeneration), GnomeGoldDuringRegeneration),
+    (nameof(ModifierDuringCombat), ModifierDuringCombat),
+    (nameof(QuestRewardDuringRegeneration), QuestRewardDuringRegeneration),
+    (nameof(FullInventoryPickupFacing), FullInventoryPickupFacing),
     (nameof(PickupDuringRegeneration), PickupDuringRegeneration),
     (nameof(PortalDuringRegeneration), PortalDuringRegeneration),
     (nameof(ObeliskActivation), ObeliskActivation),
@@ -877,6 +1893,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(PickupAndConversionMovement), PickupAndConversionMovement),
     (nameof(MovementHeadings), MovementHeadings),
     (nameof(Knockback), Knockback),
+    (nameof(ShoutBeforeDeath), ShoutBeforeDeath),
     (nameof(MonsterShoutAdmission), MonsterShoutAdmission),
     (nameof(AttackPositionReached), AttackPositionReached),
     (nameof(InteractiveActivation), InteractiveActivation),
@@ -885,7 +1902,13 @@ var cases = new (string Name, Action Run)[]
     (nameof(SkillBindings), SkillBindings),
     (nameof(SelfCastAdmission), SelfCastAdmission),
     (nameof(ConsecutiveCharges), ConsecutiveCharges),
+    (nameof(HitDuringPendingAttack), HitDuringPendingAttack),
     (nameof(OverlappingKnockback), OverlappingKnockback),
+    (nameof(StaleTargetAfterCharge), StaleTargetAfterCharge),
+    (nameof(RetargetDuringKnockback), RetargetDuringKnockback),
+    (nameof(InterruptedTargetCast), InterruptedTargetCast),
+    (nameof(InterruptedSelfCast), InterruptedSelfCast),
+    (nameof(InterruptedSelfModifier), InterruptedSelfModifier),
     (nameof(BurstGeometry), BurstGeometry),
     (nameof(ManaShield), ManaShield),
     (nameof(SkillChances), SkillChances),
@@ -899,9 +1922,26 @@ var cases = new (string Name, Action Run)[]
     (nameof(Listener), Listener),
     (nameof(PartialLoginDisconnect), PartialLoginDisconnect),
     (nameof(AutoSave), AutoSave),
+    (nameof(DeathControlPayload), DeathControlPayload),
+    (nameof(ActiveSkillZoneCooldown), ActiveSkillZoneCooldown),
 };
 foreach (var scenario in cases)
 {
     scenario.Run();
     Console.WriteLine($"PASS {scenario.Name}");
+}
+
+public class ApproachContext : DispatchProxy
+{
+    protected override object Invoke(MethodInfo method, object[] args) => method.Name switch
+    {
+        "get_OwnerActionValid" or "get_HasTarget" or "BindSkillAction" or "HasBoundUseTarget" or
+            "ValidateAttackTarget2Action" => true,
+        "get_IsUseTargetClear" or "get_HasQueuedUseTargetMoverUpdates" or "IsCurrentActionBusy" => false,
+        "get_MonsterEntityId" or "get_SimulationTick" => 1u,
+        "get_TargetEntityId" => 2u,
+        "CaptureSkillAction" => new MonsterBehavior2.SkillActionBinding(1, 2),
+        "MoveToUseTarget" or "ClearUseTargetAction" => null,
+        _ => throw new InvalidOperationException(method.Name)
+    };
 }

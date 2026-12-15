@@ -1141,6 +1141,7 @@ namespace DungeonRunners.Gameplay
             snapshot.RoomNodes = new List<MazeGenerator.PlacedRoomNode>(maze.PlacedRoomNodes);
             ResolveSnapshotAnchors(snapshot, level, mazePathMap, cells);
             PopulateAuthoredSpawns(snapshot, level, rng);
+            snapshot.PathMap = PathMapBuilder.ApplyGeneratedLootBlockers(mazePathMap, snapshot.WorldEntities);
             int totalRegular = snapshot.Spawns.Count;
             int totalLeaders = snapshot.EncounterObjects.Count;
             Debug.LogError($"[MAZE-SPAWNER] total={spawns.Count} regular={totalRegular} leaders={totalLeaders} zone={baseZone}");

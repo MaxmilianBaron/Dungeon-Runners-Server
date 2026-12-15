@@ -89,7 +89,7 @@ public partial class GameServer
             return result;
         }
 
-        internal static void WriteActiveSkillManipulatorChild(LEWriter writer, string skillGcClass, uint manipulatorId, byte skillLevel)
+        internal void WriteActiveSkillManipulatorChild(LEWriter writer, RRConnection owner, string skillGcClass, uint manipulatorId, byte skillLevel)
         {
             if (writer == null)
                 throw new ArgumentNullException(nameof(writer));
@@ -99,7 +99,12 @@ public partial class GameServer
             GCTypeCodec.WriteTypeId(writer, skillGcClass);
             writer.WriteUInt32(manipulatorId);
             writer.WriteByte(skillLevel);
-            writer.WriteByte(0x00);
+            // ActiveSkill::readInit reads the remaining ticks after bit 0 of the init flags.
+            // A new avatar gets a new component and slot, but the learned skill retains its cooldown.
+            uint remaining = RemainingActiveSkillCooldown(GetActiveSkillCooldownKey(owner, skillGcClass));
+            writer.WriteByte(remaining == 0 ? (byte)0 : (byte)1);
+            if (remaining != 0)
+                writer.WriteUInt16((ushort)Math.Min(remaining, ushort.MaxValue));
         }
 
         internal static void WritePassiveManipulatorChild(LEWriter writer, PassiveManipulator passive)

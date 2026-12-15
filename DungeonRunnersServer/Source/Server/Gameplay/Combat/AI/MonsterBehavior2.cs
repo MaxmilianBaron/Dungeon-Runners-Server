@@ -30,6 +30,7 @@ namespace DungeonRunners.Combat.Behavior
         bool TargetMovingThisFrame { get; }
         bool TargetInMeleeReach { get; }
         bool TargetIsPlayer { get; }
+        MonsterBehavior2.SearchDistances CaptureSearchDistances();
         bool HasAttackDistanceRange { get; }
         int ResolveAttackDistance(uint raw);
         bool HasRetreatDistanceRange { get; }
@@ -196,6 +197,9 @@ namespace DungeonRunners.Combat.Behavior
         private int _scanSub;
         private int _searchPendingState = -1;
         private int _scanCountdown;
+        public readonly record struct SearchDistances(int AttackMin, int AttackMax, int RetreatMin, int RetreatMax);
+        private SearchDistances _searchDistances;
+        internal SearchDistances? CurrentSearchDistances => _maneuverActive ? _searchDistances : null;
         private bool _maneuverActive;
         private bool _maneuverPending;
         private bool _maneuverStartPending;
@@ -1350,6 +1354,9 @@ namespace DungeonRunners.Combat.Behavior
         private void StartPendingManeuver(IMonsterBehaviorContext context)
         {
             _maneuverPending = false;
+            // SearchForAttack stores all four distances when the action starts.
+            // A size modifier may expire before the next scan.
+            _searchDistances = context.CaptureSearchDistances();
             _maneuverActive = true;
             _maneuverStartPending = true;
             Debug.LogError($"[MON-SEARCH-ACTION] entity={context.MonsterEntityId} event=promoted tick={context.SimulationTick} sourceFunction=Behavior::update@0x005154B0->Behavior::startAction@0x00515CF0");
@@ -1813,7 +1820,7 @@ namespace DungeonRunners.Combat.Behavior
             return true;
         }
 
-        private static bool ValidateAction(IMonsterBehaviorContext context, ActionSlot action)
+        private bool ValidateAction(IMonsterBehaviorContext context, ActionSlot action)
         {
             if (context == null || !context.OwnerActionValid)
                 return false;
@@ -1821,7 +1828,9 @@ namespace DungeonRunners.Combat.Behavior
                 return context.HasTarget && context.ValidateAttackTarget2Action();
             if (action == ActionSlot.MoveTo)
                 return context.ValidateReturnMove();
-            if (action == ActionSlot.SearchForAttack || action == ActionSlot.UseTarget || action == ActionSlot.Follow)
+            if (action == ActionSlot.SearchForAttack)
+                return context.HasTarget || HasPrimaryTarget(context);
+            if (action == ActionSlot.UseTarget || action == ActionSlot.Follow)
                 return context.HasTarget;
             return true;
         }
@@ -1854,13 +1863,12 @@ namespace DungeonRunners.Combat.Behavior
             _actionGeneration = unchecked((byte)(_actionGeneration + 1));
             if (_currentAction != ActionSlot.None && _currentActionInterruptLocked && !force)
                 return;
+            // The force flag only bypasses the interrupt lock. Once admitted, termination
+            // retires the action immediately so a threat transition can start its next action.
+            if (_pendingAction != ActionSlot.None)
+                OnDoActionFailed();
             ClearPendingAction(false);
-            if (force && _currentAction != ActionSlot.None)
-            {
-                TerminateCurrentAction(context);
-                return;
-            }
-            ShutdownCurrentAction(context);
+            TerminateCurrentAction(context);
         }
     }
 

@@ -224,8 +224,141 @@ namespace DungeonRunners.Combat
             return false;
         }
 
+        private enum WanderWaypoint { Terminal, Intermediate, Shortcut }
+
+        private void AdvanceWanderMover(WanderState ws, bool wasMoving)
+        {
+            if (!ws.FixedInit)
+            {
+                ws.FixedX = ws.Monster.PosFixedX;
+                ws.FixedY = ws.Monster.PosFixedY;
+                ws.FixedZ = ws.Monster.PosFixedZ;
+                ws.FixedInit = true;
+                ws.FixedZInit = true;
+            }
+            var wpm = ResolveWanderPathMap(ws);
+            if (!TrySteerWander(ws, wpm, out int tgtX, out int tgtY, out WanderWaypoint kind))
+                return;
+            int speedFixed = ws.Monster.MoveSpeedF32 > 0
+                ? ws.Monster.MoveSpeedF32
+                : ws.Monster.WalkSpeedF32 > 0 ? ws.Monster.WalkSpeedF32 : 0;
+            int stepFixed = UnitMover.CacheSpeedPerFrame(speedFixed, ws.Monster.SpeedMod + ws.Monster.GetActiveAttributeModifierValue("SPEEDMOD"), out int effectiveSpeed);
+            int turnRate = UnitMover.TurnRatePerTickFixed(ws.Monster.TurnRateDegrees);
+            int currentFixedZ = ws.FixedZInit ? ws.FixedZ : ws.Monster.PosFixedZ;
+            int steeringDistance = UnitMover.CacheSteeringArrivalDistance(effectiveSpeed, ws.Monster.TurnRateDegrees << 8);
+            long dx = (long)tgtX - ws.FixedX, dy = (long)tgtY - ws.FixedY;
+            long distanceSquared = (dx * dx >> 8) + (dy * dy >> 8);
+            bool near = kind != WanderWaypoint.Shortcut && distanceSquared <= ((long)steeringDistance * steeringDistance >> 8);
+            bool residual = near && distanceSquared <= ((long)stepFixed * stepFixed >> 8);
+            bool arrived = residual && kind == WanderWaypoint.Terminal;
+            int nextX = ws.FixedX, nextY = ws.FixedY, nextHeading = ws.HeadingFixed;
+            if (!arrived)
+            {
+                int desired = UnitMover.VectorToHeadingFixed((int)dx, (int)dy);
+                UnitMover.StepInDirectionFixedHeading(ws.FixedX, ws.FixedY, ws.HeadingFixed, desired,
+                    stepFixed, turnRate, true, wasMoving && (!near || residual),
+                    out nextX, out nextY, out nextHeading, out _);
+            }
+            if (residual)
+            {
+                nextX += (int)dx;
+                nextY += (int)dy;
+                if (!arrived) ws.WaypointIndex++;
+            }
+            ResolveWanderMovementFixed(ws, wpm, ws.FixedX, ws.FixedY, currentFixedZ, nextX, nextY, out nextX, out nextY, out int nextZ);
+            ws.MovingThisFrame = nextX != ws.FixedX || nextY != ws.FixedY;
+            if (wpm == null || !wpm.TryGetHeightAtFixed(nextX, nextY, out _))
+                nextZ = ResolveWanderGroundHeightFixed(ws.Monster, wpm, nextX, nextY, nextZ);
+            ws.FixedX = nextX;
+            ws.FixedY = nextY;
+            ws.FixedZ = nextZ;
+            ws.FixedZInit = true;
+            if (!arrived)
+                ws.HeadingFixed = nextHeading;
+            if (ws.Monster != null)
+                ws.Monster.PosFixedZ = ws.FixedZ;
+            if (arrived)
+            {
+                ws.HasTarget = false;
+                Debug.LogError($"[WANDER-PHASE] entity={ws.EntityId} event=mover-arrived tick={SimulationClock.SimulationTick} state={ws.State} timer={ws.Timer} fixed8=({ws.FixedX},{ws.FixedY},{ws.FixedZ}) targetFixed8=({ws.TargetFixedX},{ws.TargetFixedY})");
+                LogVerboseWander($"[WANDER-MOVE] entity={ws.EntityId} arrivedFixed8=({ws.FixedX},{ws.FixedY}) targetFixed8=({ws.TargetFixedX},{ws.TargetFixedY}) sourceFunction=UnitMover::Update");
+            }
+            LogWanderClientPos(ws);
+        }
+
+        private bool TrySteerWander(WanderState ws, PathMap map, out int x, out int y, out WanderWaypoint kind)
+        {
+            x = ws.TargetFixedX;
+            y = ws.TargetFixedY;
+            kind = WanderWaypoint.Terminal;
+            if (ws.PathRequestId >= 0) return false;
+            if (map == null) return true;
+            if (ws.Waypoints != null)
+            {
+                while (ws.WaypointIndex < ws.Waypoints.Count && ws.Waypoints[ws.WaypointIndex] == (ws.FixedX, ws.FixedY))
+                {
+                    ws.WaypointIndex++;
+                    ws.PathRetryCountdown = 0;
+                }
+                if (ws.WaypointIndex >= ws.Waypoints.Count)
+                {
+                    ws.HasTarget = false;
+                    return false;
+                }
+                (x, y) = ws.Waypoints[ws.WaypointIndex];
+            }
+
+            // Turning can take the mover outside its original clear ray. When
+            // steering expires, wait for the path manager before moving again.
+            ws.PathRetryCountdown = UnitMover.UpdatePathRetry(ws.PathRetryCountdown,
+                map.CanReachPointFixed(ws.FixedX, ws.FixedY, x, y), out bool retry);
+            if (retry)
+            {
+                RequestWanderPath(ws, map);
+                return false;
+            }
+            if (ws.Waypoints != null && ws.WaypointIndex + 1 < ws.Waypoints.Count)
+            {
+                kind = WanderWaypoint.Intermediate;
+                var next = ws.Waypoints[ws.WaypointIndex + 1];
+                // Keep this frame's heading toward the old waypoint even on a clear shortcut.
+                if (!map.CastGroundRayFixed(ws.FixedX, ws.FixedY, ws.FixedZ,
+                    next.FixedX, next.FixedY, out _, out _, out _))
+                {
+                    kind = WanderWaypoint.Shortcut;
+                    ws.WaypointIndex++;
+                }
+            }
+            return true;
+        }
+
+        private void RequestWanderPath(WanderState ws, PathMap map)
+        {
+            var start = map.GetClosestNodeFixed(ws.FixedX, ws.FixedY, ws.FixedZ);
+            if (start == null || !map.FindValidDestPointFixed(ws.FixedX, ws.FixedY, ws.TargetFixedX, ws.TargetFixedY,
+                    start, 0x6400, out int x, out int y, out var end) || end == null)
+            {
+                ws.HasTarget = false;
+                return;
+            }
+            var finder = new Pathfinder(map);
+            finder.RequestPath(ws.FixedX, ws.FixedY, start, x, y, end);
+            string key = string.IsNullOrWhiteSpace(ws.Monster.InstanceKey) ? ws.Monster.ZoneName : ws.Monster.InstanceKey;
+            bool IsCurrent(int id) => ws.PathRequestId == id && ws.HasTarget && ws.Monster.IsAlive && _entities.Contains(ws);
+            ws.PathRequestId = CombatRuntime.Instance.RequestMoveToPointPathSync(key, map, finder, "wander",
+                ws.EntityId, x, y, IsCurrent, (id, result, tick) =>
+                {
+                    if (!IsCurrent(id)) return;
+                    ws.PathRequestId = -1;
+                    ws.WaypointIndex = 0;
+                    ws.HasTarget = result.GetPathFixed(out ws.Waypoints) && ws.Waypoints.Count > 0;
+                });
+            if (ws.PathRequestId < 0) ws.HasTarget = false;
+        }
+
         private void TickEntity(WanderState ws, MersenneTwister roomRng, MersenneTwister unitOwnedRng)
         {
+            bool wasMoving = ws.MovingThisFrame;
             ws.MovingThisFrame = false;
             if (ws.Monster != null
                 && (!ws.Monster.IsAlive
@@ -280,6 +413,9 @@ namespace DungeonRunners.Combat
                             tgtFixedX = goalFixedX;
                             tgtFixedY = goalFixedY;
                         }
+                        ws.PathRetryCountdown = 0;
+                        ws.Waypoints = null;
+                        ws.WaypointIndex = 0;
                         ws.HasTarget = true;
                         int headingFixed = UnitMover.VectorToHeadingFixed(tgtFixedX - ws.FixedX, tgtFixedY - ws.FixedY);
                         ws.TargetFixedX = tgtFixedX;
@@ -298,45 +434,7 @@ namespace DungeonRunners.Combat
                 case 2:
                     if (ws.Monster != null && ws.HasTarget)
                     {
-                        if (!ws.FixedInit)
-                        {
-                            ws.FixedX = ws.Monster.PosFixedX;
-                            ws.FixedY = ws.Monster.PosFixedY;
-                            ws.FixedZ = ws.Monster.PosFixedZ;
-                            ws.FixedInit = true;
-                            ws.FixedZInit = true;
-                        }
-                        int tgtX = ws.TargetFixedX;
-                        int tgtY = ws.TargetFixedY;
-                        int speedFixed = ws.Monster.MoveSpeedF32 > 0
-                            ? ws.Monster.MoveSpeedF32
-                            : ws.Monster.WalkSpeedF32 > 0 ? ws.Monster.WalkSpeedF32 : 0;
-                        int stepFixed = UnitMover.CacheSpeedPerFrame(speedFixed, ws.Monster.SpeedMod + ws.Monster.GetActiveAttributeModifierValue("SPEEDMOD"), out _);
-                        int turnRate = UnitMover.TurnRatePerTickFixed(ws.Monster.TurnRateDegrees);
-                        int nextX, nextY, nextHeading;
-                        bool arrived;
-                        var wpm = PathMapCatalog.Instance.GetPathMap(!string.IsNullOrWhiteSpace(ws.Monster.InstanceKey) ? ws.Monster.InstanceKey : ws.Monster.ZoneName);
-                        int currentFixedZ = ws.FixedZInit ? ws.FixedZ : ws.Monster.PosFixedZ;
-                        UnitMover.StepTowardFixedHeading(ws.FixedX, ws.FixedY, ws.HeadingFixed, tgtX, tgtY, stepFixed, turnRate, out nextX, out nextY, out nextHeading, out arrived);
-                        ResolveWanderMovementFixed(ws, wpm, ws.FixedX, ws.FixedY, currentFixedZ, nextX, nextY, out nextX, out nextY, out int nextZ);
-                        ws.MovingThisFrame = nextX != ws.FixedX || nextY != ws.FixedY;
-                        if (wpm == null || !wpm.TryGetHeightAtFixed(nextX, nextY, out _))
-                            nextZ = ResolveWanderGroundHeightFixed(ws.Monster, wpm, nextX, nextY, nextZ);
-                        ws.FixedX = nextX;
-                        ws.FixedY = nextY;
-                        ws.FixedZ = nextZ;
-                        ws.FixedZInit = true;
-                        if (!arrived)
-                            ws.HeadingFixed = nextHeading;
-                        if (ws.Monster != null)
-                            ws.Monster.PosFixedZ = ws.FixedZ;
-                        if (arrived)
-                        {
-                            ws.HasTarget = false;
-                            Debug.LogError($"[WANDER-PHASE] entity={ws.EntityId} event=mover-arrived tick={SimulationClock.SimulationTick} state={ws.State} timer={ws.Timer} fixed8=({ws.FixedX},{ws.FixedY},{ws.FixedZ}) targetFixed8=({ws.TargetFixedX},{ws.TargetFixedY})");
-                            LogVerboseWander($"[WANDER-MOVE] entity={ws.EntityId} arrivedFixed8=({ws.FixedX},{ws.FixedY}) targetFixed8=({ws.TargetFixedX},{ws.TargetFixedY}) sourceFunction=UnitMover::Update");
-                        }
-                        LogWanderClientPos(ws);
+                        AdvanceWanderMover(ws, wasMoving);
                     }
                     else
                     {
@@ -463,15 +561,12 @@ namespace DungeonRunners.Combat
             return $"state3Waiting={state3Waiting} state4Due={state4Due} state4Soon={state4Soon} state1Pending={state1Pending} movingState2={movingState2}";
         }
 
-        private PathMap ResolveWanderPathMap(WanderState ws)
+        private static PathMap ResolveWanderPathMap(WanderState ws)
         {
-            if (ws.PathMapResolved) return ws.CachedPathMap;
-            ws.PathMapResolved = true;
             if (ws.Monster == null) return null;
             string key = !string.IsNullOrWhiteSpace(ws.Monster.InstanceKey) ? ws.Monster.InstanceKey : ws.Monster.ZoneName;
             if (string.IsNullOrWhiteSpace(key)) return null;
-            ws.CachedPathMap = PathMapCatalog.Instance.GetPathMap(key);
-            return ws.CachedPathMap;
+            return PathMapCatalog.Instance.GetPathMap(key);
         }
     }
 
@@ -552,8 +647,6 @@ namespace DungeonRunners.Combat
         public bool FixedZInit;
         public int HeadingFixed;
         public bool HeadingInit;
-        public PathMap CachedPathMap;
-        public bool PathMapResolved;
         public int LastLoggedFixedX = int.MinValue;
         public int LastLoggedFixedY = int.MinValue;
         public bool HasLoggedClientPos;
@@ -563,5 +656,9 @@ namespace DungeonRunners.Combat
         public int TargetFixedY;
         public int TargetHeadingWire;
         public bool MovingThisFrame;
+        public byte PathRetryCountdown;
+        public int PathRequestId = -1;
+        public List<(int FixedX, int FixedY)> Waypoints;
+        public int WaypointIndex;
     }
 }

@@ -59,6 +59,8 @@ namespace DungeonRunners.Core
             public int HeadingSinFixed;
             public bool HeightOnly;
             public bool EntityBounds;
+            public bool BossGate;
+            public bool BossChest;
             public int MinFixedX;
             public int MinFixedY;
             public int MinFixedZ;
@@ -719,6 +721,8 @@ namespace DungeonRunners.Core
                     HeadingSinFixed = DungeonRunners.Combat.UnitMover.ZRotateSinFixed(headingDegrees),
                     HeightOnly = authoredHeightOnly,
                     EntityBounds = entityBounds != null,
+                    BossGate = entityBounds != null && Gameplay.AuthoredWorldLayout.IsBossGate(placement),
+                    BossChest = entityBounds != null && Gameplay.AuthoredWorldLayout.IsBossChest(placement),
                     MinFixedX = bounds.MinFixedX,
                     MinFixedY = bounds.MinFixedY,
                     MinFixedZ = bounds.MinFixedZ,
@@ -742,6 +746,11 @@ namespace DungeonRunners.Core
                 }
             }
         }
+
+        private static bool IsRemovedObstacle(CollisionBox box) =>
+            (box.BossGate && PathMapCatalog.Instance.HasOpenBossGate(box.InstanceKey))
+            || (box.BossChest && PathMapCatalog.Instance.HasRemovedBossChest(
+                box.InstanceKey, box.PositionFixedX, box.PositionFixedY, box.PositionFixedZ));
 
         private static List<CollisionBox> BuildNativeCollisionQueryOrder(
             CollisionCache cache,
@@ -786,7 +795,7 @@ namespace DungeonRunners.Core
                     for (int cellBoxIndex = 0; cellBoxIndex < cellBoxes.Count; cellBoxIndex++)
                     {
                         CollisionBox box = cellBoxes[cellBoxIndex];
-                        if (markedSourceOrders.Contains(box.SourceOrder))
+                        if (markedSourceOrders.Contains(box.SourceOrder) || IsRemovedObstacle(box))
                             continue;
 
                         markedSourceOrders.Add(box.SourceOrder);
@@ -1174,7 +1183,7 @@ namespace DungeonRunners.Core
             for (int boxIndex = 0; boxIndex < cache.NativeUnbucketedBoxes.Count; boxIndex++)
             {
                 CollisionBox box = cache.NativeUnbucketedBoxes[boxIndex];
-                if (box == null || markedSourceOrders.Contains(box.SourceOrder))
+                if (box == null || markedSourceOrders.Contains(box.SourceOrder) || IsRemovedObstacle(box))
                     continue;
                 if (!FixedBoundsOverlap(
                         queryMinFixedX,

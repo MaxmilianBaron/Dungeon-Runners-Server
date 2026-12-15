@@ -49,7 +49,7 @@ public partial class CombatRuntime
                 EffectPath = effectPath,
                 ActionEffectPath = BuildAuthoredEffectPath(effectPath, action),
                 ActionFamily = family,
-                Strength = ResolveSkillLinearMod(action, "Strength", skillLevel),
+                Strength = ResolveStunStrength(action, isKnockDown, skillLevel),
                 ChanceWire = ResolveSpellEffectChanceWire(action),
                 IsKnockDown = isKnockDown
             };
@@ -135,6 +135,14 @@ public partial class CombatRuntime
             return true;
         }
 
+        private static int ResolveStunStrength(GCNode node, bool knockDown, int skillLevel)
+        {
+            // SpellKnockBackEffect starts at 90. An explicit zero still means zero.
+            if (!knockDown && !node.HasProperty("StrengthMin"))
+                return 90;
+            return ResolveSkillLinearMod(node, "Strength", skillLevel);
+        }
+
         private static int ResolveSkillLinearMod(GCNode node, string prefix, int skillLevel)
         {
             if (node == null || string.IsNullOrWhiteSpace(prefix))
@@ -162,7 +170,7 @@ public partial class CombatRuntime
             return $"{effectPath}.{child.Extends ?? "anonymous"}";
         }
 
-        private void ApplyMonsterStunActionSkillEffect(Monster monster, CombatTarget target, MonsterStunActionSkillEffect effect, string marker, string source)
+        private void ApplyMonsterStunActionSkillEffect(Monster monster, CombatTarget target, MonsterStunActionSkillEffect effect, string marker, string source, bool directCast = false)
         {
             if (monster == null || target == null || effect == null)
                 return;
@@ -173,7 +181,7 @@ public partial class CombatRuntime
                 Debug.LogError($"[SPELL-STUN-ACTION] attacker={monster.Name}#{monster.EntityId} target={target.Name}#{target.EntityId} skill={effect.SkillPath} effect={effect.ActionEffectPath} family={effect.ActionFamily} source={source ?? marker ?? "unknown"} result=NO_RNG reason=missing-room-rng sourceFunction=SpellEffect::CheckChance@0x00545FF0 Unit::CheckStunResist@0x0050C630");
                 return;
             }
-            ConsumeStunActionEffectRng(rng, monster, target, effect.SkillPath, effect.ActionEffectPath, effect.ActionFamily, effect.Strength, effect.ChanceWire, marker, source);
+            ConsumeStunActionEffectRng(rng, monster, target, effect.SkillPath, effect.ActionEffectPath, effect.ActionFamily, effect.Strength, effect.ChanceWire, marker, source, directCast);
         }
 
         private void ConsumeWeaponStunActionRng(MersenneTwister rng, Monster monster, CombatTarget target, MonsterWeaponDamageSkillEffect effect, string marker, string source)
@@ -186,7 +194,7 @@ public partial class CombatRuntime
                 ConsumeStunActionEffectRng(rng, monster, target, effect.SkillPath, effect.KnockDownEffectPath, "SpellKnockDownEffect", effect.KnockDownStrength, effect.KnockDownChanceWire, marker, source);
         }
 
-        private bool ConsumeStunActionEffectRng(MersenneTwister rng, Monster monster, CombatTarget target, string skillPath, string effectPath, string effectFamily, int strength, int chanceWire, string marker, string source)
+        private bool ConsumeStunActionEffectRng(MersenneTwister rng, Monster monster, CombatTarget target, string skillPath, string effectPath, string effectFamily, int strength, int chanceWire, string marker, string source, bool directCast = false)
         {
             if (rng == null)
                 return false;
@@ -208,7 +216,7 @@ public partial class CombatRuntime
                 return false;
             }
 
-            PlayerStunActionResolved action = BuildPlayerStunAction(monster, target, skillPath, effectPath, family, strength, chanceWire, chanceRaw, chanceRoll, resistWire, stunRaw, stunRoll, source ?? marker ?? "unknown");
+            PlayerStunActionResolved action = BuildPlayerStunAction(monster, target, skillPath, effectPath, family, strength, chanceWire, chanceRaw, chanceRoll, resistWire, stunRaw, stunRoll, source ?? marker ?? "unknown", directCast);
             if (target.Monster != null)
                 StartMonsterDamageReaction(target.Monster, action.ActionClassId, action.StrengthWire, monster.EntityId, source, false, true, monster.PosFixedX, monster.PosFixedY);
             else
@@ -217,12 +225,16 @@ public partial class CombatRuntime
             return true;
         }
 
-        private PlayerStunActionResolved BuildPlayerStunAction(Monster monster, CombatTarget target, string skillPath, string effectPath, string family, int strength, int chanceWire, uint chanceRaw, uint chanceRoll, int resistWire, uint stunRaw, uint stunRoll, string source)
+        private PlayerStunActionResolved BuildPlayerStunAction(Monster monster, CombatTarget target, string skillPath, string effectPath, string family, int strength, int chanceWire, uint chanceRaw, uint chanceRoll, int resistWire, uint stunRaw, uint stunRoll, string source, bool directCast)
         {
             int sourceFixedX = monster?.PosFixedX ?? 0;
             int sourceFixedY = monster?.PosFixedY ?? 0;
             if (monster != null)
+            {
                 TryGetMonsterClientVisiblePositionFixed(monster, target?.EntityId ?? 0, out sourceFixedX, out sourceFixedY);
+                if (directCast && family == "SpellKnockBackEffect")
+                    (sourceFixedX, sourceFixedY, _) = ResolveMonsterSkillOrigin(monster, sourceFixedX, sourceFixedY, monster.PosFixedZ);
+            }
             bool usesKnockDownAction;
             ushort strengthWire = ResolvePlayerStunActionStrengthWire(family, strength, out usesKnockDownAction);
             byte actionClassId = usesKnockDownAction
@@ -1112,11 +1124,16 @@ public partial class CombatRuntime
         private static int ResolveMonsterMovementSpeedFixed(Monster monster)
         {
             if (monster == null || monster.GetActiveAttributeModifierValue("IMMOBILE") > 0) return 0;
-            int speedF32 = monster.MoveSpeedF32 > 0
-                ? monster.MoveSpeedF32
-                : monster.WalkSpeedF32 > 0 ? monster.WalkSpeedF32 : 0;
-            UnitMover.CacheSpeedPerFrame(speedF32, monster.SpeedMod + monster.GetActiveAttributeModifierValue("SPEEDMOD"), out int effectiveSpeedF32);
+            ResolveMonsterMovementStepFixed(monster, out int effectiveSpeedF32);
             return effectiveSpeedF32;
+        }
+
+        private static int ResolveMonsterMovementStepFixed(Monster monster, out int effectiveSpeedF32)
+        {
+            int speedF32 = monster.MoveSpeedF32 > 0 ? monster.MoveSpeedF32 : Math.Max(0, monster.WalkSpeedF32);
+            speedF32 += monster.GetActiveAttributeModifierValue("SPEED") << 8;
+            int modifier = monster.SpeedMod + monster.GetActiveAttributeModifierValue("SPEEDMOD");
+            return UnitMover.CacheSpeedPerFrame(speedF32, modifier, out effectiveSpeedF32);
         }
 
         public int GetMonsterMovementSpeedFixed(Monster monster)

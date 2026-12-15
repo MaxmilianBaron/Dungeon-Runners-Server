@@ -206,7 +206,13 @@ namespace DungeonRunners.Networking
                             if (!IsPendingOwnerInputCurrent(batch))
                                 continue;
                             RRConnection conn = batch.Connection;
-                            if (!activation.Approach)
+                            if (_companionActivations.TryGetValue(message, out var owner))
+                            {
+                                _companionActivations.Remove(message);
+                                if (ReferenceEquals(owner, conn))
+                                    QueuePendingGnomeAction(conn, (ushort)conn.UnitBehaviorId, message[4], message[6], 0, activation.TargetId, activate: true);
+                            }
+                            else if (!activation.Approach)
                                 CompleteImmediateActivation(conn, message);
                             else if (conn.UseTargetMovingActive && conn.UseTargetMovingActivate
                                 && conn.UseTargetMovingActivateTargetId == activation.TargetId)

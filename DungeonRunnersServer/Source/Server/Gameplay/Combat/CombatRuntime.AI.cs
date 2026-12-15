@@ -77,13 +77,22 @@ public partial class CombatRuntime
                 && MatchesInstance(monster, target.InstanceKey);
         }
 
+        // The behavior watches the player entity until UpdateTargets releases it.
+        // Losing HP invalidates attacks immediately, but does not remove the actor from the room.
+        private bool IsWatchedPlayer(Monster monster, CombatTarget target)
+        {
+            return target?.PlayerState != null && monster.TargetId == target.EntityId
+                && monster.Behavior?.PrimaryTargetEntityId == target.EntityId
+                && MatchesInstance(monster, target.InstanceKey);
+        }
+
         private bool IsMonsterBehaviorPrimaryTargetValid(Monster monster, uint targetEntityId)
         {
             return monster != null
                 && TryGetCombatTarget(targetEntityId, out CombatTarget enemyTarget)
                 && IsMonsterEnemyOfTarget(monster, enemyTarget)
                 && monster.TargetId == targetEntityId
-                && IsMonsterFollowTargetValid(monster, targetEntityId);
+                && (IsMonsterFollowTargetValid(monster, targetEntityId) || IsWatchedPlayer(monster, enemyTarget));
         }
 
         private bool IsMonsterBehaviorAssistSourceValid(Monster monster, uint sourceEntityId)
@@ -92,17 +101,33 @@ public partial class CombatRuntime
                 && sourceEntityId != 0
                 && _activeMonsters.TryGetValue(sourceEntityId, out Monster source)
                 && source != null
-                && source.IsAlive
                 && source.Behavior != null
+                && !source.DeathRemoveSent
+                // DoAssistAction reads a watched unit's behavior. An alert delivered
+                // before a lethal hit still has its caller until the unit is removed.
+                && (source.IsAlive || (source.DeathLifecycleActive
+                    && monster.BehaviorAssistSourceEntityId == sourceEntityId))
                 && MatchesInstance(monster, source.InstanceKey);
         }
 
+        private MonsterBehavior2.SearchDistances CaptureMonsterSearchDistances(Monster monster)
+            => new(ComputeMonsterSearchAttackMinFixed(monster), ComputeMonsterSearchAttackMaxFixed(monster),
+                ComputeMonsterSearchRetreatMinFixed(monster), ComputeMonsterSearchRetreatMaxFixed(monster));
+
         private int ResolveMonsterSearchAttackMinFixed(Monster monster)
+            => monster?.Behavior?.CurrentSearchDistances?.AttackMin ?? ComputeMonsterSearchAttackMinFixed(monster);
+
+        private int ComputeMonsterSearchAttackMinFixed(Monster monster)
         {
-            return Math.Max(0, ResolveUnitBehaviorRadius130F32(monster));
+            // SearchForAttack uses the same lower bound for sampling, scoring
+            // and moving to a new position while following a moving target.
+            return SaturatingAddFixed8(ResolveUnitBehaviorRadius130F32(monster), monster?.FleeRangeF32 ?? 0);
         }
 
         private int ResolveMonsterSearchAttackMaxFixed(Monster monster)
+            => monster?.Behavior?.CurrentSearchDistances?.AttackMax ?? ComputeMonsterSearchAttackMaxFixed(monster);
+
+        private int ComputeMonsterSearchAttackMaxFixed(Monster monster)
         {
             if (monster == null)
                 return 0;
@@ -111,23 +136,27 @@ public partial class CombatRuntime
                 ResolveTargetCombatRadiusFixed(TryGetCombatTarget(ResolveMonsterActionTargetEntityId(monster), out CombatTarget target) ? target : null));
         }
 
-        private int ResolveMonsterSearchAttackDistanceSpanFixed(Monster monster)
+        // SearchForAttack shifts the signed difference, skips only zero and then uses unsigned
+        // division. A Lookout can have a flee range greater than its maximum attack distance.
+        private static uint SearchDistanceSpan(int minimum, int maximum)
+            => unchecked((uint)((maximum - minimum) >> 8));
+
+        private static int SampleSearchDistance(int minimum, int maximum, uint raw)
         {
-            int minFixed = ResolveMonsterSearchAttackMinFixed(monster);
-            int maxFixed = ResolveMonsterSearchAttackMaxFixed(monster);
-            return Math.Max(0, (maxFixed - minFixed) >> 8);
+            uint span = SearchDistanceSpan(minimum, maximum);
+            return span == 0 ? minimum : unchecked(minimum + ((int)(raw % span) << 8));
         }
+
+        private uint ResolveMonsterSearchAttackDistanceSpanFixed(Monster monster)
+            => SearchDistanceSpan(ResolveMonsterSearchAttackMinFixed(monster), ResolveMonsterSearchAttackMaxFixed(monster));
 
         private int ResolveMonsterSearchAttackDistanceFixed(Monster monster, uint raw)
-        {
-            int minFixed = ResolveMonsterSearchAttackMinFixed(monster);
-            int spanFixed = ResolveMonsterSearchAttackDistanceSpanFixed(monster);
-            if (spanFixed == 0)
-                return minFixed;
-            return SaturatingAddFixed8(minFixed, (int)(raw % (uint)spanFixed) << 8);
-        }
+            => SampleSearchDistance(ResolveMonsterSearchAttackMinFixed(monster), ResolveMonsterSearchAttackMaxFixed(monster), raw);
 
         private int ResolveMonsterSearchRetreatMinFixed(Monster monster)
+            => monster?.Behavior?.CurrentSearchDistances?.RetreatMin ?? ComputeMonsterSearchRetreatMinFixed(monster);
+
+        private int ComputeMonsterSearchRetreatMinFixed(Monster monster)
         {
             if (monster == null)
                 return 0;
@@ -137,6 +166,9 @@ public partial class CombatRuntime
         }
 
         private int ResolveMonsterSearchRetreatMaxFixed(Monster monster)
+            => monster?.Behavior?.CurrentSearchDistances?.RetreatMax ?? ComputeMonsterSearchRetreatMaxFixed(monster);
+
+        private int ComputeMonsterSearchRetreatMaxFixed(Monster monster)
         {
             if (monster == null)
                 return 0;
@@ -147,25 +179,22 @@ public partial class CombatRuntime
                 0x4b00);
         }
 
-        private int ResolveMonsterSearchRetreatDistanceSpanFixed(Monster monster)
-        {
-            int minFixed = ResolveMonsterSearchRetreatMinFixed(monster);
-            int maxFixed = ResolveMonsterSearchRetreatMaxFixed(monster);
-            return Math.Max(0, (maxFixed - minFixed) >> 8);
-        }
+        private uint ResolveMonsterSearchRetreatDistanceSpanFixed(Monster monster)
+            => SearchDistanceSpan(ResolveMonsterSearchRetreatMinFixed(monster), ResolveMonsterSearchRetreatMaxFixed(monster));
 
         private int ResolveMonsterSearchRetreatDistanceFixed(Monster monster, uint raw)
+            => SampleSearchDistance(ResolveMonsterSearchRetreatMinFixed(monster), ResolveMonsterSearchRetreatMaxFixed(monster), raw);
+
+        private bool TryGetAttackSearchTarget(Monster monster, out CombatTarget target)
         {
-            int minFixed = ResolveMonsterSearchRetreatMinFixed(monster);
-            int spanFixed = ResolveMonsterSearchRetreatDistanceSpanFixed(monster);
-            if (spanFixed == 0)
-                return minFixed;
-            return SaturatingAddFixed8(minFixed, (int)(raw % (uint)spanFixed) << 8);
+            target = null;
+            return monster != null && TryGetCombatTarget(monster.TargetId, out target)
+                && (target.IsAlive || IsWatchedPlayer(monster, target));
         }
 
         private int ScoreMonsterCurrentAttackLocationFixed(Monster monster)
         {
-            if (monster == null || !TryGetCombatTarget(monster.TargetId, out CombatTarget target) || target == null || !target.IsAlive)
+            if (!TryGetAttackSearchTarget(monster, out CombatTarget target))
                 return 0;
             TryPeekMonsterClientVisiblePositionFixed(monster, target.EntityId, out int monsterFixedX, out int monsterFixedY, out _);
             return ScoreMonsterAttackPointFixed(monster, monsterFixedX, monsterFixedY, out _, out _);
@@ -175,7 +204,7 @@ public partial class CombatRuntime
         {
             fixedX = monster?.PosFixedX ?? 0;
             fixedY = monster?.PosFixedY ?? 0;
-            if (monster == null || !TryGetCombatTarget(monster.TargetId, out CombatTarget target) || target == null || !target.IsAlive)
+            if (!TryGetAttackSearchTarget(monster, out CombatTarget target))
                 return 0;
             VectorType2D direction = VectorType2D.FromHeading(new Fixed32(headingFixed));
             ResolveSearchForAttackTargetPositionFixed(target, out int targetFixedX, out int targetFixedY, out _);
@@ -188,7 +217,7 @@ public partial class CombatRuntime
         {
             fixedX = candidateFixedX;
             fixedY = candidateFixedY;
-            if (monster == null || !TryGetCombatTarget(monster.TargetId, out CombatTarget target) || target == null || !target.IsAlive)
+            if (!TryGetAttackSearchTarget(monster, out CombatTarget target))
                 return 0;
             int minFixed = ResolveMonsterSearchAttackMinFixed(monster);
             int maxFixed = ResolveMonsterSearchAttackMaxFixed(monster);
@@ -257,7 +286,10 @@ public partial class CombatRuntime
             if (monster == null || !TryGetCombatTarget(monster.TargetId, out CombatTarget target) || target == null || !target.IsAlive)
                 return 0;
             VectorType2D direction = VectorType2D.FromHeading(new Fixed32(headingFixed));
-            ResolveMonsterBehaviorTargetPositionFixed(monster, target, out int targetFixedX, out int targetFixedY, out _);
+            // SearchForAttack::ScanForRetreatLocation and ScoreRetreatLocation
+            // both use the current target position, even with movement samples queued.
+            int targetFixedX = target.ClientSimulationPosFixedX;
+            int targetFixedY = target.ClientSimulationPosFixedY;
             int candidateFixedX = targetFixedX + (int)(((long)direction.X.RawValue * distanceFixed) >> 8);
             int candidateFixedY = targetFixedY + (int)(((long)direction.Y.RawValue * distanceFixed) >> 8);
             fixedX = candidateFixedX;
@@ -357,7 +389,8 @@ public partial class CombatRuntime
             string result)
         {
             TryPeekMonsterClientVisiblePositionFixed(monster, target.EntityId, out int actorFixedX, out int actorFixedY, out _);
-            ResolveMonsterBehaviorTargetPositionFixed(monster, target, out int targetFixedX, out int targetFixedY, out _);
+            int targetFixedX = target.ClientSimulationPosFixedX;
+            int targetFixedY = target.ClientSimulationPosFixedY;
             Debug.LogError($"[MON-SEARCH-RETREAT-SCORE] entity={monster.EntityId} tick={_combatTick} unitState31B={monster.UnitState31B} actorFixed8=({actorFixedX},{actorFixedY}) targetFixed8=({targetFixedX},{targetFixedY}) candidateFixed8=({candidateFixedX},{candidateFixedY}) endpointFixed8=({endpointFixedX},{endpointFixedY}) score={score} result={result}");
         }
 
@@ -765,8 +798,10 @@ public partial class CombatRuntime
         {
             if (monster == null || monster.TargetId == 0)
                 return false;
-            if (!TryGetCombatTarget(monster.TargetId, out CombatTarget target) || target == null || !target.IsAlive)
+            if (!TryGetCombatTarget(monster.TargetId, out CombatTarget target) || target == null)
                 return false;
+            if (!target.IsAlive)
+                return IsWatchedPlayer(monster, target);
             if (monster.DeferredTargetScanMessageReleased)
             {
                 monster.DeferredTargetScanMessageReleased = false;
@@ -1126,6 +1161,14 @@ public partial class CombatRuntime
             return true;
         }
 
+        internal static bool ShouldRefreshUseTargetPath(Monster monster, CombatTarget target)
+        {
+            // UseTarget::UpdateMoving checks the target before testing the pursuer.
+            // The previous path can end one frame before the refresh falls due.
+            return target.UnitFollowClientMovingThisFrame
+                && monster.UnitMoverPathOwner is 0 or MONSTER_MOVE_TO_POINT_USE_TARGET;
+        }
+
         private void MoveMonsterToUseTarget(Monster monster, bool refresh)
         {
             if (!TryGetBoundMonsterUseTarget(monster, out CombatTarget target))
@@ -1133,8 +1176,7 @@ public partial class CombatRuntime
             ResolveMonsterActionTargetPositionFixed(target, out int targetX, out int targetY, out _);
             if (refresh)
             {
-                if (monster.UnitMoverPathOwner != MONSTER_MOVE_TO_POINT_USE_TARGET
-                    || (monster.UnitMoverPathTargetFixedX == targetX && monster.UnitMoverPathTargetFixedY == targetY))
+                if (!ShouldRefreshUseTargetPath(monster, target))
                     return;
                 string mapKey = ResolveMonsterPathMapKey(monster);
                 PathMap map = string.IsNullOrWhiteSpace(mapKey) ? null : PathMapCatalog.Instance.GetPathMap(mapKey);

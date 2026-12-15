@@ -110,12 +110,14 @@ public partial class CombatRuntime
             return UnitMover.IntSqrt(dx * dx + dy * dy);
         }
 
-        private bool StartMonsterDamageReaction(Monster target, byte actionId, int strength, uint sourceEntityId, string source, bool preserveEffectContextPose, bool hasDamagePosition = false, int damagePositionFixedX = 0, int damagePositionFixedY = 0)
+        private bool StartMonsterDamageReaction(Monster target, byte actionId, int strength, uint sourceEntityId, string source, bool useWeaponPosition, bool hasDamagePosition = false, int damagePositionFixedX = 0, int damagePositionFixedY = 0)
         {
             if (target?.Behavior == null)
                 return false;
-            int targetFixedX = preserveEffectContextPose || hasDamagePosition ? target.PosFixedX : target.PosFixedX & ~0xFF;
-            int targetFixedY = preserveEffectContextPose || hasDamagePosition ? target.PosFixedY : target.PosFixedY & ~0xFF;
+            // Unit::onApplyDamage uses the target's full position. Only Weapon::getPosition
+            // clears the low byte of the origin when building a direct weapon hit.
+            int targetFixedX = target.PosFixedX;
+            int targetFixedY = target.PosFixedY;
             int sourceFixedX = targetFixedX;
             int sourceFixedY = targetFixedY;
             if (hasDamagePosition)
@@ -125,8 +127,8 @@ public partial class CombatRuntime
             }
             else if (sourceEntityId != 0 && _players.TryGetValue(sourceEntityId, out CombatPlayer player) && player != null)
             {
-                sourceFixedX = preserveEffectContextPose ? player.PosFixedX : player.PosFixedX & ~0xFF;
-                sourceFixedY = preserveEffectContextPose ? player.PosFixedY : player.PosFixedY & ~0xFF;
+                sourceFixedX = useWeaponPosition ? player.PosFixedX & ~0xFF : player.PosFixedX;
+                sourceFixedY = useWeaponPosition ? player.PosFixedY & ~0xFF : player.PosFixedY;
             }
             int headingFixed = UnitMover.VectorToHeadingFixed(targetFixedX - sourceFixedX, targetFixedY - sourceFixedY);
             MeleeBehaviorContext behaviorContext = BuildMeleeBehaviorContextForMonster(target);
@@ -176,12 +178,9 @@ public partial class CombatRuntime
                 {
                     delayRaw = RngLedger.Generate(rng, "room", "KnockDown::States:recovery-delay", $"{monster.Name}#{monster.EntityId}", monster.EntityId);
                     delayTicks = delayRaw % 30u + 30u;
-                    monster.DamageReactionRecoveryEndTick = _combatTick + delayTicks + 1u;
                 }
-                else
-                {
-                    monster.DamageReactionRecoveryEndTick = _combatTick + delayTicks;
-                }
+                // StateMachine::SendMessage schedules both actions for current + delay + 1.
+                monster.DamageReactionRecoveryEndTick = _combatTick + delayTicks + 1u;
                 monster.DamageReactionPhase = 3;
                 Debug.LogError($"[DAMAGE-REACTION] target={monster.Name}#{monster.EntityId} phase=RECOVERY actionId=0x{monster.DamageReactionActionId:X2} delayRaw=0x{delayRaw:X8} delayTicks={delayTicks} endTick={monster.DamageReactionRecoveryEndTick} sourceFunction=KnockDown::States@0x0052A380 KnockBack::States@0x00529A20");
                 return;
@@ -873,9 +872,11 @@ public partial class CombatRuntime
             public bool TargetMovingThisFrame => TargetMoving;
             public bool TargetInMeleeReach => DistFixed <= RangeFixed;
             public bool TargetIsPlayer => Runtime?.GetPlayer(TargetEntityId) != null;
-            public bool HasAttackDistanceRange => Runtime != null && Runtime.ResolveMonsterSearchAttackDistanceSpanFixed(Monster) > 0;
+            public Behavior.MonsterBehavior2.SearchDistances CaptureSearchDistances() =>
+                Runtime?.CaptureMonsterSearchDistances(Monster) ?? default;
+            public bool HasAttackDistanceRange => Runtime != null && Runtime.ResolveMonsterSearchAttackDistanceSpanFixed(Monster) != 0;
             public int ResolveAttackDistance(uint raw) => Runtime?.ResolveMonsterSearchAttackDistanceFixed(Monster, raw) ?? 0;
-            public bool HasRetreatDistanceRange => Runtime != null && Runtime.ResolveMonsterSearchRetreatDistanceSpanFixed(Monster) > 0;
+            public bool HasRetreatDistanceRange => Runtime != null && Runtime.ResolveMonsterSearchRetreatDistanceSpanFixed(Monster) != 0;
             public int ResolveRetreatDistance(uint raw) => Runtime?.ResolveMonsterSearchRetreatDistanceFixed(Monster, raw) ?? 0;
             public int ScoreCurrentAttackLocation() => Runtime?.ScoreMonsterCurrentAttackLocationFixed(Monster) ?? 0;
             public void OnAttackPositionReached() => Runtime?.OnAttackPositionReached(Monster);

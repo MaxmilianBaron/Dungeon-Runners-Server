@@ -58,6 +58,34 @@ namespace DungeonRunners.Networking
             return true;
         }
 
+        // A click on a companion during a swing is a pending Activate, not an
+        // immediate return to FollowClient. Bind it to the response that admits it.
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<byte[], RRConnection> _companionActivations = new();
+
+        internal bool QueueCompanionActivation(RRConnection conn, ushort componentId, ushort targetId,
+            byte responseId, byte sessionId, Func<RRConnection, DungeonRunners.Utilities.LEWriter, bool> writeSynch)
+        {
+            return QueueSimulationComponentUpdate(conn, componentId, () =>
+            {
+                byte[] packet = BuildActivationResponse(conn, componentId, targetId, responseId, sessionId, writeSynch);
+                if (packet.Length != 0)
+                    _companionActivations.Add(packet, conn);
+                return packet;
+            });
+        }
+
+        private void QueuePendingGnomeAction(RRConnection conn, ushort componentId, byte responseId,
+            byte sessionId, byte slot, ushort targetId, bool activate)
+        {
+            DiscardPendingPlayerUsePositionWeaponBehaviorAction(conn, "UseTarget-replaces-pending-UsePosition");
+            DiscardPendingPlayerSpellBehaviorAction(conn, 0, "UseTarget-replaces-pending-UsePosition");
+            DiscardPendingSelfCastBehaviorAction(conn);
+            BeginPendingUseTarget(conn, componentId, responseId, sessionId, slot, targetId);
+            conn.PendingUseTargetIsActivation = activate;
+            conn.PendingUseTargetIsRedundant = !activate && conn.HasActiveUseTarget
+                && IsUseTargetActionRedundant(conn.ActiveUseTargetFlags, conn.ActiveUseTargetId, slot, targetId);
+        }
+
         private void HandlePlayerUseBlingGnome(RRConnection conn, ushort componentId, byte responseId,
             byte sessionId, byte slot, ushort targetId, bool behaviorChildStart = false,
             ulong unitFollowClientWaitThroughOverride = ulong.MaxValue)
@@ -66,20 +94,7 @@ namespace DungeonRunners.Networking
                 return;
             if (HasCurrentPlayerBehaviorSlot(conn))
             {
-                DiscardPendingPlayerUsePositionWeaponBehaviorAction(conn, "UseTarget-replaces-pending-UsePosition");
-                DiscardPendingPlayerSpellBehaviorAction(conn, 0, "UseTarget-replaces-pending-UsePosition");
-                DiscardPendingSelfCastBehaviorAction(conn);
-                ClearPendingUseTargetBehaviorAction(conn);
-                conn.HasPendingUseTargetAction = true;
-                conn.PendingUseTargetActionId = targetId;
-                conn.PendingUseTargetFlags = slot;
-                conn.PendingUseTargetComponentId = componentId;
-                conn.PendingUseTargetSessionId = sessionId;
-                conn.PendingUseTargetResponseId = responseId;
-                conn.PendingUseTargetReceivedTick = _combatTick;
-                conn.PendingUseTargetActionSequence = conn.LastPlayerUseTargetActionSequence;
-                conn.PendingUseTargetIsRedundant = conn.HasActiveUseTarget
-                    && IsUseTargetActionRedundant(conn.ActiveUseTargetFlags, conn.ActiveUseTargetId, slot, targetId);
+                QueuePendingGnomeAction(conn, componentId, responseId, sessionId, slot, targetId, activate: false);
                 return;
             }
             PlayerState state = GetPlayerState(conn.ConnId.ToString());

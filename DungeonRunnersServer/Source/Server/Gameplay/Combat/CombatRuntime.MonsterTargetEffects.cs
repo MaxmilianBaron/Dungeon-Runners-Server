@@ -308,7 +308,7 @@ namespace DungeonRunners.Combat
                         EffectPath = effectPath,
                         ActionEffectPath = nodePath,
                         ActionFamily = knockDown ? "SpellKnockDownEffect" : "SpellKnockBackEffect",
-                        Strength = ResolveSkillLinearMod(node, "Strength", skillLevel),
+                        Strength = ResolveStunStrength(node, knockDown, skillLevel),
                         ChanceWire = ResolveSpellEffectChanceWire(node),
                         IsKnockDown = knockDown
                     }
@@ -827,7 +827,8 @@ namespace DungeonRunners.Combat
                 return false;
             }
             monster.ActiveSkillEffectPlan = skillPlan;
-            handled = ExecuteMonsterTargetEffectNode(skillPlan.Root, monster, target, distF32, marker, source, out hpShifted, out deferred);
+            handled = ExecuteMonsterTargetEffectNode(skillPlan.Root, monster, target, distF32, marker, source,
+                out hpShifted, out deferred, directCast: true);
             return handled;
         }
 
@@ -842,7 +843,8 @@ namespace DungeonRunners.Combat
             out bool deferred,
             (int X, int Y, int Z)? targetPosition = null,
             List<CombatTarget> projectileAreaDamageTargets = null,
-            bool friendlyProjectileTarget = false)
+            bool friendlyProjectileTarget = false,
+            bool directCast = false)
         {
             hpShifted = false;
             deferred = false;
@@ -856,7 +858,7 @@ namespace DungeonRunners.Combat
                 foreach (MonsterTargetEffectNode child in plan.Children)
                 {
                     handled &= ExecuteMonsterTargetEffectNode(child, sourceMonster, target, distF32, marker, source,
-                        out bool childHp, out bool childDeferred, targetPosition, projectileAreaDamageTargets, friendlyProjectileTarget);
+                        out bool childHp, out bool childDeferred, targetPosition, projectileAreaDamageTargets, friendlyProjectileTarget, directCast);
                     hpShifted |= childHp;
                     deferred |= childDeferred;
                 }
@@ -876,7 +878,7 @@ namespace DungeonRunners.Combat
                     foreach (MonsterTargetEffectNode child in plan.Children)
                     {
                         handled &= ExecuteMonsterTargetEffectNode(child, sourceMonster, aoeTarget, distF32, marker, source,
-                            out bool childHp, out bool childDeferred, projectileAreaDamageTargets: projectileAreaDamageTargets);
+                            out bool childHp, out bool childDeferred, projectileAreaDamageTargets: projectileAreaDamageTargets, directCast: directCast);
                         memberHpShifted |= childHp;
                         deferred |= childDeferred;
                     }
@@ -892,7 +894,7 @@ namespace DungeonRunners.Combat
             {
                 if (!PassesMonsterTargetEffectChance(sourceMonster, target, plan.EffectPath, plan.ChanceWire))
                     return true;
-                deferred = QueueMonsterActiveSkillProjectile(sourceMonster, target, plan.Projectile, marker, source);
+                deferred = QueueMonsterActiveSkillProjectile(sourceMonster, target, plan.Projectile, marker, source, directCast);
                 return deferred;
             }
             if (plan.Kind == MonsterTargetEffectNodeKind.Chain)
@@ -913,7 +915,8 @@ namespace DungeonRunners.Combat
                 if (landed)
                     foreach (MonsterTargetEffectNode child in plan.Children)
                     {
-                        ExecuteMonsterTargetEffectNode(child, sourceMonster, target, distF32, marker, source, out bool childHp, out bool childDeferred);
+                        ExecuteMonsterTargetEffectNode(child, sourceMonster, target, distF32, marker, source,
+                            out bool childHp, out bool childDeferred, directCast: directCast);
                         hpShifted |= childHp;
                         deferred |= childDeferred;
                     }
@@ -921,7 +924,7 @@ namespace DungeonRunners.Combat
             }
             if (plan.Kind == MonsterTargetEffectNodeKind.StunAction)
             {
-                ApplyMonsterStunActionSkillEffect(sourceMonster, target, plan.StunAction, marker, source);
+                ApplyMonsterStunActionSkillEffect(sourceMonster, target, plan.StunAction, marker, source, directCast);
                 return true;
             }
             if (plan.Kind == MonsterTargetEffectNodeKind.AttributeModifier)
@@ -967,15 +970,21 @@ namespace DungeonRunners.Combat
             CombatTarget target,
             MonsterProjectilePlan projectile,
             string marker,
-            string source)
+            string source,
+            bool directCast)
         {
             if (monster == null || target == null || !target.HasUnitState || projectile?.Impact == null)
                 return false;
             if (!TryPeekMonsterClientVisiblePositionFixed(monster, target.EntityId, out int sourceFixedX, out int sourceFixedY, out int sourceFixedZ))
                 return false;
             ResolveMonsterActionTargetPositionFixed(target, out int targetFixedX, out int targetFixedY, out int targetFixedZ);
+            // Targeted casts raise both endpoints by the animation's source height.
+            (int X, int Y, int Z) launch = directCast
+                ? ResolveMonsterSkillOrigin(monster, sourceFixedX, sourceFixedY, sourceFixedZ)
+                : (sourceFixedX, sourceFixedY, sourceFixedZ);
+            int aimZ = unchecked(targetFixedZ + (launch.Z - sourceFixedZ));
             return EnqueueMonsterActiveSkillProjectile(monster, target, projectile, marker, source,
-                (sourceFixedX, sourceFixedY, sourceFixedZ), (targetFixedX, targetFixedY, targetFixedZ));
+                launch, (targetFixedX, targetFixedY, aimZ));
         }
 
         private bool QueueMonsterPositionProjectile(Monster monster, MonsterProjectilePlan projectile,
@@ -1661,7 +1670,9 @@ namespace DungeonRunners.Combat
             }
             uint damageWire = unchecked((uint)Math.Max(0, rawDamage));
             uint beforeHP = target.CurrentHPWire;
-            DamageQueryResult query = ApplyPlayerDamageQueryWire(damageWire, target, monster, damage.DamageTypeId, damage.DamageKind, source ?? marker ?? "SpellDamageEffect", monster.Level, rng, true);
+            // SpellDamageEffect clears Damage's resistance flag. SpellWeaponDamageEffect keeps it.
+            DamageQueryResult query = ApplyPlayerDamageQueryWire(damageWire, target, monster, damage.DamageTypeId,
+                damage.DamageKind, source ?? marker ?? "SpellDamageEffect", monster.Level, rng, resistable: false);
             uint adjustedDamageWire = query.AdjustedDamageWire;
             uint afterHP = beforeHP;
             uint effectRaw = 0;

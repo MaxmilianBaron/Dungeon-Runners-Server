@@ -179,7 +179,7 @@ namespace DungeonRunners.Networking
             public int FollowClientRecordsAtAdmission;
         }
 
-        private struct PendingPlayerUsePositionBehaviorAction
+        private sealed class PendingPlayerUsePositionBehaviorAction
         {
             public int ConnId;
             public string InstanceKey;
@@ -195,6 +195,7 @@ namespace DungeonRunners.Networking
             public long SourceSequence;
             public int FollowClientRecordsAtAdmission;
             public bool WeaponAction;
+            public PendingSpell SpellInput;
         }
 
         private struct PendingPlayerUsePositionAdmission
@@ -735,9 +736,6 @@ namespace DungeonRunners.Networking
                 return true;
 
             var writer = new LEWriter();
-            writer.WriteByte(0x07);
-            writer.WriteByte(0x35);
-            writer.WriteUInt16((ushort)conn.ModifiersId);
             writer.WriteByte(0x00);
             WriteGCType(writer, QUEST_XP_BONUS_MODIFIER_GC_TYPE, preserveCase: true);
             writer.WriteUInt32(QUEST_XP_BONUS_MODIFIER_ID);
@@ -745,11 +743,9 @@ namespace DungeonRunners.Networking
             writer.WriteUInt32(0);
             writer.WriteUInt32(0x00000000);
             writer.WriteByte(0x01);
-            WritePlayerEntitySynch(conn, writer);
-            writer.WriteByte(0x06);
-
-            SendCompressedA(conn, 0x01, 0x0F, writer.ToArray());
-            Debug.LogError($"[QUEST-XP-BUFF]  Sent QuestXPBonus modifier (+15% EXPMOD)");
+            if (!QueueSynchronizedComponentUpdate(conn, (ushort)conn.ModifiersId, writer.ToArray(), WritePlayerEntitySynch))
+                return false;
+            Debug.LogError($"[QUEST-XP-BUFF]  Queued QuestXPBonus modifier (+15% EXPMOD)");
 
             RecordModifierSent(conn.LoginName, QUEST_XP_BONUS_MODIFIER_GC_TYPE, QUEST_XP_BONUS_MODIFIER_ID,
                 level: 0, powerLevel: 0, duration: 0, sourceIsSelf: 1);
@@ -891,7 +887,7 @@ namespace DungeonRunners.Networking
         private const uint ZoneSpawnInvulnerabilitySpawnDelayTicks = 23;
         private const uint ZoneSpawnInvulnerabilityModifierId = 3;
 
-        private struct PendingSpell
+        internal struct PendingSpell
         {
             public int EffectLevel;
             public HashSet<uint> PiercedTargets;
@@ -952,9 +948,23 @@ namespace DungeonRunners.Networking
             public int MaxDistanceF32;
             public bool ProjectileGeometryInitialized;
             public bool WeaponProjectileRuntime;
+
+            internal void SchedulePositionCast(uint tick, bool startsAfterSkillsChild)
+            {
+                ActionAdmissionApplied = true;
+                SkillUseTick = tick;
+                StartsAfterSkillsChild = startsAfterSkillsChild;
+                FireTick = startsAfterSkillsChild
+                    ? ResolveActiveSkillEffectTickAfterSkillsChild(tick, Spell, State)
+                    : ResolveActiveSkillEffectTickBeforeSkillsChild(tick, Spell, State);
+                LastUpdateTick = FireTick;
+                DueTick = ResolvePendingSpellDueTick(FireTick, Spell, ProjectileDelayTicks);
+            }
         }
 
-        private sealed class PendingChainSpell
+        internal enum SpellImpact { NoEffect, Applied, Resisted }
+
+        internal sealed class PendingChainSpell
         {
             public long Sequence;
             public RRConnection Conn;
@@ -974,6 +984,16 @@ namespace DungeonRunners.Networking
             public int LastFixedZ;
             public int SkillLevel;
             public bool WaitingForExpiry;
+
+            internal void ScheduleAfterImpact(uint tick, SpellImpact impact)
+            {
+                RemainingChains--;
+                ActiveBranchExpiryTick = unchecked((int)tick) + Math.Max(1, Spell.ChainLifespanTicks);
+                // SpellChainProjectile::doImpact inhibits the next fork upon
+                // resistance or immunity, leaving the current branch to expire.
+                WaitingForExpiry = RemainingChains <= 0 || (impact == SpellImpact.Resisted && Spell.ChainStopsOnResist);
+                DueTick = WaitingForExpiry ? ActiveBranchExpiryTick : unchecked((int)tick) + Math.Max(1, Spell.ChainDelayTicks);
+            }
         }
 
         private struct SpellProjectileGeometry
@@ -1902,7 +1922,7 @@ namespace DungeonRunners.Networking
                     continue;
                 }
 
-                ApplySpellDamageToMonster(
+                var impact = ApplySpellDamageToMonster(
                     pending.Conn,
                     pending.State,
                     pending.Spell,
@@ -1917,22 +1937,11 @@ namespace DungeonRunners.Networking
                 pending.LastFixedX = targetFixedX;
                 pending.LastFixedY = targetFixedY;
                 pending.LastFixedZ = targetFixedZ;
-                pending.RemainingChains--;
-                pending.ActiveBranchExpiryTick = unchecked((int)simulationTick) + Math.Max(1, pending.Spell.ChainLifespanTicks);
-                if (pending.RemainingChains > 0)
-                {
-                    pending.DueTick = unchecked((int)simulationTick) + Math.Max(1, pending.Spell.ChainDelayTicks);
-                    _pendingChainSpells.Enqueue(pending);
-                    remains = true;
+                pending.ScheduleAfterImpact(simulationTick, impact);
+                _pendingChainSpells.Enqueue(pending);
+                remains = true;
+                if (!pending.WaitingForExpiry)
                     Debug.LogError($"[SPELL-CHAIN] state=advance seq={pending.Sequence} center={target.EntityId} dueTick={pending.DueTick} expiryTick={pending.ActiveBranchExpiryTick} remaining={pending.RemainingChains} sourceFunction=SpellChainProjectile::update@0x0054C7E0");
-                }
-                else
-                {
-                    pending.WaitingForExpiry = true;
-                    pending.DueTick = pending.ActiveBranchExpiryTick;
-                    _pendingChainSpells.Enqueue(pending);
-                    remains = true;
-                }
             }
 
             if (!found || !remains)

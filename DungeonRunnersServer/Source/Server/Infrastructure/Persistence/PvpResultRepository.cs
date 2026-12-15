@@ -227,7 +227,7 @@ namespace DungeonRunners.Database
                 return false;
             try
             {
-                using var connection = GameDatabase.GetConnection();
+                using var connection = GameDatabase.GetRuntimeConnection();
                 using var command = connection.CreateCommand();
                 command.CommandText = @"SELECT applied_at, return_zone, return_zone_id,
                     return_pos_fixed_x, return_pos_fixed_y, return_pos_fixed_z
@@ -264,7 +264,7 @@ namespace DungeonRunners.Database
             try
             {
                 normalized = character.DeepClone();
-                using var connection = GameDatabase.GetConnection();
+                using var connection = GameDatabase.GetRuntimeConnection();
                 using var command = connection.CreateCommand();
                 command.CommandText = @"SELECT return_zone, return_zone_id,
                     return_pos_fixed_x, return_pos_fixed_y, return_pos_fixed_z

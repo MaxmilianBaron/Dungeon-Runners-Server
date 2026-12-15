@@ -1051,8 +1051,9 @@ public partial class CombatRuntime
             public string Reason;
         }
 
-        private AttackTiming ResolveAttackTiming(GCNode authoredDesc, bool weaponUsesProjectile, string source, int projectileAnimationId)
+        private AttackTiming ResolveAttackTiming(GCNode authoredDesc, int weaponClassId, bool projectile, int shotType, string source)
         {
+            bool singleShot = projectile && shotType == 0;
             var timing = new AttackTiming
             {
                 TotalFrames = new[] { 0, 0, 0 },
@@ -1068,7 +1069,7 @@ public partial class CombatRuntime
             if (string.IsNullOrEmpty(animationsPath))
             {
                 timing.Reason = "missing-animations-path";
-                Debug.LogError($"[ATTACK-TIMING] source='{source ?? "unknown"}' reason={timing.Reason} sourceKind={timing.Source} sourceFunction={(weaponUsesProjectile ? "RangedWeapon::computeAttackTicks@0x00596560" : "MeleeWeapon::computeAttackTicks@0x00592520")}");
+                Debug.LogError($"[ATTACK-TIMING] source='{source ?? "unknown"}' reason={timing.Reason} sourceKind={timing.Source} sourceFunction={(singleShot ? "RangedWeapon::computeAttackTicks@0x00596560" : "MeleeWeapon::computeAttackTicks@0x00592520")}");
                 return timing;
             }
 
@@ -1076,7 +1077,7 @@ public partial class CombatRuntime
             if (animations == null || animations.AnonymousChildren == null || animations.AnonymousChildren.Count == 0)
             {
                 timing.Reason = "empty-animation-node";
-                Debug.LogError($"[ATTACK-TIMING] source='{source ?? "unknown"}' path='{animationsPath}' reason={timing.Reason} sourceKind={timing.Source} sourceFunction={(weaponUsesProjectile ? "RangedWeapon::computeAttackTicks@0x00596560" : "MeleeWeapon::computeAttackTicks@0x00592520")}");
+                Debug.LogError($"[ATTACK-TIMING] source='{source ?? "unknown"}' path='{animationsPath}' reason={timing.Reason} sourceKind={timing.Source} sourceFunction={(singleShot ? "RangedWeapon::computeAttackTicks@0x00596560" : "MeleeWeapon::computeAttackTicks@0x00592520")}");
                 return timing;
             }
 
@@ -1089,6 +1090,8 @@ public partial class CombatRuntime
                     animationById[id] = animation;
             }
 
+            int primaryAnimationId = weaponClassId * 100 + 10;
+            int projectileAnimationId = projectile ? primaryAnimationId + (shotType == 0 ? 0 : 5) : 0;
             if (animationById.TryGetValue(projectileAnimationId, out GCNode projectileAnimation)
                 && SpellDatabase.TryParseSourceOffsetFixed(projectileAnimation, out int offsetX, out int offsetY, out int offsetZ)
                 && (offsetX != 0 || offsetY != 0 || offsetZ != 0))
@@ -1098,18 +1101,32 @@ public partial class CombatRuntime
                 timing.ProjectileSourceOffsetZ = offsetZ;
             }
 
+            // RangedWeapon::update takes duration, trigger and sound from
+            // the same class-specific row as its source position. The
+            // built-in single-shot timing applies when that row is absent.
+            if (singleShot)
+            {
+                timing.TotalFrames[0] = projectileAnimation?.GetInt("NumFrames", 30) ?? 30;
+                timing.HitFrames[0] = projectileAnimation?.GetInt("TriggerTime", 15) ?? 15;
+                timing.SoundFrames[0] = projectileAnimation?.GetInt("SoundTriggerTime", 15) ?? 15;
+                timing.VariantResolved[0] = timing.TotalFrames[0] > 0;
+                timing.Source = timing.VariantResolved[0] ? ResolutionSource.Client : ResolutionSource.Blocked;
+                timing.Reason = projectileAnimation == null ? "ranged-single-default" : "ranged-single-animation";
+                return timing;
+            }
+
             bool foundAny = false;
             bool invalidAny = false;
             for (int variant = 0; variant < 3; variant++)
             {
-                int normalId = 110 + variant;
-                int specialId = 510 + variant;
-                GCNode row = null;
-                int resolvedId = 0;
-                if (animationById.TryGetValue(normalId, out row))
-                    resolvedId = normalId;
-                else if (animationById.TryGetValue(specialId, out row))
-                    resolvedId = specialId;
+                // MeleeWeapon::computeAttackTicks and update both use the primary
+                // weapon class and the same selected swing, including two-handed weapons.
+                int resolvedId = (projectile ? 110 : primaryAnimationId) + variant;
+                if (!animationById.TryGetValue(resolvedId, out var row) && projectile)
+                {
+                    resolvedId = 510 + variant;
+                    animationById.TryGetValue(resolvedId, out row);
+                }
 
                 if (row == null)
                 {

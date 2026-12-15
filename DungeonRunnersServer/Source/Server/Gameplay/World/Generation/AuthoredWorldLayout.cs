@@ -164,6 +164,12 @@ namespace DungeonRunners.Gameplay
 
         public static GCNode Effective(GCNode node) => GCDatabase.Instance.ResolveWithInheritance(node);
 
+        internal static bool IsBossGate(GCNode entity) =>
+            IsKindOf(entity, "terrain.interactives.doors.BossGate");
+
+        internal static bool IsBossChest(GCNode entity) =>
+            IsKindOf(entity, "terrain.interactives.loot.base.Boss_Chest");
+
         public static bool IsKindOf(GCNode node, string type)
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

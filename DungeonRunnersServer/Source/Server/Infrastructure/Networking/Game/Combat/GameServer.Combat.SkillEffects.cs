@@ -222,8 +222,8 @@ namespace DungeonRunners.Networking
                     CombatRuntime.Instance.ApplyPlayerSkillModifiers(target, cast.Owner, spell, level, rng);
                     break;
                 case PlayerEffectKind.FearChain:
-                    ApplySpellDamageToMonster(conn, state, plan.Secondary, target, rng, level, false);
-                    HandleChainSpell(conn, state, target, plan.Secondary, rng, level);
+                    var impact = ApplySpellDamageToMonster(conn, state, plan.Secondary, target, rng, level, false);
+                    HandleChainSpell(conn, state, target, plan.Secondary, rng, level, impact);
                     break;
                 case PlayerEffectKind.Splash:
                     HitArea(cast with { Spell = plan.Secondary }, point);
@@ -257,9 +257,10 @@ namespace DungeonRunners.Networking
                     _ => false
                 };
                 if (!matches || !PlayerEffectValues.Proc(rng, proc.ChanceDivisor, proc.Effect.SkillId, (uint)conn.Avatar.Id)) continue;
-                if (spell.ShortName != "PoisonShot")
-                    ApplySpellDamageToMonster(conn, state, proc.Effect, target, rng, proc.Level, false);
-                HandleChainSpell(conn, state, target, proc.Effect, rng, proc.Level);
+                var impact = spell.ShortName == "PoisonShot"
+                    ? SpellImpact.NoEffect
+                    : ApplySpellDamageToMonster(conn, state, proc.Effect, target, rng, proc.Level, false);
+                HandleChainSpell(conn, state, target, proc.Effect, rng, proc.Level, impact);
             }
         }
 

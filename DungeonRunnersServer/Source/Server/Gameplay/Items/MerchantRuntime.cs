@@ -1641,6 +1641,91 @@ namespace DungeonRunners.Gameplay
             Debug.LogError($"[MERCHANT-BUY] reason=not-found itemId={targetId}");
         }
 
+        internal static bool TryGetSellPrice(GCObject sellItem, int pLevel, out uint sellPrice)
+        {
+            sellPrice = 0;
+            GCNode sellDescription = GCDatabase.Instance.ResolveWithInheritance(sellItem.GCClass)?.GetChild("Description");
+            if (sellItem.NoSell || sellDescription?.GetBool("NoSell", false) == true)
+                return false;
+
+            if (sellItem.HasGeneratedItemState)
+            {
+                // Merchant::getSellValue asks the item for its capped value, including generated modifiers.
+                try
+                {
+                    uint value = RPGSettings.CalculateNativeItemValue(sellItem, pLevel, capToObserverLevel: true);
+                    sellPrice = Math.Min(RPGSettings.ApplySellModifier(value), RPGSettings.ApplyBuyModifier(value, ""));
+                    return true;
+                }
+                catch (Exception ex) when (ex is InvalidDataException or OverflowException)
+                {
+                    Debug.LogError($"[MERCHANT-SELL] item={sellItem.GCClass} reason={ex.Message} state=rejected");
+                    return false;
+                }
+            }
+
+            string sellGcType = sellItem.GCClass.ToLowerInvariant();
+            if (sellGcType.StartsWith("items.pal."))
+                sellGcType = sellGcType.Substring(10);
+            else if (sellGcType.StartsWith("items.consumables."))
+                sellGcType = sellGcType.Substring(18);
+            {
+                int itemLevel = RPGSettings.GetItemLevel(sellItem.GCClass);
+                if (itemLevel < 1) itemLevel = 1;
+
+                float goldValue = 1.0f;
+                if (_sellableItems != null)
+                {
+                    var sellable = _sellableItems.FirstOrDefault(s =>
+                        string.Equals(s.gcType, sellGcType, StringComparison.OrdinalIgnoreCase));
+                    if (sellable == null)
+                        sellable = _sellableItems.FirstOrDefault(s =>
+                            s.gcType.ToLower().Contains(sellGcType) || sellGcType.Contains(s.gcType.ToLower()));
+                    if (sellable != null && sellable.gcGoldValue > 0)
+                        goldValue = sellable.gcGoldValue;
+                    else if (!RPGSettings.TryGetBaseGoldValue(sellGcType, out goldValue))
+                    {
+                        Debug.LogError($"[MERCHANT-SELL] item={sellGcType} reason=missing-authored-gold-value state=rejected");
+                        return false;
+                    }
+                }
+                else if (!RPGSettings.TryGetBaseGoldValue(sellGcType, out goldValue))
+                {
+                    Debug.LogError($"[MERCHANT-SELL] item={sellGcType} reason=missing-authored-gold-value state=rejected");
+                    return false;
+                }
+
+                int storedRarity = sellItem.GetEffectiveRarity();
+                var itemRarity = storedRarity >= (int)ItemRarity.Normal && storedRarity <= (int)ItemRarity.Mythic
+                    ? (ItemRarity)storedRarity
+                    : RPGSettings.ResolveItemRarity(sellGcType);
+
+                bool isMythicSell = RPGSettings.IsMythicPALItem(sellGcType);
+                if (isMythicSell)
+                {
+                    itemRarity = ItemRarity.Mythic;
+                    if (pLevel > 0)
+                        itemLevel = pLevel + 3;
+                    Debug.LogError($"[MERCHANT-SELL] mythic item={sellGcType} rarity=Mythic level={itemLevel} playerLevel={pLevel}");
+                }
+
+                int adjustedLevel = RPGSettings.GetEquipRequiredLevel(itemLevel, itemRarity);
+
+                sellPrice = RPGSettings.CalculateSellPrice(adjustedLevel, goldValue, itemRarity, isMythicSell, pLevel);
+
+                uint buyPrice = RPGSettings.CalculatePriceWithGoldValue(adjustedLevel, itemRarity, goldValue);
+                if (sellPrice > buyPrice)
+                {
+                    Debug.LogError($"[MERCHANT-SELL] priceCap sell={sellPrice} buy={buyPrice} level={itemLevel} adjustedLevel={adjustedLevel} rarity={itemRarity} goldValue={goldValue}");
+                    sellPrice = buyPrice;
+                }
+
+                Debug.LogError($"[MERCHANT-SELL] price level={itemLevel} adjustedLevel={adjustedLevel} goldValue={goldValue} rarity={itemRarity} mythic={isMythicSell} playerLevel={pLevel} sell={sellPrice} buy={buyPrice}");
+            }
+
+            return true;
+        }
+
         public static void HandleSellItem(RRConnection conn, ushort componentId, ushort itemId, ushort entityRef,
       Dictionary<string, DungeonRunners.Data.GCObject> selectedCharacters,
       Action<RRConnection, byte, byte, byte[]> sendPacket,
@@ -1674,70 +1759,8 @@ namespace DungeonRunners.Gameplay
                 Debug.LogError($"[MERCHANT-SELL] mode=cursor item={activeItem.GCClass}");
             }
 
-            GCNode sellDescription = GCDatabase.Instance.ResolveWithInheritance(sellItem.GCClass)?.GetChild("Description");
-            if (sellItem.NoSell || sellDescription?.GetBool("NoSell", false) == true)
+            if (!TryGetSellPrice(sellItem, Math.Max(0, playerState?.Level ?? 0), out uint sellPrice))
                 return;
-
-            uint sellPrice = 1;
-            string sellGcType = sellItem.GCClass.ToLowerInvariant();
-            if (sellGcType.StartsWith("items.pal."))
-                sellGcType = sellGcType.Substring(10);
-            else if (sellGcType.StartsWith("items.consumables."))
-                sellGcType = sellGcType.Substring(18);
-            {
-                int itemLevel = RPGSettings.GetItemLevel(sellItem.GCClass);
-                if (itemLevel < 1) itemLevel = 1;
-
-                float goldValue = 1.0f;
-                if (_sellableItems != null)
-                {
-                    var sellable = _sellableItems.FirstOrDefault(s =>
-                        string.Equals(s.gcType, sellGcType, StringComparison.OrdinalIgnoreCase));
-                    if (sellable == null)
-                        sellable = _sellableItems.FirstOrDefault(s =>
-                            s.gcType.ToLower().Contains(sellGcType) || sellGcType.Contains(s.gcType.ToLower()));
-                    if (sellable != null && sellable.gcGoldValue > 0)
-                        goldValue = sellable.gcGoldValue;
-                    else if (!RPGSettings.TryGetBaseGoldValue(sellGcType, out goldValue))
-                    {
-                        Debug.LogError($"[MERCHANT-SELL] item={sellGcType} reason=missing-authored-gold-value state=rejected");
-                        return;
-                    }
-                }
-                else if (!RPGSettings.TryGetBaseGoldValue(sellGcType, out goldValue))
-                {
-                    Debug.LogError($"[MERCHANT-SELL] item={sellGcType} reason=missing-authored-gold-value state=rejected");
-                    return;
-                }
-
-                int storedRarity = sellItem.GetEffectiveRarity();
-                var itemRarity = storedRarity >= (int)ItemRarity.Normal && storedRarity <= (int)ItemRarity.Mythic
-                    ? (ItemRarity)storedRarity
-                    : RPGSettings.ResolveItemRarity(sellGcType);
-
-                bool isMythicSell = RPGSettings.IsMythicPALItem(sellGcType);
-                int pLevel = (playerState != null && playerState.Level > 0) ? playerState.Level : 0;
-                if (isMythicSell)
-                {
-                    itemRarity = ItemRarity.Mythic;
-                    if (pLevel > 0)
-                        itemLevel = pLevel + 3;
-                    Debug.LogError($"[MERCHANT-SELL] mythic item={sellGcType} rarity=Mythic level={itemLevel} playerLevel={pLevel}");
-                }
-
-                int adjustedLevel = RPGSettings.GetEquipRequiredLevel(itemLevel, itemRarity);
-
-                sellPrice = RPGSettings.CalculateSellPrice(adjustedLevel, goldValue, itemRarity, isMythicSell, pLevel);
-
-                uint buyPrice = RPGSettings.CalculatePriceWithGoldValue(adjustedLevel, itemRarity, goldValue);
-                if (sellPrice > buyPrice)
-                {
-                    Debug.LogError($"[MERCHANT-SELL] priceCap sell={sellPrice} buy={buyPrice} level={itemLevel} adjustedLevel={adjustedLevel} rarity={itemRarity} goldValue={goldValue}");
-                    sellPrice = buyPrice;
-                }
-
-                Debug.LogError($"[MERCHANT-SELL] price level={itemLevel} adjustedLevel={adjustedLevel} goldValue={goldValue} rarity={itemRarity} mythic={isMythicSell} playerLevel={pLevel} sell={sellPrice} buy={buyPrice}");
-            }
 
             if (!selectedCharacters.TryGetValue(conn.LoginName, out var gcObj)) return;
             var savedChar = server.GetSavedCharacterForConn(conn);
@@ -2582,13 +2605,13 @@ namespace DungeonRunners.Gameplay
             int getValueResult = (int)(step2 >> 8);
             if (getValueResult < 1) getValueResult = 1;
 
-            long valueQ8 = (long)getValueResult * 256;
+            return ApplySellModifier((uint)getValueResult);
+        }
 
-            int sellModFixed32 = GCDatabase.Instance.GetRequiredKnobFixed32("ItemSellValueModifier");
-            long sellQ8 = (valueQ8 * sellModFixed32) / 256;
-
-            int sellPrice = (int)(sellQ8 >> 8);
-            return (uint)Math.Max(1, sellPrice);
+        internal static uint ApplySellModifier(uint value)
+        {
+            int multiplier = GCDatabase.Instance.GetRequiredKnobFixed32("ItemSellValueModifier");
+            return checked((uint)Math.Max(1L, ((long)value * multiplier) >> 8));
         }
     }
 }

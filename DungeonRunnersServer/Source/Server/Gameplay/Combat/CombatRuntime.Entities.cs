@@ -1169,6 +1169,11 @@ public partial class CombatRuntime
             int attackSpeedF32 = (int)Math.Min(int.MaxValue, ((long)authoredSpeedF32 * Math.Max(1, multiplierF32)) >> 8);
             int speedField = Math.Max(1, GCDatabase.RoundFixed32ToInt(attackSpeedF32)
                 + (monster?.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD") ?? 0));
+            if (monster != null && !monster.WeaponUsesProjectile && !monster.UsePrimaryActiveSkillThisAttack)
+            {
+                speedField = Math.Max(1, monster.WeaponSpeed * speedField / 100);
+                return Math.Max(1, (frame * 100) / speedField);
+            }
             return (frame * 100) / speedField;
         }
 
@@ -1282,7 +1287,7 @@ public partial class CombatRuntime
             }
 
             byte actionId = ratio >= 50 ? (byte)0x0B : ratio >= 25 ? (byte)0x0A : (byte)0x0C;
-            bool actionStarted = StartMonsterDamageReaction(target, actionId, 60, sourceEntityId, source, false, hasDamagePosition, damagePositionFixedX, damagePositionFixedY);
+            bool actionStarted = StartMonsterDamageReaction(target, actionId, 60, sourceEntityId, source, true, hasDamagePosition, damagePositionFixedX, damagePositionFixedY);
             string actionResult = actionStarted ? "ACTION" : "ACTION_REJECTED";
             Debug.LogError($"[DAMAGE-REACTION] target={target.Name}#{target.EntityId} result={actionResult} actionId=0x{actionId:X2} ratio={ratio} stunMod={stunMod} stunResistWire={stunResistWire} stunRaw=0x{stunRaw:X8} stunRoll={stunRoll} rngPos={rng.CallsSinceReseed} source={source ?? "Unit::onApplyDamage"} sourceFunction=Unit::onApplyDamage@0x0050BE50 Unit::CheckStunResist@0x0050C630 Behavior::doInterruptLocal@0x00515290");
             return reactionRaw;

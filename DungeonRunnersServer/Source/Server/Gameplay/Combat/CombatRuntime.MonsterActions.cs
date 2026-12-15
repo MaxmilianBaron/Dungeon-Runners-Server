@@ -664,6 +664,8 @@ public partial class CombatRuntime
                         }
                         continue;
                     }
+                    if (!monster.AttackHitResolved && !monster.WeaponUsesProjectile)
+                        RefreshMeleeAttackTriggers(monster, (int)_combatTick);
                     if (monster.AttackHitResolved)
                     {
                         if ((int)_combatTick < monster.AttackEndTick) continue;
@@ -925,9 +927,15 @@ public partial class CombatRuntime
             int startTick = monster.AttackStartTick > 0 ? monster.AttackStartTick : nowTick;
             int soundTicks = ResolveMonsterAttackSoundDelayTicks(monster, hitTicks);
             int cooldownTicks = ResolveMonsterAttackCooldownTicks(monster);
-            monster.AttackCommitTick = ResolveMeleeWeaponUpdateTick(startTick, hitTicks);
-            monster.AttackSoundTick = ResolveMeleeWeaponUpdateTick(startTick, soundTicks);
-            monster.AttackEndTick = Math.Max(monster.ActiveSkillEffectEndTick, ResolveMeleeWeaponUpdateTick(startTick, totalTicks));
+            // RangedWeapon::update decrements the timer and compares the
+            // trigger to duration - (remaining % duration + 1), starting at zero.
+            bool singleShot = monster.WeaponUsesProjectile && monster.WeaponShotType == 0 && !monster.UsePrimaryActiveSkillThisAttack;
+            int firstFrameTick = singleShot ? startTick + 1 : startTick;
+            monster.AttackCommitTick = ResolveWeaponUpdateTick(firstFrameTick, hitTicks);
+            monster.AttackSoundTick = ResolveWeaponUpdateTick(firstFrameTick, soundTicks);
+            monster.WeaponCountdownEndTick = ResolveWeaponUpdateTick(startTick, totalTicks);
+            monster.WeaponAttackSpeedModifier = monster.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD");
+            monster.AttackEndTick = Math.Max(monster.ActiveSkillEffectEndTick, monster.WeaponCountdownEndTick);
             monster.NextAttackTick = startTick + Math.Max(0, cooldownTicks);
             monster.AttackHitResolved = false;
             monster.AttackSoundPending = monster.HasAttackSound || monster.AttackWeaponSoundCount > 0 || monster.AttackRepeatSoundCount > 0;
@@ -935,7 +943,35 @@ public partial class CombatRuntime
             TraceMonsterState(monster, "attack-arm", target, -1, ResolveMonsterEffectiveAttackRangeFixed(monster), marker);
         }
 
-        private static int ResolveMeleeWeaponUpdateTick(int startTick, int durationTicks)
+        private void RefreshMeleeAttackTriggers(Monster monster, int tick)
+        {
+            int speedModifier = monster.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD");
+            if (speedModifier == monster.WeaponAttackSpeedModifier || monster.WeaponCountdownEndTick <= 0)
+                return;
+
+            // MeleeWeapon::update keeps the original remaining time, but compares it
+            // against animation frames scaled with the current speed. A skipped
+            // trigger is not a late hit.
+            monster.WeaponAttackSpeedModifier = speedModifier;
+            int firstFrame = monster.WeaponCountdownEndTick - ResolveMonsterAttackTotalTicks(monster) + 1;
+            int windup = ResolveMonsterAttackWindupTicks(monster);
+            monster.AttackCommitTick = ResolveWeaponUpdateTick(firstFrame, windup);
+            if (monster.AttackCommitTick < tick)
+            {
+                monster.AttackHitResolved = true;
+                monster.AttackSoundPending = false;
+                return;
+            }
+
+            if (monster.AttackSoundPending)
+            {
+                int soundTicks = ResolveMonsterAttackSoundDelayTicks(monster, windup);
+                monster.AttackSoundTick = ResolveWeaponUpdateTick(firstFrame, soundTicks);
+                monster.AttackSoundPending = monster.AttackSoundTick >= tick;
+            }
+        }
+
+        private static int ResolveWeaponUpdateTick(int startTick, int durationTicks)
         {
             return startTick + Math.Max(0, durationTicks - 1);
         }

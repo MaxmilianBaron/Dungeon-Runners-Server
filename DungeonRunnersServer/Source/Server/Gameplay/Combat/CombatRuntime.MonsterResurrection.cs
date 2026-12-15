@@ -20,7 +20,7 @@ namespace DungeonRunners.Combat
             public readonly List<MonsterCorpseEffectNode> Children = new List<MonsterCorpseEffectNode>();
             public string EffectPath;
             public int ChanceWire;
-            public MonsterSpellEffectResistance Resistance;
+            public SpellEffectResistance Resistance;
             public int PackageEntryId;
             public int SiblingOrder;
             public int Depth;
@@ -132,7 +132,7 @@ namespace DungeonRunners.Combat
                 Kind = kind,
                 EffectPath = nodePath,
                 ChanceWire = chanceWire,
-                Resistance = ResolveMonsterSpellEffectResistance(authoredNode),
+                Resistance = SpellEffectResistance.From(authoredNode),
                 PackageEntryId = authoredNode.PackageEntryId,
                 SiblingOrder = siblingOrder,
                 Depth = depth

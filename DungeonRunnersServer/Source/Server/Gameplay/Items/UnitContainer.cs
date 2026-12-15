@@ -54,6 +54,7 @@ namespace DungeonRunners.Networking
             public uint PowerLevel;
             public string StackRule;
             public byte[] ResponseMessage;
+            public bool SentByModifierId;
         }
 
         private sealed class ActiveConsumableModifier
@@ -308,9 +309,8 @@ namespace DungeonRunners.Networking
             try
             {
                 QueueUseItemInventoryUpdate(conn, componentId, clientItemId, remainingCount);
-                QueueActiveItemUseUpdate(conn, item, clientItemId, itemX, itemY, stackCount);
                 QueuePeerActiveItemUseUpdates(conn, item, clientItemId, itemX, itemY, stackCount);
-                consumableQueued = QueueConsumableModifier(conn, playerState, consumableModifierId, modifierType, modifierFamily, hitPointRegenBonus, manaPointRegenBonus, strengthBonus, enduranceBonus, intellectBonus, stunResistBonus, durationTicks, removeOnDeath, stackRule);
+                consumableQueued = QueueConsumableModifier(conn, new ActiveItemUse(item, clientItemId, itemX, itemY, stackCount), playerState, consumableModifierId, modifierType, modifierFamily, hitPointRegenBonus, manaPointRegenBonus, strengthBonus, enduranceBonus, intellectBonus, stunResistBonus, durationTicks, removeOnDeath, stackRule);
                 if (!consumableQueued)
                     throw new InvalidOperationException("Committed consumable modifier could not be queued");
                 Debug.LogError("[USE-ITEM] consumed=True durable=True");
@@ -503,27 +503,6 @@ namespace DungeonRunners.Networking
                     },
                     writer => _server.WritePlayerEntitySynch(conn, writer));
             }, componentId: componentId);
-        }
-
-        private void QueueActiveItemUseUpdate(RRConnection conn, GCObject item, uint clientItemId, byte itemX, byte itemY, int quantity)
-        {
-            ushort avatarEntityId = (ushort)Math.Max(0, conn?.Avatar?.Id ?? 0);
-            string packetGcType = item?.GetPacketGCClass() ?? string.Empty;
-            int itemLevel = Math.Clamp(item?.StoredLevel >= 0 ? item.StoredLevel : 1, 0, byte.MaxValue);
-            byte itemQuantity = (byte)Math.Clamp(quantity, 0, byte.MaxValue);
-            conn?.MessageQueue.EnqueueDeferred(() =>
-            {
-                if (conn == null || !conn.IsConnected || avatarEntityId == 0 || string.IsNullOrWhiteSpace(packetGcType))
-                    return Array.Empty<byte>();
-                return ClientEntityUpdate.Entity(
-                    avatarEntityId,
-                    0x08,
-                    writer =>
-                    {
-                        item.WriteItemData(writer, clientItemId, itemX, itemY, itemQuantity, itemLevel);
-                    },
-                    writer => _server.WritePlayerEntitySynch(conn, writer));
-            }, componentId: avatarEntityId);
         }
 
         private void QueuePeerActiveItemUseUpdates(RRConnection owner, GCObject item, uint clientItemId, byte itemX, byte itemY, int quantity)
@@ -895,9 +874,12 @@ namespace DungeonRunners.Networking
                 _reservedConsumableModifierKeys.Remove(modifierKey);
         }
 
-        private bool QueueConsumableModifier(RRConnection conn, PlayerState playerState, uint modifierId, string gcType, string modifierFamily, int hitPointRegenBonus, int manaPointRegenBonus, int strengthBonus, int enduranceBonus, int intellectBonus, int stunResistBonus, ushort durationTicks, bool removeOnDeath, string stackRule)
+        internal readonly record struct ActiveItemUse(GCObject Item, uint Id, byte X, byte Y, int Count);
+
+        internal bool QueueConsumableModifier(RRConnection conn, ActiveItemUse use, PlayerState playerState, uint modifierId, string gcType, string modifierFamily, int hitPointRegenBonus, int manaPointRegenBonus, int strengthBonus, int enduranceBonus, int intellectBonus, int stunResistBonus, ushort durationTicks, bool removeOnDeath, string stackRule)
         {
-            if (conn == null || playerState == null || conn.Avatar == null || conn.ModifiersId == 0 || modifierId == 0)
+            if (conn == null || playerState == null || conn.Avatar == null || conn.ModifiersId == 0 || modifierId == 0
+                || string.IsNullOrWhiteSpace(use.Item?.GetPacketGCClass()))
             {
                 Debug.LogError($"[CONSUMABLE-MODIFIER] queue reason=missing-runtime conn={conn?.ConnId ?? 0} avatar={conn?.Avatar?.Id ?? 0} modifiers={conn?.ModifiersId ?? 0} type={gcType ?? ""}");
                 return false;
@@ -939,12 +921,12 @@ namespace DungeonRunners.Networking
                     StackRule = stackRule
                 });
             }
-            conn.MessageQueue.EnqueueDeferred(() => BuildConsumableModifierAddResponse(conn, sequence), componentId: conn.ModifiersId);
+            conn.MessageQueue.EnqueueDeferred(() => BuildActiveItemResponse(conn, sequence, use), componentId: (ushort)avatarEntityId);
             Debug.LogError($"[CONSUMABLE-MODIFIER] queued seq={sequence} receiveTick={receiveTick} entity={avatarEntityId} runtime='{runtimeInstanceKey}' component={conn.ModifiersId} modifier={modifierId} type={gcType} durationTicks={durationTicks}");
             return true;
         }
 
-        private byte[] BuildConsumableModifierAddResponse(RRConnection conn, ulong sequence)
+        private byte[] BuildActiveItemResponse(RRConnection conn, ulong sequence, ActiveItemUse use)
         {
             lock (_consumableModifierSync)
             {
@@ -957,19 +939,15 @@ namespace DungeonRunners.Networking
                     _pendingConsumableModifierApplies.RemoveAt(pendingIndex);
                     return Array.Empty<byte>();
                 }
-                byte[] response = ClientEntityUpdate.Component(
-                    pending.ModifiersComponentId,
-                    0x00,
-                    writer =>
-                    {
-                        writer.WriteByte(0xFF);
-                        writer.WriteCString(pending.GCType);
-                        writer.WriteUInt32(pending.ModifierId);
-                        writer.WriteByte(0x01);
-                        writer.WriteUInt32(pending.PowerLevel);
-                        writer.WriteUInt32(pending.DurationTicks);
-                        writer.WriteByte(0x01);
-                    },
+                // ActiveItem::doItemEffect applies the authored SpellModEffect locally.
+                // Admit the server modifier with that same message. A separate add
+                // would make the client apply a second copy of the potion.
+                int level = Math.Clamp(use.Item.StoredLevel >= 0 ? use.Item.StoredLevel : 1, 0, byte.MaxValue);
+                byte quantity = (byte)Math.Clamp(use.Count, 0, byte.MaxValue);
+                byte[] response = ClientEntityUpdate.Entity(
+                    (ushort)pending.AvatarEntityId,
+                    0x08,
+                    writer => use.Item.WriteItemData(writer, use.Id, use.X, use.Y, quantity, level),
                     writer => _server.WritePlayerEntitySynch(conn, writer));
                 pending.ResponseMessage = response;
                 return response;
@@ -1112,6 +1090,9 @@ namespace DungeonRunners.Networking
 
         private void SendModifierRemove(PendingConsumableModifierApply pending)
         {
+            // ActiveItem creates a local modifier with its own id and duration.
+            // Only a restored effect has been assigned this server id on the client.
+            if (!pending.SentByModifierId) return;
             lock (pending.Connection.SendLock)
             {
                 byte[] update = ClientEntityUpdate.Component(
@@ -1317,8 +1298,11 @@ namespace DungeonRunners.Networking
                     replay.Add(pending);
                 }
             }
-            for (int replayIndex = 0; replayIndex < replay.Count; replayIndex++)
-                SendModifierAdd(replay[replayIndex]);
+            foreach (var pending in replay)
+            {
+                SendModifierAdd(pending);
+                pending.SentByModifierId = true;
+            }
             Debug.LogError($"[CONSUMABLE-MODIFIER] replay conn={conn.ConnId} count={replay.Count} runtime='{runtimeInstanceKey}' component={conn.ModifiersId}");
             return replay.Count;
         }

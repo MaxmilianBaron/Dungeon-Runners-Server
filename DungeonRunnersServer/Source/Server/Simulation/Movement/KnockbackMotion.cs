@@ -7,9 +7,9 @@ namespace DungeonRunners.Combat
         private const int Duration = 6;
         // EnterKnockBack and the recovery state each schedule a message at delay + 1.
         private const int RecoveryTicks = 1 + 30 + 1;
+        private byte _generation;
         private int _recovery;
         private int _remaining;
-        private (ushort Heading, ushort Strength)? _pending;
         private readonly int _dx;
         private readonly int _dy;
 
@@ -19,21 +19,18 @@ namespace DungeonRunners.Combat
 
         internal void Schedule(ushort heading, ushort strength)
         {
-            // Behavior::doActionLocal has one pending slot. A new charge cannot
-            // redirect the displacement that is already in progress.
-            if (BlocksActions)
-                _pending = (heading, strength);
-            else
-                this = new KnockbackMotion(heading, strength);
+            // Behavior::doInterruptLocal rejects another interruption while locked.
+            // Only ordinary actions use the pending slot.
+            if (BlocksActions) return;
+            // Behavior::doInterruptLocal advances the generation only for an accepted interrupt.
+            byte next = unchecked((byte)(_generation + 1));
+            this = new KnockbackMotion(heading, strength) { _generation = next };
         }
 
-        internal bool AdvanceRecovery()
-        {
-            if (Active || _recovery == 0 || --_recovery != 0) return false;
-            if (_pending is { } next)
-                this = new KnockbackMotion(next.Heading, next.Strength);
-            return true;
-        }
+        internal readonly bool AcceptsPendingAction(byte generation) =>
+            !BlocksActions || generation == _generation;
+
+        internal bool AdvanceRecovery() => !Active && _recovery > 0 && --_recovery == 0;
 
         internal KnockbackMotion(ushort heading, ushort strength)
         {

@@ -69,6 +69,15 @@ namespace DungeonRunners.Networking
             }
         }
 
+        private void InterruptTargetForKnockback(RRConnection conn, uint tick)
+        {
+            InterruptSelfCast(conn, tick);
+            if (conn.HasActiveUseTarget)
+                InterruptTargetSpell(conn, tick);
+            if (conn.HasActiveUseTarget || conn.UseTargetMovingActive)
+                StopPlayerUseTargetActionSlot(conn, "KnockBack::EnterKnockBack");
+        }
+
         private bool AdvancePlayerKnockback(RRConnection conn)
         {
             if (!conn.Knockback.Active)
@@ -90,8 +99,7 @@ namespace DungeonRunners.Networking
             }
             if (conn.Knockback.Starting)
             {
-                if (conn.HasActiveUseTarget || conn.UseTargetMovingActive)
-                    StopPlayerUseTargetActionSlot(conn, "KnockBack::EnterKnockBack");
+                InterruptTargetForKnockback(conn, _combatTick);
                 // EnterKnockBack stops the current FollowClient stream once.
                 StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed, "KnockBack::EnterKnockBack");
                 conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;

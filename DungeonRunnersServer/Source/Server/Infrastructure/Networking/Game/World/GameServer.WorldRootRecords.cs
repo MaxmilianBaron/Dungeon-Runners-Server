@@ -15,6 +15,22 @@ namespace DungeonRunners.Networking
             return gcType;
         }
 
+        // The level byte in the unit header follows the unit flags. StockUnit
+        // initializes health from the curve when no explicit HP is supplied.
+        private const byte NpcPlacementLevel = 0;
+
+        internal static uint ResolveNpcMaxHealthWire(string gcType)
+        {
+            string type = ResolveNpcEntityGcType(gcType);
+            var node = GCDatabase.Instance.ResolveWithInheritance(type);
+            var description = node?.GetChild("Description");
+            if (description == null || !NativeAuthoredClasses.IsDerivedFrom(node.NativeClassName, "StockUnit"))
+                return ResolveAuthoredUnitMaxHealthWire(type);
+
+            return MonsterHealthTable.CalculateHPWireFixed32(NpcPlacementLevel,
+                description.GetFixed32("Difficulty", 0x100), description.GetFixed32("MaxHealth", 0x100));
+        }
+
         private static ClientEntityRootRecord BuildNpcRootRecord(
             ZoneNPC npc, ushort skillsId, ushort manipulatorsId, ushort modifiersId)
         {
@@ -28,7 +44,10 @@ namespace DungeonRunners.Networking
             root.Initialize.WriteInt32(npc.HeadingFixed);
             root.Initialize.WriteByte(0x00);
             root.Initialize.WriteByte(0x01);
-            for (int index = 0; index < 8; index++)
+            root.Initialize.WriteByte(NpcPlacementLevel);
+            root.Initialize.WriteByte(0);
+            root.Initialize.WriteUInt16(0);
+            for (int index = 0; index < 7; index++)
                 root.Initialize.WriteUInt32(0);
 
             ClientEntityRootRecord.Component behavior = root.AddComponent((ushort)npc.UnitBehaviorId, true);

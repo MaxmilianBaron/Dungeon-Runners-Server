@@ -1771,6 +1771,8 @@ namespace DungeonRunners.Networking
             foreach (var ent in entities)
             {
                 var data = ent.Data;
+                if (IsBossGate(data) && PathMapCatalog.Instance.HasOpenBossGate(conn.RuntimeInstanceKey))
+                    continue;
                 if (IsWorldEntityActivationConsumed(conn, data))
                     continue;
                 ushort entId = (ushort)AllocateGeneralEntityId();
@@ -2792,6 +2794,13 @@ namespace DungeonRunners.Networking
         }
 
 
+        private void AbortProceduralJoin(RRConnection conn, string instanceKey)
+        {
+            _pendingProceduralZoneJoins.Remove(conn.ConnId);
+            Debug.LogError($"[DUNGEON-PREP] instance='{instanceKey}' conn={conn.ConnId} state=join-failed");
+            conn.Disconnect();
+        }
+
         private void HandleZoneChannel(RRConnection conn, byte[] body)
         {
             Debug.LogError($" HandleZoneChannel: bodyLen={body?.Length ?? 0}, body={BitConverter.ToString(body ?? new byte[0])}");
@@ -2801,7 +2810,13 @@ namespace DungeonRunners.Networking
             {
                 string instanceKey = GetInstanceZoneKey(conn);
                 uint layoutSeed = ResolveZoneLayoutSeed(conn, conn.CurrentZoneName);
-                if (!ZoneSpawner.Instance.TryCompleteProceduralSnapshotPreparation(conn.CurrentZoneName, instanceKey, layoutSeed))
+                var state = ZoneSpawner.Instance.PollProceduralSnapshot(conn.CurrentZoneName, instanceKey, layoutSeed);
+                if (state == ZoneSpawner.PreparationState.Failed)
+                {
+                    AbortProceduralJoin(conn, instanceKey);
+                    return;
+                }
+                if (state == ZoneSpawner.PreparationState.Pending)
                 {
                     if (!_pendingProceduralZoneJoins.ContainsKey(conn.ConnId))
                     {
@@ -3803,7 +3818,13 @@ namespace DungeonRunners.Networking
                 }
                 string instanceKey = GetInstanceZoneKey(conn);
                 uint layoutSeed = ResolveZoneLayoutSeed(conn, conn.CurrentZoneName);
-                if (!ZoneSpawner.Instance.TryCompleteProceduralSnapshotPreparation(conn.CurrentZoneName, instanceKey, layoutSeed))
+                var state = ZoneSpawner.Instance.PollProceduralSnapshot(conn.CurrentZoneName, instanceKey, layoutSeed);
+                if (state == ZoneSpawner.PreparationState.Failed)
+                {
+                    AbortProceduralJoin(conn, instanceKey);
+                    continue;
+                }
+                if (state == ZoneSpawner.PreparationState.Pending)
                     continue;
                 _pendingProceduralZoneJoins.Remove(conn.ConnId);
                 Debug.LogError($"[DUNGEON-PREP] instance='{instanceKey}' conn={conn.ConnId} state=join-resumed");
@@ -4102,7 +4123,7 @@ namespace DungeonRunners.Networking
                 if (trackedSlotId.HasValue)
                     slotId = trackedSlotId.Value;
                 byte remoteSkillLevel = (byte)(remoteChar?.GetSkillLevel(skill.GCClass) ?? 1);
-                WriteActiveSkillManipulatorChild(writer, skill.GCClass, slotId, remoteSkillLevel);
+                WriteActiveSkillManipulatorChild(writer, playerConn, skill.GCClass, slotId, remoteSkillLevel);
             }
 
             foreach (var passive in remotePassives)
@@ -5570,7 +5591,7 @@ namespace DungeonRunners.Networking
                             int childStart = writer.Position;
 
                             byte skillLevel = (byte)savedChar.GetSkillLevel(child.GCClass);
-                            WriteActiveSkillManipulatorChild(writer, child.GCClass, skillId, skillLevel);
+                            WriteActiveSkillManipulatorChild(writer, conn, child.GCClass, skillId, skillLevel);
 
                             int childBytes = writer.Position - childStart;
                             Debug.LogError($"[OP4-SKILL] gcClass={child.GCClass} level={skillLevel} bytes={childBytes} id=0x{skillId:X8}");

@@ -184,6 +184,7 @@ namespace DungeonRunners.Combat
         public ushort RespawnRateTicks = 3600;
         public bool RespawnWhenClear = true;
         public int AttackSpeedF32;
+        public int WeaponSpeed = 100;
         public int AttackCooldownF32;
         public int MoveSpeedF32;
         public int WalkSpeedF32;
@@ -222,6 +223,8 @@ namespace DungeonRunners.Combat
         public int NextAttackTick;
         public bool AttackPending;
         public int AttackCommitTick;
+        public int WeaponCountdownEndTick;
+        public int WeaponAttackSpeedModifier;
         public int AttackSoundTick;
         public bool AttackSoundPending;
         public bool HasAttackSound;
@@ -554,6 +557,7 @@ namespace DungeonRunners.Combat
 
     public class MonsterAttributeModifier
     {
+        internal string RemoveEffectPath;
         public int TerminateWhenHitChance;
         public uint LocalId;
         public byte SkillLevel = 1;

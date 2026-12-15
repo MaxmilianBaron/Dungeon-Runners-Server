@@ -102,6 +102,7 @@ namespace DungeonRunners.Networking
         public byte ActiveUseTargetResponseId { get; set; } = 0;
         public bool ActiveUseTargetActionFailureQueued { get; set; } = false;
         public long ActiveUseTargetActionSequence { get; set; }
+        internal long ActiveUseTargetSpellSequence { get; set; }
         public long LastPlayerUseTargetActionSequence { get; set; }
         public bool ActiveUseTargetInitUsePassed { get; set; } = false;
         public uint ActiveUseTargetInitUseEvaluationTick { get; set; } = uint.MaxValue;
@@ -138,6 +139,7 @@ namespace DungeonRunners.Networking
         public long PendingUseTargetActionSequence { get; set; }
         public uint PlayerBehaviorActionStoppedTick { get; set; } = uint.MaxValue;
         public bool PendingUseTargetIsRedundant { get; set; }
+        public bool PendingUseTargetIsActivation { get; set; }
         public int LastAvatarPreSuffixActionSliceFrame { get; set; } = -1;
         public bool PendingClientControlReset { get; set; } = false;
         public bool RemoteActionRelayed { get; set; } = false;
@@ -280,6 +282,7 @@ namespace DungeonRunners.Networking
         public bool UseTargetMovingUsing { get; set; } = false;
         public bool UseTargetMovingInputAdmitted { get; set; } = true;
         public uint UseTargetMovingAdmissionTick { get; set; } = 0;
+        public uint? UseTargetMovingBeforeUpdateTick { get; set; }
         public byte UseTargetMovingRetargetCountdown { get; set; } = 15;
         public byte UseTargetMovingPathRetryCountdown { get; set; } = 0;
         public uint LastClientEntityUpdateSerial { get; set; }

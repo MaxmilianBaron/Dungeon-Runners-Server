@@ -160,9 +160,9 @@ namespace DungeonRunners.Database
 
             try
             {
-                using (var connection = GameDatabase.GetConnection())
-                using (var transaction = connection.BeginTransaction())
+                using (var transaction = new GameDatabase.RuntimeTransaction())
                 {
+                    var connection = transaction.Connection;
                     GameDatabase.ExecuteNonQuery(connection,
                         @"INSERT INTO characters (account_id, name, class_name, avatar_class, level, experience, gold,
                               current_zone, pvp_rating, pvp_rating_fraction)
@@ -273,9 +273,9 @@ namespace DungeonRunners.Database
             {
                 try
                 {
-                    using (var connection = GameDatabase.GetConnection())
-                    using (var transaction = connection.BeginTransaction())
+                    using (var transaction = new GameDatabase.RuntimeTransaction())
                     {
+                        var connection = transaction.Connection;
                         SavedCharacter character = null;
 
                         using (var reader = GameDatabase.ExecuteReader(connection,
@@ -325,7 +325,7 @@ namespace DungeonRunners.Database
         {
             try
             {
-                using (var connection = GameDatabase.GetConnection())
+                using (var connection = GameDatabase.GetRuntimeConnection())
                 {
                     object characterIdValue = GameDatabase.ExecuteScalar(connection,
                         "SELECT id FROM characters WHERE name = @n", ("@n", characterName));
@@ -349,7 +349,7 @@ namespace DungeonRunners.Database
                 uint accountId = AccountRepository.GetAccountId(accountName);
                 if (accountId == 0) return result;
 
-                using (var connection = GameDatabase.GetConnection())
+                using (var connection = GameDatabase.GetRuntimeConnection())
                 {
                     using (var reader = GameDatabase.ExecuteReader(connection,
                         "SELECT id FROM characters WHERE account_id = @aid ORDER BY id",
@@ -384,7 +384,7 @@ namespace DungeonRunners.Database
         {
             try
             {
-                using (var connection = GameDatabase.GetConnection())
+                using (var connection = GameDatabase.GetRuntimeConnection())
                 {
                     object characterCount = GameDatabase.ExecuteScalar(connection,
                         "SELECT COUNT(*) FROM characters WHERE name = @n COLLATE NOCASE", ("@n", name));
@@ -509,8 +509,8 @@ namespace DungeonRunners.Database
             }
             try
             {
-                using var connection = GameDatabase.GetConnection();
-                using var transaction = connection.BeginTransaction();
+                using var transaction = new GameDatabase.RuntimeTransaction();
+                var connection = transaction.Connection;
                 GameDatabase.ExecuteNonQuery(
                     connection,
                     "UPDATE characters SET current_mana=@mana WHERE id=@id",
@@ -661,7 +661,7 @@ namespace DungeonRunners.Database
                 return false;
             try
             {
-                using var connection = GameDatabase.GetConnection();
+                using var connection = GameDatabase.GetRuntimeConnection();
                 committed = Convert.ToInt32(GameDatabase.ExecuteScalar(connection,
                     "SELECT COUNT(*) FROM world_entity_activations WHERE activation_key=@key",
                     ("@key", activationKey)) ?? 0) == 1;
@@ -690,7 +690,7 @@ namespace DungeonRunners.Database
             }
             try
             {
-                using var connection = GameDatabase.GetConnection();
+                using var connection = GameDatabase.GetRuntimeConnection();
                 int count = Convert.ToInt32(GameDatabase.ExecuteScalar(
                     connection,
                     "SELECT COUNT(*) FROM character_modifiers WHERE character_id=@cid AND gc_type=@gc COLLATE NOCASE",
@@ -727,8 +727,8 @@ namespace DungeonRunners.Database
             }
             try
             {
-                using var connection = GameDatabase.GetConnection();
-                using var transaction = connection.BeginTransaction();
+                using var transaction = new GameDatabase.RuntimeTransaction();
+                var connection = transaction.Connection;
                 GameDatabase.ExecuteNonQuery(
                     connection,
                     "DELETE FROM character_modifiers WHERE character_id=@cid AND gc_type=@gc COLLATE NOCASE",
@@ -758,8 +758,8 @@ namespace DungeonRunners.Database
                 return false;
             try
             {
-                using var connection = GameDatabase.GetConnection();
-                using var transaction = connection.BeginTransaction();
+                using var transaction = new GameDatabase.RuntimeTransaction();
+                var connection = transaction.Connection;
                 GameDatabase.ExecuteNonQuery(
                     connection,
                     "DELETE FROM character_modifiers WHERE character_id=@cid AND modifier_id=@mid",
@@ -792,8 +792,8 @@ namespace DungeonRunners.Database
             }
             try
             {
-                using var connection = GameDatabase.GetConnection();
-                using var transaction = connection.BeginTransaction();
+                using var transaction = new GameDatabase.RuntimeTransaction();
+                var connection = transaction.Connection;
                 foreach (uint modifierId in uniqueIds)
                     GameDatabase.ExecuteNonQuery(
                         connection,
@@ -818,7 +818,7 @@ namespace DungeonRunners.Database
                 return false;
             try
             {
-                using var connection = GameDatabase.GetConnection();
+                using var connection = GameDatabase.GetRuntimeConnection();
                 using var reader = GameDatabase.ExecuteReader(
                     connection,
                     @"SELECT gc_type, modifier_id, level, power_level, duration_remaining, source_is_self
@@ -870,8 +870,8 @@ namespace DungeonRunners.Database
                     return false;
             try
             {
-                using var connection = GameDatabase.GetConnection();
-                using var transaction = connection.BeginTransaction();
+                using var transaction = new GameDatabase.RuntimeTransaction();
+                var connection = transaction.Connection;
                 foreach (KeyValuePair<uint, uint> entry in durations)
                 {
                     GameDatabase.ExecuteNonQuery(
@@ -1096,9 +1096,9 @@ namespace DungeonRunners.Database
             try
             {
                 ValidateCharacterForSave(character);
-                using (var connection = GameDatabase.GetConnection())
-                using (var transaction = connection.BeginTransaction())
+                using (var transaction = new GameDatabase.RuntimeTransaction())
                 {
+                    var connection = transaction.Connection;
                     EnsureCharacterIdentity(connection, character);
                     if (pendingPvp != null)
                     {
@@ -1595,9 +1595,9 @@ namespace DungeonRunners.Database
                 return false;
             try
             {
-                using (var connection = GameDatabase.GetConnection())
-                using (var transaction = connection.BeginTransaction())
+                using (var transaction = new GameDatabase.RuntimeTransaction())
                 {
+                    var connection = transaction.Connection;
                     int pendingPvpResults = Convert.ToInt32(GameDatabase.ExecuteScalar(
                         connection,
                         @"SELECT COUNT(*) FROM pvp_participant_results pending

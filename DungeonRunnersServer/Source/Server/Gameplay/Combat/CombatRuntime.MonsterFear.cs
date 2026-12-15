@@ -28,16 +28,23 @@ namespace DungeonRunners.Combat
                 || !monster.IsAlive
                 || !HasMonsterCowardiceModifier(monster))
                 return false;
+            bool wasMoving = monster.UnitMoverMovingThisFrame;
             StopMonsterMoving(monster);
-            int reverseHeadingFixed = NormalizeMonsterHeadingFixed(monster.HeadingFixed + 180 * UnitMover.Fixed);
-            monster.HeadingFixed = reverseHeadingFixed;
-            monster.ChaseHeadingFixed = reverseHeadingFixed;
-            monster.ChaseHeadingInit = true;
+            monster.UnitMoverMovingThisFrame = wasMoving;
+            ReverseFleeHeading(monster);
             monster.FleeActionActive = true;
             monster.FleeTouchingCorner = false;
             SetMonsterFleeDirection(monster, context, "Flee::initState@0x00526880");
             Debug.LogError($"[MON-FLEE] entity={monster.EntityId} tick={_combatTick} event=start heading={monster.HeadingFixed} direction={monster.MoveInDirectionHeadingFixed} countdown={monster.FleeTurnCountdownTicks} modifier={monster.CowardiceModifierKey ?? "none"} sourceFunction=Flee::start@0x00526830->Flee::initState@0x00526880");
             return true;
+        }
+
+        private static void ReverseFleeHeading(Monster monster)
+        {
+            int reverseHeadingFixed = NormalizeMonsterHeadingFixed(monster.HeadingFixed + 180 * UnitMover.Fixed);
+            monster.HeadingFixed = reverseHeadingFixed;
+            monster.ChaseHeadingFixed = reverseHeadingFixed;
+            monster.ChaseHeadingInit = true;
         }
 
         private void UpdateMonsterFleeAction(Monster monster, MeleeBehaviorContext context)
@@ -52,6 +59,7 @@ namespace DungeonRunners.Combat
             if (monster.CowardiceAvoidCorners && monster.FleeTouchingCorner)
             {
                 monster.FleeTouchingCorner = false;
+                ReverseFleeHeading(monster);
                 SetMonsterFleeDirection(monster, context, "Flee::updateState@0x00526930:corner");
                 return;
             }
@@ -220,7 +228,9 @@ namespace DungeonRunners.Combat
                 out int nextFixedY,
                 out int nextFixedZ,
                 _combatTick);
-            monster.FleeTouchingCorner = nextFixedX != candidateFixedX || nextFixedY != candidateFixedY;
+            // ResolveMovement reports a blocked step only if neither horizontal coordinate advanced.
+            monster.FleeTouchingCorner = (candidateFixedX != curFixedX || candidateFixedY != curFixedY)
+                && nextFixedX == curFixedX && nextFixedY == curFixedY;
             monster.PosFixedX = nextFixedX;
             monster.PosFixedY = nextFixedY;
             monster.PosFixedZ = pathMap != null && pathMap.TryGetHeightAtFixed(nextFixedX, nextFixedY, out _)
