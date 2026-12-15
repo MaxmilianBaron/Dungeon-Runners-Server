@@ -27,6 +27,16 @@ namespace DungeonRunners.Combat
             this = new KnockbackMotion(heading, strength) { _generation = next };
         }
 
+        internal bool TryStartStun()
+        {
+            if (BlocksActions) return false;
+            // Stun::start runs the first update immediately. The 5 and 10
+            // update phases overlap by one, leaving 13 behavior updates.
+            _generation = unchecked((byte)(_generation + 1));
+            _recovery = 5 + 10 - 1 - 1;
+            return true;
+        }
+
         internal readonly bool AcceptsPendingAction(byte generation) =>
             !BlocksActions || generation == _generation;
 

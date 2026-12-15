@@ -223,6 +223,44 @@ static extern bool QueueTargetCast(GameServer server, RRConnection conn, PlayerS
 [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InterruptTargetForKnockback")]
 static extern void KnockbackInterrupt(GameServer server, RRConnection conn, uint tick);
 
+static void StunDuringAttack()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsConnected = true, IsSpawned = true, RuntimeInstanceKey = "forest",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 1371 }, UnitBehaviorId = 1404,
+        HasActiveUseTarget = true, ActiveUseTargetId = 32939, ActiveUseTargetFlags = 10,
+        ActiveUseTargetSessionId = 70, ActiveUseTargetComponentId = 1404,
+        PlayerPosFixedX = 47948, PlayerPosFixedY = 109394, PlayerPosFixedZ = 2559
+    };
+    Registry(server).Add(conn);
+    // The target response precedes the stun in the same writer batch.
+    byte[] stun = [0x35, 0x7c, 5, 4, 12, 0, 2, 0x8e, 0xcf, 2, 0];
+    byte[] other = (byte[])stun.Clone();
+    other[1]++;
+    QueueInputs(server, conn, [other], 9403, 2350);
+    QueueInputs(server, conn, [[0x35, 0x7c, 5, 1, 3, 0x50, 70, 10, 0xab, 0x80], stun], 9404, 2351);
+    ApplyInputs(server, 9403);
+    Check(conn.HasActiveUseTarget && !conn.Knockback.BlocksActions, "An unrelated component interrupted the player");
+    ApplyInputs(server, 9404);
+    Check(!conn.HasActiveUseTarget && conn.Knockback.BlocksActions && !conn.Knockback.Active,
+        "An admitted stun must stop the current attack without displacing the player");
+    Check(!conn.Knockback.AcceptsPendingAction(0) && conn.Knockback.AcceptsPendingAction(1),
+        "The stun did not advance the action generation");
+    for (uint tick = 9404; tick <= 9416; tick++)
+    {
+        if (tick == 9410)
+        {
+            QueueInputs(server, conn, [stun], tick, 2352);
+            ApplyInputs(server, tick);
+        }
+        Check(conn.Knockback.AdvanceRecovery() == (tick == 9416), "Incorrect stun duration or duplicate interrupt");
+    }
+    Check(!conn.Knockback.BlocksActions && conn.PlayerPosFixedX == 47948 && conn.PlayerPosFixedY == 109394,
+        "Movement did not recover in place after the stun");
+}
+
 static void InterruptedSelfCast()
 {
     var server = new GameServer();
@@ -1907,6 +1945,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(StaleTargetAfterCharge), StaleTargetAfterCharge),
     (nameof(RetargetDuringKnockback), RetargetDuringKnockback),
     (nameof(InterruptedTargetCast), InterruptedTargetCast),
+    (nameof(StunDuringAttack), StunDuringAttack),
     (nameof(InterruptedSelfCast), InterruptedSelfCast),
     (nameof(InterruptedSelfModifier), InterruptedSelfModifier),
     (nameof(BurstGeometry), BurstGeometry),

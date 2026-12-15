@@ -1066,28 +1066,27 @@ public partial class CombatRuntime
             };
 
             string animationsPath = GetAuthoredString(authoredDesc, "Animations", "");
-            if (string.IsNullOrEmpty(animationsPath))
+            var rows = string.IsNullOrEmpty(animationsPath)
+                ? null
+                : GCDatabase.Instance.ResolveWithInheritance(animationsPath)?.AnonymousChildren;
+            // A single-shot attack uses the same default timing for an empty list
+            // as it does for a list without a matching animation.
+            if (!singleShot && (rows == null || rows.Count == 0))
             {
-                timing.Reason = "missing-animations-path";
-                Debug.LogError($"[ATTACK-TIMING] source='{source ?? "unknown"}' reason={timing.Reason} sourceKind={timing.Source} sourceFunction={(singleShot ? "RangedWeapon::computeAttackTicks@0x00596560" : "MeleeWeapon::computeAttackTicks@0x00592520")}");
-                return timing;
-            }
-
-            var animations = GCDatabase.Instance.ResolveWithInheritance(animationsPath);
-            if (animations == null || animations.AnonymousChildren == null || animations.AnonymousChildren.Count == 0)
-            {
-                timing.Reason = "empty-animation-node";
-                Debug.LogError($"[ATTACK-TIMING] source='{source ?? "unknown"}' path='{animationsPath}' reason={timing.Reason} sourceKind={timing.Source} sourceFunction={(singleShot ? "RangedWeapon::computeAttackTicks@0x00596560" : "MeleeWeapon::computeAttackTicks@0x00592520")}");
+                timing.Reason = string.IsNullOrEmpty(animationsPath) ? "missing-animations-path" : "empty-animation-node";
+                Debug.LogError($"[ATTACK-TIMING] source='{source ?? "unknown"}' path='{animationsPath}' reason={timing.Reason} sourceKind={timing.Source} sourceFunction=MeleeWeapon::computeAttackTicks@0x00592520");
                 return timing;
             }
 
             var animationById = new Dictionary<int, GCNode>();
-            foreach (var animation in animations.AnonymousChildren)
+            if (rows != null)
             {
-                if (animation == null) continue;
-                int id = animation.GetInt("ID", 0);
-                if (id > 0 && !animationById.ContainsKey(id))
-                    animationById[id] = animation;
+                foreach (var animation in rows)
+                {
+                    if (animation == null) continue;
+                    int id = animation.GetInt("ID", 0);
+                    if (id > 0) animationById.TryAdd(id, animation);
+                }
             }
 
             int primaryAnimationId = weaponClassId * 100 + 10;

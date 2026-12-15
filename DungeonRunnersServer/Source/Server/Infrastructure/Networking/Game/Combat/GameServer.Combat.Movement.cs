@@ -78,6 +78,28 @@ namespace DungeonRunners.Networking
                 StopPlayerUseTargetActionSlot(conn, "KnockBack::EnterKnockBack");
         }
 
+        private void StartPlayerStun(RRConnection conn, uint tick)
+        {
+            if (!conn.Knockback.TryStartStun()) return;
+
+            const string source = "Stun::start";
+            DiscardPendingUseTargetBehaviorAction(conn, source);
+            DiscardPendingPlayerUsePositionWeaponBehaviorAction(conn, source);
+            DiscardPendingPlayerSpellBehaviorAction(conn, 0, source);
+            InterruptSelfCast(conn, tick);
+            if (conn.HasActiveUseTarget)
+                InterruptTargetSpell(conn, tick);
+            if (conn.HasActiveUseTarget || conn.UseTargetMovingActive)
+                StopPlayerUseTargetActionSlot(conn, source, TargetActionEnd.Stunned);
+            if (conn.UsePositionActionMirrored)
+                StopPlayerUsePositionAction(conn, tick, true, source);
+
+            ResolveAuthoritativePlayerPositionFixed(conn, out int x, out int y, out int z);
+            StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed, source);
+            conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
+            conn.UnitFollowClientMovingThisFrame = false;
+        }
+
         private bool AdvancePlayerKnockback(RRConnection conn)
         {
             if (!conn.Knockback.Active)

@@ -1414,7 +1414,9 @@ public partial class CombatRuntime
 
         private bool ValidateMonsterAttackTarget2Action(Monster monster)
         {
-            if (monster == null || !monster.IsAlive)
+            // AttackTarget2 looks up manipulator 10. A caster whose primary
+            // skill is cooling down cannot substitute a missing basic attack.
+            if (monster == null || !monster.IsAlive || monster.Manipulators?.ContainsKey("primaryweapon") != true)
                 return false;
             if (!TryGetCombatTarget(monster.TargetId, out CombatTarget target)
                 || target == null

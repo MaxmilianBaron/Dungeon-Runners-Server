@@ -1256,6 +1256,53 @@ internal static class PlayerSkillCatalog
         Console.WriteLine("PASS OrokPoisonImpact");
     }
 
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "ValidateMonsterAttackTarget2Action")]
+    private static extern bool CanAttackTarget(CombatRuntime runtime, Monster source);
+
+    private static void VerifyConsumableBuyPrices()
+    {
+        static void CheckPrice(string item, int level, int quantity, uint expected)
+        {
+            var offer = new MerchantItemRuntimeData
+            {
+                gcType = "items.consumables.Consumable_" + item,
+                level = 1, quantity = quantity, rarity = ItemRarity.Normal
+            };
+            uint actual = MerchantRuntime.ConsumableBuyPrice(offer, level, "member_");
+            if (actual != expected)
+                throw new InvalidOperationException($"{quantity} x {item} at level {level} cost {actual}, expected {expected}");
+        }
+        CheckPrice("MinorHealthPotion", 8, 1, 70);
+        CheckPrice("MinorHealthPotion", 7, 1, 61);
+        CheckPrice("MinorManaPotion", 8, 3, 210);
+        CheckPrice("TownPortal", 8, 1, 100);
+        Console.WriteLine("PASS ConsumableBuyPrices");
+    }
+
+    private static void VerifyOrokScoutTiming()
+    {
+        const string room = "dungeon01_level01_off1a", key = "orok-scout";
+        var runtime = new CombatRuntime();
+        runtime.GetRoomRuntime(key).Initialize(0x12u);
+        var scout = runtime.SpawnMonsterFixed("creatures.oroks.orokRunt.Poison.Grunt",
+            -268800, 55040, -2560, zoneName: room, encounterDifficultyF32: 64, instanceKey: key)
+            ?? throw new InvalidOperationException("Missing Orok Scout");
+        if (!scout.WeaponUsesProjectile || scout.WeaponShotType != 0 || !scout.AttackFrameResolved[0]
+            || scout.AttackTotalFrames[0] != 30 || scout.AttackHitFrames[0] != 15 || scout.AttackSoundFrames[0] != 15)
+            throw new InvalidOperationException($"Scout shot timing {scout.WeaponUsesProjectile}/{scout.WeaponShotType}: {scout.AttackTotalFrames[0]}/{scout.AttackHitFrames[0]}/{scout.AttackSoundFrames[0]}");
+        var state = new PlayerState();
+        state.InitializeStats("Mage", 7, "avatar.classes.WarlockMale");
+        var mage = runtime.RegisterPlayer(1135, "mage", state, -267747, 77488, -2560, key);
+        var caster = runtime.SpawnMonsterFixed("creatures.oroks.orokShaman.Poison.Grunt",
+            -266240, 46080, -2560, zoneName: room, instanceKey: key)
+            ?? throw new InvalidOperationException("Missing Orok Mystic");
+        scout.TargetId = caster.TargetId = mage.EntityId;
+        if (!CanAttackTarget(runtime, scout) || CanAttackTarget(runtime, caster))
+            throw new InvalidOperationException($"Unexpected basic attack eligibility: Scout={CanAttackTarget(runtime, scout)}, Mystic={CanAttackTarget(runtime, caster)}");
+        Console.WriteLine("PASS OrokScoutTiming");
+    }
+
     private static void VerifyOrokProjectileLaunch()
     {
         const string room = "dungeon01_level01_off1a", key = "orok-attack";
@@ -1821,6 +1868,8 @@ internal static class PlayerSkillCatalog
         VerifyGuardMelee();
         VerifySoulRendRating();
         VerifyLethalWeaponDamageAdds();
+        VerifyConsumableBuyPrices();
+        VerifyOrokScoutTiming();
         VerifyOrokProjectileLaunch();
         VerifyOrokPoisonImpact();
         VerifySearchDuringResize();

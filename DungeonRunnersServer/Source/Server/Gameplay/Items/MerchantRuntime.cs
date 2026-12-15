@@ -1241,56 +1241,8 @@ namespace DungeonRunners.Gameplay
                             int playerLevel = playerState != null && playerState.Level > 0 ? playerState.Level : (int)savedChar.level;
                             if (playerLevel < 1) playerLevel = 1;
 
-                            float gcGold = 0.175f;
-                            bool scaleToObserverLevel = true;
-
-                            if (gcLowerBuy.Contains("majorhealthpotion"))
-                                gcGold = 0.2f;
-                            else if (gcLowerBuy.Contains("healthpotion"))
-                                gcGold = 0.175f;
-                            else if (gcLowerBuy.Contains("majormanapotion"))
-                                gcGold = 0.2f;
-                            else if (gcLowerBuy.Contains("manapotion"))
-                                gcGold = 0.175f;
-                            else if (gcLowerBuy.Contains("townportal"))
-                            {
-                                gcGold = 2.0f;
-                                scaleToObserverLevel = false;
-                            }
-
-                            int effectiveLevel = scaleToObserverLevel ? Math.Max(playerLevel, 3) : 1;
-
-                            string goldValuePerLevelText = ServerSettings.GetString(memberPrefix + "itemGoldValuePerLevel", null)
-                                         ?? ServerSettings.GetString("itemGoldValuePerLevel", null);
-                            float goldPerLevel = goldValuePerLevelText != null && float.TryParse(goldValuePerLevelText,
-                                System.Globalization.NumberStyles.Float,
-                                System.Globalization.CultureInfo.InvariantCulture, out float goldValuePerLevelParsed)
-                                ? goldValuePerLevelParsed : 50f;
-
-                            string buyModifierText = ServerSettings.GetString(memberPrefix + "itemBuyValueModifier", null)
-                                        ?? ServerSettings.GetString("itemBuyValueModifier", null);
-                            float buyMod = buyModifierText != null && float.TryParse(buyModifierText,
-                                System.Globalization.NumberStyles.Float,
-                                System.Globalization.CultureInfo.InvariantCulture, out float buyModifierParsed)
-                                ? buyModifierParsed : 1.0f;
-
-                            int qty = item_final.quantity > 0 ? item_final.quantity : 1;
-                            double rawUnitPrice = (double)goldPerLevel * effectiveLevel * gcGold * buyMod;
-                            if (double.IsNaN(rawUnitPrice) || double.IsInfinity(rawUnitPrice) || rawUnitPrice < 1 || rawUnitPrice > int.MaxValue)
-                            {
-                                Debug.LogError($"[MERCHANT-BUY] reason=invalid-price item={item_final.gcType} unit={rawUnitPrice} qty={qty}");
-                                return;
-                            }
-                            long unitPrice = (long)rawUnitPrice;
-                            long computedPrice = unitPrice * qty;
-                            if (computedPrice < 1 || computedPrice > int.MaxValue)
-                            {
-                                Debug.LogError($"[MERCHANT-BUY] reason=price-overflow item={item_final.gcType} unit={unitPrice} qty={qty} price={computedPrice}");
-                                return;
-                            }
-                            price = (uint)computedPrice;
-
-                            Debug.LogError($"[MERCHANT-BUY] consumablePrice account={memberPrefix} playerStateLevel={playerState?.Level} dbLevel={savedChar.level} effectiveLevel={effectiveLevel} gcGold={gcGold} goldPerLevel={goldPerLevel} buyMod={buyMod} unit={unitPrice} qty={qty} price={price}");
+                            price = ConsumableBuyPrice(item_final, playerLevel, memberPrefix);
+                            if (price == 0) return;
                         }
                         else if (gcLowerBuy.Contains("questitem"))
                         {
@@ -1875,6 +1827,24 @@ namespace DungeonRunners.Gameplay
 
 
 
+        internal static uint ConsumableBuyPrice(MerchantItemRuntimeData item, int observerLevel, string prefix)
+        {
+            string itemType = MapConsumableGcType(item.gcType);
+            var stock = item.CreateInventoryItem(GCObject.GetPacketGCClassFor(itemType), "Item");
+            string configured = ServerSettings.GetString(prefix + "itemGoldValuePerLevel", null)
+                ?? ServerSettings.GetString("itemGoldValuePerLevel", null);
+            int? goldPerLevel = configured != null && GCNode.TryParseFixed32(configured, out int fixedValue) ? fixedValue : null;
+            if (goldPerLevel <= 0) return 0;
+
+            // Merchant::getBuyValue starts with the integer Item::getValue.
+            // Scaling the decimal text as a float can lose a gold piece.
+            uint value = RPGSettings.CalculateNativeItemValue(stock, Math.Max(3, observerLevel),
+                capToObserverLevel: false, goldPerLevel: goldPerLevel);
+            uint unit = RPGSettings.ApplyBuyModifier(value, prefix);
+            long price = (long)unit * Math.Max(1, item.quantity);
+            return price <= int.MaxValue ? (uint)price : 0;
+        }
+
         private static string MapConsumableGcType(string gcType)
         {
             string lower = gcType.ToLowerInvariant();
@@ -2166,6 +2136,9 @@ namespace DungeonRunners.Gameplay
         }
 
         public static uint CalculateNativeItemValue(GCObject item, int observerLevel, bool capToObserverLevel)
+            => CalculateNativeItemValue(item, observerLevel, capToObserverLevel, null);
+
+        internal static uint CalculateNativeItemValue(GCObject item, int observerLevel, bool capToObserverLevel, int? goldPerLevel)
         {
             if (item == null)
                 throw new ArgumentNullException(nameof(item));
@@ -2204,7 +2177,7 @@ namespace DungeonRunners.Gameplay
                 goldValueFixed = 0;
             if (levelOverride == 0)
                 goldValueFixed = checked((int)(((long)goldValueFixed * GetNativeItemPriceModifierFixed32(bestQuality)) >> 8));
-            int goldPerLevelFixed = GCDatabase.Instance.GetRequiredKnobFixed32("ItemGoldValuePerLevel");
+            int goldPerLevelFixed = goldPerLevel ?? GCDatabase.Instance.GetRequiredKnobFixed32("ItemGoldValuePerLevel");
             long levelValueFixed = checked(((long)goldPerLevelFixed * checked(valueLevel * 0x100)) >> 8);
             long result = checked((levelValueFixed * goldValueFixed) >> 16);
             if (result < 1)

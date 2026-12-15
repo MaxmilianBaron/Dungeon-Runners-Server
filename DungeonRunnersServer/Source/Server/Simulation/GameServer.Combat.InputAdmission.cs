@@ -13,6 +13,7 @@ namespace DungeonRunners.Networking
             public readonly uint ClientEntityUpdateSerial;
             public readonly uint AvatarId;
             public readonly string InstanceKey;
+            public readonly List<(int MessageIndex, ushort ComponentId)> OwnerStuns;
             public readonly List<(int MessageIndex, ushort ComponentId, byte Generation)> BehaviorCancels;
             public readonly List<(int MessageIndex, ushort ComponentId, byte[] Message)> OwnerMovement;
             public readonly List<(int MessageIndex, PendingGroupGotoWarpInput Input)> OwnerWarps;
@@ -26,16 +27,18 @@ namespace DungeonRunners.Networking
                 List<(int MessageIndex, ushort ComponentId, byte Generation)> behaviorCancels,
                 List<(int MessageIndex, ushort ComponentId, byte[] Message)> ownerMovement,
                 List<(int MessageIndex, PendingGroupGotoWarpInput Input)> ownerWarps,
-                List<(int MessageIndex, ushort TargetId, bool Approach)> ownerActivations)
+                List<(int MessageIndex, ushort TargetId, bool Approach)> ownerActivations,
+                List<(int MessageIndex, ushort ComponentId)> ownerStuns)
             {
                 Connection = conn;
                 Messages = messages;
                 PacketWriterTick = packetWriterTick;
                 ClientEntityUpdateSerial = clientEntityUpdateSerial;
                 AvatarId = conn.Avatar?.Id ?? 0;
-                InstanceKey = behaviorCancels != null || ownerMovement != null || ownerWarps != null || ownerActivations != null
+                InstanceKey = ownerStuns != null || behaviorCancels != null || ownerMovement != null || ownerWarps != null || ownerActivations != null
                     ? ResolveConnectionInstanceKey(conn)
                     : null;
+                OwnerStuns = ownerStuns;
                 BehaviorCancels = behaviorCancels;
                 OwnerMovement = ownerMovement;
                 OwnerWarps = ownerWarps;
@@ -67,6 +70,7 @@ namespace DungeonRunners.Networking
             if (conn == null || messages == null || messages.Count == 0)
                 return;
 
+            List<(int MessageIndex, ushort ComponentId)> ownerStuns = null;
             List<(int MessageIndex, ushort ComponentId, byte Generation)> behaviorCancels = null;
             List<(int MessageIndex, ushort ComponentId, byte[] Message)> ownerMovement = null;
             List<(int MessageIndex, PendingGroupGotoWarpInput Input)> ownerWarps = null;
@@ -89,6 +93,11 @@ namespace DungeonRunners.Networking
                     ownerMovement ??= new List<(int, ushort, byte[])>();
                     ownerMovement.Add((index, componentId, message));
                 }
+                else if (message[3] == 0x04 && message[4] == 0x0C && message.Length >= 7 && message[5] == 0)
+                {
+                    ownerStuns ??= new List<(int, ushort)>();
+                    ownerStuns.Add((index, componentId));
+                }
                 else if (message[3] == 0x04 && message[4] == 0x11
                     && _groupGotoWarpMessages.TryGetValue(message, out PendingGroupGotoWarpInput input))
                 {
@@ -109,7 +118,7 @@ namespace DungeonRunners.Networking
             }
             _pendingClientActionInputBatches.Enqueue(new PendingClientActionInputBatch(
                 conn, messages, packetWriterTick, clientEntityUpdateSerial, behaviorCancels, ownerMovement,
-                ownerWarps, ownerActivations));
+                ownerWarps, ownerActivations, ownerStuns));
         }
 
         private bool IsPendingOwnerInputCurrent(PendingClientActionInputBatch batch)
@@ -160,6 +169,7 @@ namespace DungeonRunners.Networking
                 try
                 {
                     int cancelIndex = 0;
+                    int stunIndex = 0;
                     int movementIndex = 0;
                     int warpIndex = 0;
                     int activationIndex = 0;
@@ -180,6 +190,15 @@ namespace DungeonRunners.Networking
                         ApplyPendingSelfCastActionInputs(simulationTick);
                         ApplyPendingOwnerClientControlInputs(simulationTick);
                         ApplyPendingPlayerCancelActionInputs(simulationTick);
+                        // Respect the order of the writer batch. A stun can interrupt
+                        // the attack admitted by the preceding message on this tick.
+                        if (batch.OwnerStuns != null && stunIndex < batch.OwnerStuns.Count
+                            && batch.OwnerStuns[stunIndex].MessageIndex == _currentClientActionMessageIndex)
+                        {
+                            var stun = batch.OwnerStuns[stunIndex++];
+                            if (stun.ComponentId == batch.Connection.UnitBehaviorId && IsPendingOwnerInputCurrent(batch))
+                                StartPlayerStun(batch.Connection, simulationTick);
+                        }
                         if (batch.OwnerWarps != null && warpIndex < batch.OwnerWarps.Count
                             && batch.OwnerWarps[warpIndex].MessageIndex == _currentClientActionMessageIndex)
                             AdmitOwnerGroupGotoWarp(batch, batch.OwnerWarps[warpIndex++].Input, simulationTick);

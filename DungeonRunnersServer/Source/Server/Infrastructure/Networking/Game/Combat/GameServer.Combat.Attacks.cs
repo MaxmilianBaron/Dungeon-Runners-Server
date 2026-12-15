@@ -820,7 +820,7 @@ public partial class GameServer
             }
         }
 
-        private enum TargetActionEnd { Interrupted, Completed, Replaced }
+        private enum TargetActionEnd { Interrupted, Completed, Replaced, Stunned }
 
         private void StopPlayerUseTargetActionSlot(RRConnection conn, string source, TargetActionEnd end = TargetActionEnd.Interrupted)
         {
