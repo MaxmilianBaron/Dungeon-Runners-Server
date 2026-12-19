@@ -17,6 +17,29 @@ internal static class PlayerSkillCatalog
         Name = "ResolveHitPointRegenBonus")]
     private static extern int HealthBonus(PlayerState player);
 
+    private static void LethalRendDuringUnitUpdate()
+    {
+        static void Check(bool success, string reason)
+        {
+            if (!success) throw new InvalidOperationException(reason);
+        }
+        var state = new PlayerState();
+        state.InitializeStats("Ranger", 11, "avatar.classes.RangerMale");
+        state.AddTotalHealthBonus(971 - (int)(state.MaxHPWire >> 8));
+        Check(state.MaxHPWire == 248576, "Rend requires the recorded Ranger health pool");
+        state.SetCurrentHP(107, applyDamageCooldown: true);
+        state.AnchorEntitySynchInfoHPToTick(8842);
+        Check(state.ApplyAttributeModifier("skills.creature.CreatureRend.Modifier", -2, 0, 0, 0, 0, 0, 90, true),
+            "The bleed was not applied");
+        Check(state.CurrentHPWire == 107 && HealthBonus(state) == -2 && state.HealthRegenCooldownTicks > 0,
+            $"Invalid starting health for Rend: {state.CurrentHPWire}, bonus {HealthBonus(state)}, cooldown {state.HealthRegenCooldownTicks}");
+        Check(state.AdvanceEntitySynchInfoHPToTick(8843) && state.CurrentHPWire == 0,
+            "A lethal modifier tick must signal a death at the player unit phase");
+        Check(!state.AdvanceEntitySynchInfoHPToTick(8843) && !state.AdvanceEntitySynchInfoHPToTick(8844),
+            "The same death was signalled twice");
+        Console.WriteLine("PASS LethalRendDuringUnitUpdate");
+    }
+
     private static void VerifyPotionAdmission()
     {
         const uint avatarId = 1058;
@@ -561,6 +584,8 @@ internal static class PlayerSkillCatalog
             var stateType = follower.GetType();
             stateType.GetField("Initialized")!.SetValue(follower, true);
             stateType.GetField("FollowStarted")!.SetValue(follower, true);
+            // The follow controller was matching the moving owner before the shout.
+            stateType.GetField("FollowSpeedMod")!.SetValue(follower, 127);
             if (followers.GetFearTargets(key + "_other").Any())
                 throw new InvalidOperationException("A shout crossed a room boundary");
             instance.Initialize(0x191AB2EE);
@@ -571,6 +596,8 @@ internal static class PlayerSkillCatalog
                 || !followers.TryGetSnapshot(companion, out var start) || start.HeadingFixed != 60160
                 || (int)stateType.GetField("FleeTicks")!.GetValue(follower)! != 168)
                 throw new InvalidOperationException($"Lookout RNG={rng.CallsSinceReseed} warg={warg.MoveInDirectionHeadingFixed}/{warg.FearResist} blade={blade.MoveInDirectionHeadingFixed}/{blade.FearResist} gnome={stateType.GetField("FleeTicks")!.GetValue(follower)}");
+            if (start.FollowSpeedMod != 125)
+                throw new InvalidOperationException($"Gnome retained follow speed {start.FollowSpeedMod} during fear");
             blade.AttributeModifiers.Clear();
             void Move(Monster unit, int x, int y, int angle)
             {
@@ -1099,7 +1126,7 @@ internal static class PlayerSkillCatalog
     private static extern void AdmitActions(GameServer server, uint tick);
 
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
-        Name = "HandleLocalPlayerDeathFromMonster")]
+        Name = "HandleLocalPlayerDeath")]
     private static extern void PlayerDeath(GameServer server, RRConnection conn, Monster monster, CombatPlayer target, uint hpWire);
 
     private static (GameServer, RRConnection, PlayerState, Action<byte, uint>) CreateFireBoltScenario()
@@ -1163,6 +1190,29 @@ internal static class PlayerSkillCatalog
             || CancelPendingCast(server, conn, 0, "test") != 0)
             throw new InvalidOperationException("A late Fire Bolt after death must not claim a slot, spend mana or launch");
         Console.WriteLine("PASS FireBoltAtDeath");
+    }
+
+    private static void VerifyFireBoltInterruptedByCharge()
+    {
+        var (server, conn, state, queueBolt) = CreateFireBoltScenario();
+        queueBolt(24, 3804);
+        AdmitActions(server, 3804);
+        if (!Spells(server).IsEmpty)
+            throw new InvalidOperationException("Expected Fire Bolt to wait for the busy action");
+
+        uint mana = state.CurrentManaWire;
+        conn.Knockback.Schedule(53, 90);
+        AdmitActions(server, 3812);
+        conn.UsePositionActionMirrored = false;
+        while (conn.Knockback.Active)
+            conn.Knockback.TryStep(113827, 153599, out _, out _);
+        while (conn.Knockback.BlocksActions)
+            conn.Knockback.AdvanceRecovery();
+        AdmitActions(server, 3848);
+        if (!Spells(server).IsEmpty || conn.UsePositionActionMirrored || state.CurrentManaWire != mana
+            || CancelPendingCast(server, conn, 0, "test") != 0)
+            throw new InvalidOperationException("Pre-charge Fire Bolt resumed after knockback recovery");
+        Console.WriteLine("PASS FireBoltInterruptedByCharge");
     }
 
     private static void VerifyFireBoltOnSlotRelease()
@@ -1710,6 +1760,20 @@ internal static class PlayerSkillCatalog
             if (hit.IsHit || hit.HitRoll != 3418 || hit.HitThreshold != 2560 || rng.CallsSinceReseed != 450)
                 throw new InvalidOperationException($"Unexpected attack after wander, roll {hit.HitRoll}, threshold {hit.HitThreshold}, draw {rng.CallsSinceReseed}");
             Console.WriteLine("PASS WanderPathRetry");
+
+            if (!wander.TryGetSnapshot(pup.EntityId, out var moving) || !moving.HasTarget)
+                throw new InvalidOperationException("Missing active wander destination at solo re-entry");
+            wander.RestoreSoloDestination(pup);
+            wander.TickEntity(pup.EntityId, rng);
+            if (!wander.TryGetSnapshot(pup.EntityId, out var waiting) || waiting.MovingThisFrame
+                || waiting.FixedX != moving.FixedX || waiting.FixedY != moving.FixedY || rng.CallsSinceReseed != 450)
+                throw new InvalidOperationException("Wander advanced before the returning client's path was ready");
+            CombatRuntime.Instance.UpdateMoveToPointPathRequests(27307);
+            wander.TickEntity(pup.EntityId, rng);
+            if (!wander.TryGetSnapshot(pup.EntityId, out var resumed) || !resumed.MovingThisFrame
+                || resumed.TargetFixedX != moving.TargetFixedX || resumed.TargetFixedY != moving.TargetFixedY)
+                throw new InvalidOperationException("Wander did not resume toward the transmitted destination");
+            Console.WriteLine("PASS WanderAfterSoloReturn");
         }
         finally
         {
@@ -1773,6 +1837,49 @@ internal static class PlayerSkillCatalog
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
         Name = "ScoreMonsterRetreatLocationFixed")]
     private static extern int ScoreRetreat(CombatRuntime runtime, Monster monster, int heading, int distance, out int x, out int y);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AdvancePlayerKnockback")]
+    private static extern bool AdvancePush(GameServer server, RRConnection conn);
+
+    private static void VerifyProjectileKnockback()
+    {
+        const string room = "dungeon01_level01", key = "dungeon01_level01_inst10010";
+        var maps = DungeonRunners.Core.PathMapCatalog.Instance;
+        var scene = DungeonMazeSpawner.GenerateSnapshot(room, 0x56266308, 0x7EABE7CF, key);
+        maps.RegisterInstancePathMap(key, scene.PathMap);
+        try
+        {
+            var server = new GameServer();
+            var conn = new RRConnection(1, null, null)
+            {
+                IsConnected = true, IsSpawned = true, LoginName = "demo", RuntimeInstanceKey = key,
+                Avatar = new GCObject { Id = 1247 }, UnitBehaviorId = 1274,
+                PlayerPosFixedX = 35422, PlayerPosFixedY = 75642, PlayerPosFixedZ = 2559
+            };
+            Registry(server).Add(conn);
+            conn.Knockback.Schedule(297, 20);
+            server.BeginProjectileKnockbacks();
+            if (conn.PlayerPosFixedX != 35572 || conn.PlayerPosFixedY != 75718)
+                throw new InvalidOperationException($"Missing first movement on projectile impact: {conn.PlayerPosFixedX},{conn.PlayerPosFixedY}");
+            server.BeginProjectileKnockbacks();
+            for (int step = 2; step <= 6; step++)
+            {
+                if (!AdvancePush(server, conn) || conn.PlayerPosFixedX != 35422 + 150 * step
+                    || conn.PlayerPosFixedY != 75642 + 76 * step)
+                    throw new InvalidOperationException($"Unexpected ground movement at step {step}: {conn.PlayerPosFixedX},{conn.PlayerPosFixedY}");
+            }
+            if (conn.Knockback.Active)
+                throw new InvalidOperationException("Projectile knockback outlived its sixth step");
+            for (int tick = 3134; tick <= 3165; tick++)
+                if (conn.Knockback.AdvanceRecovery() != (tick == 3165))
+                    throw new InvalidOperationException("Projectile knockback delayed the next queued attack");
+            Console.WriteLine("PASS ProjectileKnockback");
+        }
+        finally
+        {
+            maps.UnregisterInstancePathMap(key);
+        }
+    }
 
     private static void VerifyRetreatWhileMoving()
     {
@@ -2004,9 +2111,11 @@ internal static class PlayerSkillCatalog
 
     internal static void Verify()
     {
+        VerifyProjectileKnockback();
         ChestActivationOnce();
         Console.WriteLine("PASS ChestActivationOnce");
         VerifyCloseFireBolt();
+        LethalRendDuringUnitUpdate();
         VerifyBansheeBolt();
         MonsterCatalog.VerifyMonsterTriggers();
         MonsterCatalog.VerifyGuardianBurst();
@@ -2046,6 +2155,7 @@ internal static class PlayerSkillCatalog
         VerifyQueuedPositionCast();
         VerifyFireBoltAtDeath();
         VerifyFireBoltOnSlotRelease();
+        VerifyFireBoltInterruptedByCharge();
         VerifyMeleeDisplacement();
         VerifyBlademasterCharge();
         VerifyChainResistance();

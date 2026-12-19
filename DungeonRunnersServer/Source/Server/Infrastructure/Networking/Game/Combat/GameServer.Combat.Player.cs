@@ -563,10 +563,6 @@ public partial class GameServer
                         long defenseFloor = ((long)itemDefensePerLevelF32 * armorDefenseF32 * armorLevel) >> 16;
                         int defenseRating = defenseFloor >= int.MaxValue ? int.MaxValue : Math.Max(0, (int)defenseFloor + 1);
                         playerState.AddArmorDefenseRating(defenseRating);
-                        if (playerState.EquipmentStats.ContainsKey("DEFENSE_RATING"))
-                            playerState.EquipmentStats["DEFENSE_RATING"] += defenseRating;
-                        else
-                            playerState.EquipmentStats["DEFENSE_RATING"] = defenseRating;
                         Debug.LogError($"[EQUIP-ARMOR] {gc}: level={armorLevel} armorDefenseF32={armorDefenseF32} defenseRating={defenseRating}");
                     }
                 }

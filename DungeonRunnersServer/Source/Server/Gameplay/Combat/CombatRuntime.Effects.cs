@@ -139,9 +139,9 @@ public partial class CombatRuntime
             target.DamageReactionHeadingFixed = headingFixed;
             target.DamageReactionStrength = strength;
             target.DamageReactionMoveTicksRemaining = actionId == 0x0B ? KNOCKDOWN_STATE_MESSAGE_TICKS : actionId == 0x0A ? 6 : 0;
-            target.DamageReactionRecoveryEndTick = actionId == 0x0C ? _combatTick + 15u : 0;
-            if (actionId == 0x0C)
-                target.DamageReactionPhase = 3;
+            target.DamageReactionRecoveryEndTick = 0;
+            target.StunUpdatesRemaining = actionId == CLIENT_PLAYER_STUN_ACTION_STUN_ID
+                ? KnockbackMotion.StunUpdatesAfterStart : (byte)0;
             Debug.LogError($"[DAMAGE-REACTION-POSITION] target={target.Name}#{target.EntityId} sourceEntity={sourceEntityId} sourceFixed8=({sourceFixedX},{sourceFixedY}) targetFixed8=({targetFixedX},{targetFixedY}) damagePosition={hasDamagePosition} heading={headingFixed} source={source ?? "Unit::onApplyDamage"} sourceFunction=Projectile::doImpact@0x00593660 Weapon::applyDamage@0x00597E50 SpellKnockDownEffect::doEffect@0x00553360");
             CancelMonsterPendingAttack(target, $"{source ?? "Unit::onApplyDamage"}-damage-reaction");
             return true;
@@ -156,6 +156,17 @@ public partial class CombatRuntime
         {
             if (!IsMonsterDamageReactionActive(monster))
                 return;
+
+            // Stun::start calls update immediately. Count subsequent unit updates
+            // rather than elapsed room ticks, including a later turn in this same tick.
+            if (monster.DamageReactionActionId == CLIENT_PLAYER_STUN_ACTION_STUN_ID)
+            {
+                if (monster.StunUpdatesRemaining > 0 && --monster.StunUpdatesRemaining > 0)
+                    return;
+                Debug.LogError($"[DAMAGE-REACTION] target={monster.Name}#{monster.EntityId} phase=END actionId=0x0C tick={_combatTick} sourceFunction=Stun::update@0x00530170");
+                ClearMonsterDamageReaction(monster);
+                return;
+            }
 
             if (monster.DamageReactionPhase == 1)
             {
@@ -243,6 +254,7 @@ public partial class CombatRuntime
             monster.DamageReactionStrength = 0;
             monster.DamageReactionMoveTicksRemaining = 0;
             monster.DamageReactionRecoveryEndTick = 0;
+            monster.StunUpdatesRemaining = 0;
         }
 
         private int ResolveMonsterFollowRepositionPointFixed(Monster monster, int headingFixed, int distanceFixed, out int fixedX, out int fixedY)

@@ -657,7 +657,7 @@ public partial class CombatRuntime
             int defensePerStrengthF32 = GCDatabase.Instance.GetRequiredKnobFixed32("DefenseRatingPerStrength");
             long strengthRatingF32 = (long)Math.Max(0, state.Strength) * defensePerStrengthF32;
             int strengthRating = GCDatabase.RoundFixed32ToInt((int)Math.Min(int.MaxValue, strengthRatingF32));
-            int rating = strengthRating + state.ArmorDefenseRating;
+            int rating = strengthRating + GetEquipmentStat(state, "DEFENSE_RATING");
             int modifier = GetEquipmentStat(state, "DEFENSE_RATING_MOD") + state.GetActiveAttributeModifierValue("DEFENSE_RATING_MOD");
             if (rangedAttacker)
             {

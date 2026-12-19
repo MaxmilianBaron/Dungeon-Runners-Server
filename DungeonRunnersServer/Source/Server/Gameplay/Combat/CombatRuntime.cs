@@ -753,8 +753,18 @@ namespace DungeonRunners.Combat
             foreach (uint id in _entityOrder)
             {
                 if (!_activeMonsters.TryGetValue(id, out Monster unit) || !unit.IsAlive
-                    || unit.TargetId != 0 || unit.AggroTriggered || !MatchesInstance(unit, instanceKey))
+                    || unit.TargetId != 0 || !MatchesInstance(unit, instanceKey))
                     continue;
+
+                // A lethal hit can clear the target before the departing avatar is
+                // unregistered. The old alert alone must not extend perception on return.
+                if (unit.AggroTriggered)
+                {
+                    if (unit.AttackPending || unit.BehaviorAssistSourceEntityId != 0 || unit.AlertSourceEntityId != 0)
+                        continue;
+                    unit.AggroTriggered = false;
+                    unit.AggroSent = false;
+                }
 
                 // Spawn packets omit the previous swing. A fresh client starts the sequence at zero.
                 if (!unit.AttackPending)
@@ -763,8 +773,26 @@ namespace DungeonRunners.Combat
                 // The returning client has no active encounter until a new threat is acquired.
                 unit.Encounter?.EndAbandonedCombat();
                 ApplyEncounterMirror(unit);
-                if (unit.Behavior == null || unit.Behavior.IsIdleState)
+                if (unit.Behavior == null)
                     continue;
+                if (unit.FleeActionActive && !unit.CowardicePermanent)
+                {
+                    // A solo snapshot carries no transient fear action. Drop the suspended
+                    // wander position so the new idle mover starts where the unit fled.
+                    var fleeContext = BuildMeleeBehaviorContextForMonster(unit);
+                    if (fleeContext != null && unit.Behavior.ResumeIdleAfterSoloFlee(fleeContext))
+                    {
+                        ClearMonsterCowardiceModifier(unit, "solo-room-return");
+                        WanderSimulator.Instance.UnregisterEntity(unit.EntityId);
+                        RegisterPendingWander(unit);
+                        continue;
+                    }
+                }
+                if (unit.Behavior.IsIdleState)
+                {
+                    WanderSimulator.Instance.RestoreSoloDestination(unit);
+                    continue;
+                }
                 var context = BuildMeleeBehaviorContextForMonster(unit);
                 if (context != null && unit.Behavior.ResumeIdleAfterTargetLoss(context))
                     RegisterPendingWander(unit);

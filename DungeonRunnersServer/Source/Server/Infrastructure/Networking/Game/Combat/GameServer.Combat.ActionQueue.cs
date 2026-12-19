@@ -382,7 +382,10 @@ public partial class GameServer
                 || conn == null
                 || !conn.IsConnected
                 || !conn.IsSpawned
-                || !IsPendingConnectionInstanceCurrent(conn, action.InstanceKey))
+                || !IsPendingConnectionInstanceCurrent(conn, action.InstanceKey)
+                // Test while recovery still holds the slot. Once it ends, the old
+                // generation would be admitted as a fresh cast.
+                || (!action.WeaponAction && !conn.Knockback.AcceptsPendingAction(action.SpellInput.ActionResponseId)))
             {
                 _pendingPlayerUsePositionBehaviorActions.RemoveAt(actionIndex);
                 continue;

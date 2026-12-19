@@ -1285,7 +1285,7 @@ namespace DungeonRunners.Networking
                 else
                     RecordPlayerHPKnown(targetConn, source, entitySynchInfoHP);
                 if (entitySynchInfoHP == 0 || hpWire == 0)
-                    HandleLocalPlayerDeathFromMonster(targetConn, monster, target, entitySynchInfoHP);
+                    HandleLocalPlayerDeath(targetConn, monster, target, entitySynchInfoHP);
                 else
                     Debug.LogError($"[PLAYER-HP-TRUTH] DAMAGE source={source} player={target.Name} hp={entitySynchInfoHP / 256f:F2}");
             }
@@ -1295,7 +1295,7 @@ namespace DungeonRunners.Networking
             }
         }
 
-        private void HandleLocalPlayerDeathFromMonster(RRConnection conn, Monster monster, CombatPlayer target, uint hpWire)
+        private void HandleLocalPlayerDeath(RRConnection conn, Monster monster, CombatPlayer target, uint hpWire)
         {
             if (conn == null) return;
             if (BlingGnomeRuntime.Instance.HasGnome(conn.ConnId))
@@ -2520,7 +2520,8 @@ namespace DungeonRunners.Networking
                 Debug.LogError($"[PORTAL] Despawned town portal 0x{targetEntityId:X4}");
             }
 
-            if (!string.IsNullOrEmpty(portal.SpawnPoint))
+            // Generated entry markers belong to the destination layout, available only during zone bootstrap.
+            if (!string.IsNullOrEmpty(portal.SpawnPoint) && !DungeonMazeSpawner.IsProceduralZone(portal.TargetZone))
             {
                 var waypoints = AuthoredGameplayCatalog.GetWaypointsForZone(portal.TargetZone);
                 var waypoint = waypoints.FirstOrDefault(waypointData => waypointData.name.Equals(portal.SpawnPoint, StringComparison.OrdinalIgnoreCase));
@@ -3498,18 +3499,18 @@ namespace DungeonRunners.Networking
         }
 
 
-        private void CommitZoneIdentity(RRConnection conn, uint id, string zoneName, bool errorRecovery)
+        private void CommitZoneIdentity(RRConnection conn, uint id, string zoneName, bool rememberRespawnSource)
         {
             // Start the idle interval when leaving a floor, after the transition
             // has been accepted and while the source instance is still selected.
             TouchSoloDungeonInstance(conn, "zone-exit");
-            if (errorRecovery && !IsPublicZone(conn.CurrentZoneName) && IsPublicZone(zoneName))
+            if (rememberRespawnSource && !IsPublicZone(conn.CurrentZoneName) && IsPublicZone(zoneName))
                 conn.ZonePortalSource = conn.CurrentZoneName;
             conn.CurrentZoneId = id;
             conn.CurrentZoneName = zoneName;
         }
 
-        private bool ChangeZone(RRConnection conn, string targetZone, string spawnPoint, uint? forcedInstanceId = null, bool queueEntityRemoval = false, bool restoreFullHealth = false, int? exactSpawnFixedX = null, int? exactSpawnFixedY = null, int? exactSpawnFixedZ = null, int? exactSpawnHeadingFixed = null, bool errorRecovery = false)
+        private bool ChangeZone(RRConnection conn, string targetZone, string spawnPoint, uint? forcedInstanceId = null, bool queueEntityRemoval = false, bool restoreFullHealth = false, int? exactSpawnFixedX = null, int? exactSpawnFixedY = null, int? exactSpawnFixedZ = null, int? exactSpawnHeadingFixed = null, bool rememberRespawnSource = false)
         {
             bool durableCommitted = false;
             try
@@ -3655,7 +3656,7 @@ namespace DungeonRunners.Networking
             conn.FullHPBaselineOnNextSpawn = !hasExactPosition && ShouldUseFullHPZoneBaseline(conn.CurrentZoneName, zone.name);
             if (conn.FullHPBaselineOnNextSpawn)
                 Debug.LogError($"[ZONE-HP-BASELINE] full HP baseline queued: {conn.CurrentZoneName} -> {zone.name}");
-            CommitZoneIdentity(conn, zone.id, zone.name, errorRecovery);
+            CommitZoneIdentity(conn, zone.id, zone.name, rememberRespawnSource);
             _monsterSpawnSentByConn.Remove(conn.ConnId);
             _encounterObjectSentByConn.Remove(conn.ConnId);
             GroupDirectory.Instance.UpdateMemberZone(conn.ConnId, zone.name);

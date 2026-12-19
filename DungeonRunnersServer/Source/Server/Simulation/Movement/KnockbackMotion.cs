@@ -28,7 +28,8 @@ namespace DungeonRunners.Combat
         }
 
         // Stun starts immediately and its two phases overlap by one update.
-        internal bool TryStartStun() => TryStartInterrupt(5 + 10 - 1 - 1);
+        internal const byte StunUpdatesAfterStart = 5 + 10 - 1 - 1;
+        internal bool TryStartStun() => TryStartInterrupt(StunUpdatesAfterStart);
 
         internal bool TryStartInterrupt(int ticks)
         {

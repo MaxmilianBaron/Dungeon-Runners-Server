@@ -130,6 +130,17 @@ namespace DungeonRunners.Networking
             conn.UnitFollowClientMovingThisFrame = false;
         }
 
+        internal void BeginProjectileKnockbacks()
+        {
+            // Ordinary movement already ran. Only pushes created by the projectile pass
+            // still have their first step pending before this update's unit actions.
+            foreach (var conn in GetConnectionInsertionOrderSnapshot())
+            {
+                if (conn?.Avatar != null && conn.Knockback.Starting && !conn.Fear.Active)
+                    AdvancePlayerKnockback(conn);
+            }
+        }
+
         private bool AdvancePlayerKnockback(RRConnection conn)
         {
             if (!conn.Knockback.Active)

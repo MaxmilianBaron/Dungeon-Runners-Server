@@ -244,6 +244,7 @@ namespace DungeonRunners.Combat
         public int DamageReactionStrength;
         public int DamageReactionMoveTicksRemaining;
         public uint DamageReactionRecoveryEndTick;
+        public byte StunUpdatesRemaining;
         public int MeleeSmClock;
         public uint MeleeScanTargetId;
         public bool FollowMsgArmed;

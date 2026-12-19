@@ -1188,6 +1188,7 @@ namespace DungeonRunners.Networking
             BlingGnomeRuntime.Instance.CommitPendingSpawns(this, simulationTick);
             BlingGnomeLockstepRuntime.Instance.Sync(this, GetConnectionInsertionOrderSnapshot());
             BlingGnomeLockstepRuntime.Instance.CaptureFollowTargetStates(simulationTick);
+            bool processedMonsterProjectile = false;
             foreach (ClientSubEntityEntry subEntity in CombatRuntime.Instance.GetClientSubEntityOrderSnapshot())
             {
                 if (!activeInstanceKeys.Contains(subEntity.InstanceKey))
@@ -1204,6 +1205,7 @@ namespace DungeonRunners.Networking
                         break;
                     case ClientSubEntityKind.MonsterProjectile:
                         CombatRuntime.Instance.TickMonsterProjectileSubEntity(subEntity.LocalId, subEntity.InstanceKey, simulationTick);
+                        processedMonsterProjectile = true;
                         break;
                     case ClientSubEntityKind.PlayerSpellChainProjectile:
                         ProcessPendingChainSpellSubEntity(subEntity.LocalId, subEntity.InstanceKey, simulationTick);
@@ -1217,6 +1219,8 @@ namespace DungeonRunners.Networking
                 }
             }
             CombatRuntime.Instance.MarkSubEntityUpdateCompleted(simulationTick, "GameServer.Update-subentities");
+            if (processedMonsterProjectile)
+                BeginProjectileKnockbacks();
 
             foreach (uint entityId in CombatRuntime.Instance.GetEntityUpdateOrderSnapshot(simulationTick))
             {
@@ -1281,7 +1285,13 @@ namespace DungeonRunners.Networking
                             && playerConnection.UsePositionActionMirrored
                             && !playerConnection.UsePositionActionStoppedFollowClient,
                         playerConnection?.UnitFollowClientMoverMode);
-                    player.PlayerState?.AdvanceEntitySynchInfoHPToTick(simulationTick, "ClientEntityManager.updateEntities-player-unit-update");
+                    if (player.PlayerState is { } state
+                        && state.AdvanceEntitySynchInfoHPToTick(simulationTick, "ClientEntityManager.updateEntities-player-unit-update")
+                        && playerConnection != null)
+                    {
+                        CommitPlayerHPTruth(playerConnection, state, "player-unit-update", 0, false, false);
+                        HandleLocalPlayerDeath(playerConnection, null, player, 0);
+                    }
                 }
                 else if (BlingGnomeLockstepRuntime.Instance.IsEntity(entityId))
                 {
@@ -2340,23 +2350,15 @@ namespace DungeonRunners.Networking
             }
             if (pending.ProjectileGeometryInitialized)
                 Debug.LogError($"[SPELL-PROJECTILE] subentity update spell={pending.Spell?.DisplayName ?? pending.Spell?.SkillId ?? "spell"} seq={pending.Sequence} update={pending.UpdatesCompleted} positionFixed=({segmentEndFixedX},{segmentEndFixedY},{segmentEndFixedZ}) velocityFixed=({pending.VelocityFixedX},{pending.VelocityFixedY},{pending.VelocityFixedZ}) terrainFixedZ=({(startHeightResolved ? startTerrainFixedZ : segmentStartFixedZ)},{(endHeightResolved ? endTerrainFixedZ : segmentEndFixedZ)}) distanceFixed={segmentEndFixed}");
-            int maxDistanceF32 = pending.MaxDistanceF32 > 0
-                ? pending.MaxDistanceF32
-                : 1;
-            long scanRangeLong = Math.Max(
-                (long)segmentEndFixed + projectileRadiusFixed + (20L * UnitMover.Fixed),
-                (long)maxDistanceF32 + projectileRadiusFixed + (20L * UnitMover.Fixed));
-            int scanRangeFixed = scanRangeLong > int.MaxValue ? int.MaxValue : (int)Math.Max(0, scanRangeLong);
-
+            // ProjectileChecker::testFirstTime searches around the new point. The
+            // finder ranks in 3D before the point test checks horizontal overlap.
+            int scanRangeFixed = (int)Math.Min(int.MaxValue, (long)projectileRadiusFixed + 30L * UnitMover.Fixed);
             Combat.Monster best = null;
-            int bestAlongFixed = int.MaxValue;
-            long bestDistSqFixed = long.MaxValue;
-            bool bestBlocked = false;
             uint projectileViewerEntityId = pending.Conn?.Avatar != null ? (uint)pending.Conn.Avatar.Id : 0u;
             var nativeOrderedCandidates = CombatRuntime.Instance.GetProjectileHittableMonstersInNativeDistanceOrder(
-                startFixedX,
-                startFixedY,
-                pending.Conn.PlayerPosFixedZ,
+                segmentEndFixedX,
+                segmentEndFixedY,
+                segmentEndFixedZ,
                 instanceKey,
                 zoneName,
                 scanRangeFixed,
@@ -2379,17 +2381,11 @@ namespace DungeonRunners.Networking
                     candidateFixedX,
                     candidateFixedY,
                     hitRadiusFixed,
-                    out long distSqFixed))
+                    out _))
                     continue;
 
-                int impactAlongFixed = segmentEndFixed;
-                if (CombatRuntime.IsProjectileHitBetterFixed(candidate, impactAlongFixed, distSqFixed, best, bestAlongFixed, bestDistSqFixed))
-                {
-                    best = candidate;
-                    bestAlongFixed = impactAlongFixed;
-                    bestDistSqFixed = distSqFixed;
-                    bestBlocked = false;
-                }
+                best = candidate;
+                break;
             }
 
             if (best == null)
@@ -2433,8 +2429,7 @@ namespace DungeonRunners.Networking
             pending.CurrentFixedZ = segmentEndFixedZ;
             CombatRuntime.Instance.ApplyMonsterWanderClientVisiblePosition(best, "SpellProjectileChecker-subentity-hit");
             hitMonster = best;
-            hitDistanceF32 = Math.Max(0, bestAlongFixed);
-            worldBlocked = bestBlocked;
+            hitDistanceF32 = segmentEndFixed;
             return true;
         }
 

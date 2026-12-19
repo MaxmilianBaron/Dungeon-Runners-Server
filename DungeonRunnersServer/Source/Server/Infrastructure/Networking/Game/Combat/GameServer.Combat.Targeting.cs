@@ -1052,6 +1052,8 @@ public partial class GameServer
             conn.UseTargetMovingPathRequestTick = 0;
             conn.UseTargetMovingPathReadyTick = 0;
             conn.UseTargetMovingPathFixed.Clear();
+            // The replacement path starts from rest, even when tracking the same target.
+            conn.UseTargetMovingMoverMovingThisFrame = false;
             conn.UseTargetMovingPathIndex = 0;
             conn.UseTargetMovingPathTargetFixedX = 0;
             conn.UseTargetMovingPathTargetFixedY = 0;
@@ -1191,6 +1193,19 @@ public partial class GameServer
             conn.UseTargetMovingPathRequestId = requestId;
             conn.UseTargetMovingPathRequestTick = _combatTick;
             conn.UseTargetMovingMoverActive = requestId > 0;
+            if (ActionMirroredMoveToPointOwnsUnitMover(conn))
+            {
+                // A replacement path leaves the avatar stationary until the path manager
+                // responds. SearchForAttack must see that pause in the same entity pass.
+                conn.OwnerAckFollowClientMovingThisFrame = false;
+                conn.ReflectedAvatarMovingThisFrame = false;
+                SyncOwnerAckFollowClientCurrentState(conn);
+                if (CanonicalActionOwnsUnitMover(conn))
+                {
+                    conn.UnitFollowClientMovingThisFrame = false;
+                    SyncUnitFollowClientCurrentState(conn);
+                }
+            }
             Debug.LogError($"[USE-TARGET-MOVING-PATH] conn={conn.ConnId} request={requestId} start=({conn.UseTargetMovingFixedX},{conn.UseTargetMovingFixedY}) target=({targetFixedX},{targetFixedY}) tick={_combatTick} result=queued sourceFunction=UnitMover::MoveToPoint@0x00535FB0->PathManager::RequestPathSync<UnitBehavior>@0x00519920");
             return requestId > 0;
         }
@@ -1291,7 +1306,7 @@ public partial class GameServer
             int nextY = prevY;
             int nextHeading = UnitMover.InterpolateHeading(prevHeading, desiredHeading, USE_TARGET_AVATAR_TURN_RATE_FIXED);
             bool movingThisFrame = false;
-            // The first update with a resolved path turns and translates in the same frame.
+            // A sharp turn can consume the first update without translation.
             if (conn.UseTargetMovingMoverActive)
                 UnitMover.StepInDirectionFixedHeading(prevX, prevY, prevHeading, desiredHeading, speedPerFrameFixed,
                     USE_TARGET_AVATAR_TURN_RATE_FIXED, true, !nearWaypoint && conn.UseTargetMovingMoverMovingThisFrame,

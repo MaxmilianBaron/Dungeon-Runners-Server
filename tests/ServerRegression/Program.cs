@@ -18,7 +18,14 @@ if (args is ["--monster-catalog", var dataRoot])
 
 if (args is ["--catalog", var serverRoot])
 {
-    CatalogFixture.Run(serverRoot, PlayerSkillCatalog.Verify);
+    CatalogFixture.Run(serverRoot, () =>
+    {
+        EquipmentDefenseRating();
+        Console.WriteLine("PASS EquipmentDefenseRating");
+        FireBoltOverlappingTargets();
+        Console.WriteLine("PASS FireBoltOverlappingTargets");
+        PlayerSkillCatalog.Verify();
+    });
     return;
 }
 
@@ -396,6 +403,25 @@ static void ReturnToClearedFloor()
             && !existing, "The room was restored for a different character");
     }
     finally { rooms.Remove(key); }
+}
+
+static void DungeonDeathReturn()
+{
+    const string floor = "dungeon01_level02";
+    var server = new GameServer();
+    var conn = new RRConnection(6, null, null)
+    {
+        LoginName = "demo", CharSqlId = 6, CurrentZoneName = floor, ZonePortalSource = "Town"
+    };
+    uint instance = SoloInstance(server, conn, floor);
+    conn.InstanceId = instance + 1;
+    Check(!server.ShouldRememberRespawnSource(conn, false), "A different instance replaced the solo return");
+    conn.InstanceId = instance;
+    EnterZone(server, conn, 1, "Town", server.ShouldRememberRespawnSource(conn, false));
+    Check(conn.ZonePortalSource == floor && !server.ShouldRememberRespawnSource(conn, false),
+        "The obelisk pointed back to the hub after a solo death");
+    Check(SoloActivity(server).TryGet("char6:dungeon01_level02", out var retained) && retained == instance,
+        "Solo respawn replaced the dungeon instance");
 }
 
 static void DungeonErrorReturn()
@@ -1457,6 +1483,78 @@ static void RetreatDuringSelfCast()
     }
 }
 
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TryResolvePendingSpellTargetAlongSegment")]
+static extern bool SpellContact(GameServer server, ref GameServer.PendingSpell pending, int start, int end,
+    out Monster hit, out int distance, out bool blocked, out bool expired);
+
+static void EquipmentDefenseRating()
+{
+    var state = new PlayerState { Strength = 0 };
+    var runtime = CombatRuntime.Instance;
+    state.AddArmorDefenseRating(211);
+    Check(runtime.ResolveAvatarDefenseRating(state, false) == 211, "base equipment defense");
+    state.EquipmentStats.TryGetValue("DEFENSE_RATING", out int equipmentDefense);
+    state.EquipmentStats["DEFENSE_RATING"] = equipmentDefense + 1;
+    int defense = runtime.ResolveAvatarDefenseRating(state, false);
+    Check(defense == 212, $"flat ring defense missing, got {defense}");
+    const int hitRoll = (int)(0x77964C76u % 25700u);
+    Check(hitRoll == 16778 && hitRoll < DamageResolver.ResolveHitThreshold(1299, 211, 5, 9)
+        && hitRoll >= DamageResolver.ResolveHitThreshold(1299, defense, 5, 9), "Prospector hit boundary");
+    state.EquipmentStats["RANGE_DEFENSE_RATING"] = 8;
+    state.EquipmentStats["DEFENSE_RATING_MOD"] = 10;
+    Check(runtime.ResolveAvatarDefenseRating(state, true) == 242
+        && runtime.ResolveAvatarDefenseRating(state, false) == 233, "equipment defense before multiplier");
+}
+
+static void FireBoltOverlappingTargets()
+{
+    const string zone = "dungeon01_level01", room = "dungeon01_level01_inst908";
+    var server = new GameServer();
+    var runtime = CombatRuntime.Instance;
+    Monster Add(uint id, int x, int y, int z, int radius)
+    {
+        var unit = new Monster
+        {
+            EntityId = id, InstanceKey = room, ZoneName = zone, IsAlive = true, FactionID = 1,
+            CurrentHPWire = 71168, MaxHPWire = 71168, PosFixedX = x, PosFixedY = y, PosFixedZ = z,
+            CollisionRadiusF32 = radius, BoundingBoxRadiusXYF32 = radius
+        };
+        Monsters(runtime).Add(id, unit);
+        EntityOrder(runtime).Add(id);
+        return unit;
+    }
+    var prospector = Add(34045, 51162, 137223, -2335, 1280);
+    var blade = Add(34051, 48245, 134418, -1471, 1792);
+    try
+    {
+        var shot = new GameServer.PendingSpell
+        {
+            Conn = new RRConnection(4, null, null) { CurrentZoneName = zone, RuntimeInstanceKey = room, PlayerPosFixedZ = -1992 },
+            Spell = new SpellData { DisplayName = "Fire Bolt" }, InstanceKey = room,
+            StartFixedX = 47723, StartFixedY = 138203, ProjectileGeometryInitialized = true,
+            CurrentFixedX = 48797, CurrentFixedY = 136736, CurrentFixedZ = 1080,
+            VelocityFixedX = 1306, VelocityFixedY = -1093, ProjectileSizeF32 = 2048, MaxDistanceF32 = 51200
+        };
+        void Expect(GameServer.PendingSpell pending, Monster expected)
+        {
+            Check(SpellContact(server, ref pending, 1280, 2986, out var hit, out int distance,
+                out bool blocked, out bool expired) && hit == expected && !blocked && !expired && distance == 2986,
+                $"Expected projectile contact {expected.EntityId}, got {hit?.EntityId}");
+        }
+        Expect(shot, blade);
+        shot.PiercedTargets = [blade.EntityId];
+        Expect(shot, prospector);
+    }
+    finally
+    {
+        foreach (var unit in new[] { prospector, blade })
+        {
+            Monsters(runtime).Remove(unit.EntityId);
+            EntityOrder(runtime).Remove(unit.EntityId);
+        }
+    }
+}
+
 static void ReturnWithProjectilesInFlight()
 {
     const string key = "dungeon01_level02_inst904";
@@ -1477,6 +1575,106 @@ static void ReturnWithProjectilesInFlight()
         "Stale projectiles can resume after the player returns or were removed twice");
     var remaining = runtime.GetClientSubEntityOrderSnapshot();
     Check(remaining.Count == 1 && remaining[0].LocalId == 133, "Another room lost its projectile");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "StartMonsterDamageReaction")]
+static extern bool StartStun(CombatRuntime runtime, Monster target, byte actionId, int strength,
+    uint sourceId, string source, bool useWeaponPosition, bool hasPosition, int x, int y);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AdvanceMonsterDamageReaction")]
+static extern void TickReaction(CombatRuntime runtime, Monster target, MersenneTwister rng);
+
+static void StunBeforeWargCounterattack()
+{
+    const string key = "dungeon01_level02_inst906";
+    var runtime = new CombatRuntime();
+    var room = runtime.GetRoomRuntime(key);
+    room.Initialize(123);
+    var behavior = new MonsterBehavior2 { TopState = 11 };
+    SpawnPhase(behavior) = 100;
+    var unit = new Monster
+    {
+        EntityId = 35844, IsAlive = true, InstanceKey = key, Behavior = behavior,
+        PosFixedX = -46489, PosFixedY = 115344
+    };
+    Monsters(runtime)[unit.EntityId] = unit;
+    int calls = room.RoomRng.CallsSinceReseed;
+    Check(StartStun(runtime, unit, 0x0C, 0, 0, "test", true, true, -43008, 118784),
+        "Stun failed to interrupt the unit");
+    for (int tick = 31034; tick <= 31046; tick++)
+    {
+        TickReaction(runtime, unit, room.RoomRng);
+        Check(runtime.IsMonsterDamageReactionActive(unit) == (tick < 31046),
+            $"Stun state differs at update {tick}");
+    }
+    Check(unit.PosFixedX == -46489 && unit.PosFixedY == 115344
+        && room.RoomRng.CallsSinceReseed == calls, "Stun moved the unit or consumed a random draw");
+}
+
+static void LeaveDuringMonsterRetreat()
+{
+    const string key = "dungeon01_level01_inst907";
+    var runtime = new CombatRuntime();
+    runtime.RegisterPlayer(993, "fighter", null, 0, 0, 0, key);
+    runtime.RegisterPlayer(2494, "mage", null, 0, 0, 0, "Town");
+    var guard = new Monster
+    {
+        EntityId = 33074, IsAlive = true, InstanceKey = key, State = MonsterState.Chase,
+        AggroTriggered = true, PosFixedX = 73009, PosFixedY = 158476, PosFixedZ = 2559
+    };
+    Monsters(runtime)[guard.EntityId] = guard;
+    EntityOrder(runtime).Add(guard.EntityId);
+    runtime.UnregisterPlayer(2494);
+    Check(guard.AggroTriggered && guard.State == MonsterState.Chase,
+        "An unrelated town departure interrupted the guard returning home");
+    guard.TargetId = 993;
+    runtime.UnregisterPlayer(993);
+    Check(!guard.AggroTriggered && guard.TargetId == 0, "A departed target remained on the guard");
+}
+
+static void ReturnDuringTemporaryFear()
+{
+    const string key = "dungeon01_level02_inst905";
+    var runtime = new CombatRuntime();
+    var room = runtime.GetRoomRuntime(key);
+    room.Initialize(0x873E374D);
+    var behavior = new MonsterBehavior2 { TopState = 5 };
+    SpawnPhase(behavior) = 100;
+    var unit = new Monster
+    {
+        EntityId = 34170, IsAlive = true, InstanceKey = key, Behavior = behavior,
+        IdleAction = "Wander", WanderRangeF32 = 150 << 8, MoveSpeedF32 = 75 << 8,
+        PosFixedX = 235008, PosFixedY = 233983, PosFixedZ = 7679,
+        CowardiceRemainingTicks = 80, FleeActionActive = true, FleeTurnCountdownTicks = 12
+    };
+    Monsters(runtime)[unit.EntityId] = unit;
+    EntityOrder(runtime).Add(unit.EntityId);
+    runtime.RegisterPlayer(4763, "demo", null, 31232, 225280, 2560, key);
+    var context = DispatchProxy.Create<IMonsterBehaviorContext, LostSearchContext>();
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.Flee), "Could not start flee");
+    try
+    {
+        WanderSimulator.Instance.RegisterMonster(unit);
+        unit.PosFixedX = 258945;
+        unit.PosFixedY = 241046;
+        int calls = room.RoomRng.CallsSinceReseed;
+        runtime.PrepareSoloRoomSnapshot(4763, "another-room");
+        Check(unit.FleeActionActive && unit.CowardiceRemainingTicks == 80, "Changed fear in another room");
+        runtime.PrepareSoloRoomSnapshot(4763, key);
+        Check(!unit.FleeActionActive && unit.FleeTurnCountdownTicks == 0 && unit.CowardiceRemainingTicks == 0
+            && behavior.GetSnapshot().CurrentAction == MonsterBehavior2.ActionSlot.Wander,
+            "An absent client missed the flee action but the solo room still simulates it");
+        Check(WanderSimulator.Instance.TryGetSnapshot(unit.EntityId, out var idle)
+            && idle.FixedX == 258945 && idle.FixedY == 241046, "Solo return sent a stale pre-fear position");
+        var generation = behavior.ActionGeneration;
+        runtime.PrepareSoloRoomSnapshot(4763, key);
+        Check(behavior.ActionGeneration == generation && calls == room.RoomRng.CallsSinceReseed,
+            "Preparing the idle snapshot consumed randomness or restarted the action");
+    }
+    finally
+    {
+        WanderSimulator.Instance.UnregisterEntity(unit.EntityId);
+    }
 }
 
 static void ReturnAttackSequence()
@@ -1519,12 +1717,25 @@ static void ReturnAfterEncounterAlert()
     }
     Add(33163, alerted, key);
     Add(33169, alerted, key);
+    var abandoned = new EncounterRuntime();
+    Add(34685, abandoned, key);
+    var survivor = Monsters(runtime)[34685];
+    survivor.AggroTriggered = true;
+    survivor.AggroSent = true;
+    var engaged = new EncounterRuntime();
+    Add(34691, engaged, key);
+    Monsters(runtime)[34691].TargetId = 3026;
+    Monsters(runtime)[34691].AggroTriggered = true;
     Add(33200, cleared, key);
     cleared.MarkUnitDied(33200);
     Monsters(runtime)[33200].IsAlive = false;
     Add(33300, other, "other");
     runtime.RegisterPlayer(3026, "demo", null, 0, 0, 0, key);
     runtime.PrepareSoloRoomSnapshot(3026, key);
+    Check(abandoned.StateByte == 1 && abandoned.LiveUnitCount == 1 && !survivor.AggroTriggered && !survivor.AggroSent,
+        "An untargeted survivor retained combat perception after the solo player died");
+    Check(engaged.StateByte == 2 && Monsters(runtime)[34691].AggroTriggered,
+        "The snapshot dropped a monster's current target");
     Check(alerted.StateByte == 1 && alerted.LiveUnitCount == 2, "Old combat alert expanded the returning player's aggro range");
     Check(other.StateByte == 2 && cleared.StateByte == 3 && cleared.LiveUnitCount == 0,
         "An unrelated encounter changed or a cleared encounter reopened");
@@ -1737,6 +1948,49 @@ static void ChaseMovingBoss()
     conn.UseTargetMovingMoverActive = true;
     for (uint tick = 17935; tick <= 17949; tick++)
         Check(GameServer.AdvanceTargetRetargetTimer(conn, tick) == (tick == 17949), "Follow-up cadence changed");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ClearUseTargetMovingPath")]
+static extern void ClearApproachPath(GameServer server, RRConnection conn);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BuildUseTargetMovingPath")]
+static extern bool RebuildApproachPath(GameServer server, RRConnection conn, PathMap map, int x, int y);
+
+static void TurningAfterRetarget()
+{
+    var server = new GameServer();
+    var map = PathMap.CreateEmptyFixed("algernon", 340 << 8, 440 << 8, 440 << 8, 540 << 8);
+    for (int i = 0; i < 10; i++)
+        for (int j = 0; j < 10; j++)
+            map.SetNodeFixed(new PathNode { GridX = i, GridY = j, ConnectionFlags = 0xff },
+                (345 + i * 10) << 8, (445 + j * 10) << 8, 10 << 8);
+    var conn = new RRConnection(5, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, HasActiveUseTarget = true, ActiveUseTargetFlags = 10,
+        UseTargetMovingActive = true, UseTargetMovingActionMirrored = true,
+        UseTargetMovingHasFixedState = true, UseTargetMovingMoverActive = true,
+        UseTargetMovingHeadingFixed = 37632, UseTargetMovingMoverMovingThisFrame = true,
+        UseTargetMovingFixedX = 102853, UseTargetMovingFixedY = 126456, UseTargetMovingFixedZ = 2559,
+        OwnerUnitBehaviorMoverMode = UnitMover.MoveToPointMode, UnitFollowClientMoverMode = UnitMover.MoveToPointMode
+    };
+    conn.UseTargetMovingMoverStarted = true;
+    conn.RuntimeInstanceKey = "algernon_inst3178";
+    conn.UnitFollowClientMovingThisFrame = true;
+    conn.OwnerAckFollowClientMovingThisFrame = true;
+    conn.ReflectedAvatarMovingThisFrame = true;
+    Check(RebuildApproachPath(server, conn, map, 93944, 126506), "Approach path was not queued");
+    Check(!conn.UnitFollowClientMovingThisFrame && !conn.OwnerAckFollowClientMovingThisFrame
+        && !conn.ReflectedAvatarMovingThisFrame, "A waiting player still redirected pursuing monsters");
+    ClearApproachPath(server, conn);
+    conn.UseTargetMovingPathFixed.Add((93944, 126506));
+    (int X, int Y, int Heading)[] expected = [
+        (102853, 126456, 31488), (102371, 126379, 25344), (101881, 126379, 23040)];
+    foreach (var step in expected)
+    {
+        Check(AdvanceApproach(server, conn, map, 490, 600, false), "Retarget approach failed");
+        var actual = (conn.UseTargetMovingFixedX, conn.UseTargetMovingFixedY, conn.UseTargetMovingHeadingFixed);
+        Check(actual == step, $"Retarget after a sharp turn expected {step}, got {actual}");
+    }
 }
 
 static void TurningPickupApproach()
@@ -2597,6 +2851,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(ChaseBeforeUpdate), ChaseBeforeUpdate),
     (nameof(ChaseMovingBoss), ChaseMovingBoss),
     (nameof(TurningPickupApproach), TurningPickupApproach),
+    (nameof(TurningAfterRetarget), TurningAfterRetarget),
     (nameof(BlockedTargetApproach), BlockedTargetApproach),
     (nameof(InterruptedMonsterApproach), InterruptedMonsterApproach),
     (nameof(ActionCompletionPreservesInput), ActionCompletionPreservesInput),
@@ -2631,6 +2886,9 @@ var cases = new (string Name, Action Run)[]
     (nameof(PickupDuringTargetApproach), PickupDuringTargetApproach),
     (nameof(RetreatDuringSelfCast), RetreatDuringSelfCast),
     (nameof(ReturnWithProjectilesInFlight), ReturnWithProjectilesInFlight),
+    (nameof(StunBeforeWargCounterattack), StunBeforeWargCounterattack),
+    (nameof(LeaveDuringMonsterRetreat), LeaveDuringMonsterRetreat),
+    (nameof(ReturnDuringTemporaryFear), ReturnDuringTemporaryFear),
     (nameof(ReturnAttackSequence), ReturnAttackSequence),
     (nameof(ReturnAfterEncounterAlert), ReturnAfterEncounterAlert),
     (nameof(ReturnAfterInterruptedSearch), ReturnAfterInterruptedSearch),
@@ -2665,6 +2923,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(InterruptedTargetCast), InterruptedTargetCast),
     (nameof(WanderInterruptedByKnockdown), WanderInterruptedByKnockdown),
     (nameof(ReturnToClearedFloor), ReturnToClearedFloor),
+    (nameof(DungeonDeathReturn), DungeonDeathReturn),
     (nameof(DungeonErrorReturn), DungeonErrorReturn),
     (nameof(DepartingActivationTarget), DepartingActivationTarget),
     (nameof(ActivationWithUnreadMovement), ActivationWithUnreadMovement),
@@ -2731,6 +2990,7 @@ public class LostSearchContext : DispatchProxy
             case "get_TargetEntityId": return Target;
             case "get_HasTarget": return Target != 0;
             case "get_OwnerActionValid": return true;
+            case "StartFleeAction": return true;
             case "get_MonsterEntityId": return 33222u;
             case "get_SimulationTick": return 10912u;
             case "CaptureSearchDistances": return default(MonsterBehavior2.SearchDistances);

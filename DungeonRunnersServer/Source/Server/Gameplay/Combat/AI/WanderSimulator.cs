@@ -226,6 +226,24 @@ namespace DungeonRunners.Combat
 
         private enum WanderWaypoint { Terminal, Intermediate, Shortcut }
 
+        internal void RestoreSoloDestination(Monster monster)
+        {
+            foreach (var state in _entities)
+            {
+                if (state.Monster != monster || state.State != 2 || !state.HasTarget)
+                    continue;
+
+                // UnitMover init carries the destination but no path or pending request.
+                // Rebuild it on the first mover update after the room reset.
+                state.PathRequestId = -1;
+                state.Waypoints = null;
+                state.WaypointIndex = 0;
+                state.PathRetryCountdown = 0;
+                state.RestoreDestination = true;
+                return;
+            }
+        }
+
         private void AdvanceWanderMover(WanderState ws, bool wasMoving)
         {
             if (!ws.FixedInit)
@@ -237,6 +255,15 @@ namespace DungeonRunners.Combat
                 ws.FixedZInit = true;
             }
             var wpm = ResolveWanderPathMap(ws);
+            if (ws.RestoreDestination)
+            {
+                ws.RestoreDestination = false;
+                if (wpm != null)
+                {
+                    RequestWanderPath(ws, wpm);
+                    return;
+                }
+            }
             if (!TrySteerWander(ws, wpm, out int tgtX, out int tgtY, out WanderWaypoint kind))
                 return;
             int speedFixed = ws.Monster.MoveSpeedF32 > 0
@@ -658,6 +685,7 @@ namespace DungeonRunners.Combat
         public bool MovingThisFrame;
         public byte PathRetryCountdown;
         public int PathRequestId = -1;
+        internal bool RestoreDestination;
         public List<(int FixedX, int FixedY)> Waypoints;
         public int WaypointIndex;
     }

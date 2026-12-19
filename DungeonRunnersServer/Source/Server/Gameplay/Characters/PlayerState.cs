@@ -53,7 +53,6 @@ namespace DungeonRunners.Networking
             _baseSpeedMod + GetActiveAttributeModifierValue("SPEEDMOD"),
             GetActiveAttributeModifierValue("MIN_SPEED_MOD"));
         public int DamageTakenMod { get; set; } = 100;
-        public int ArmorDefenseRating { get; set; } = 0;
 
         public int Strength { get; set; } = 10;
         public int Agility { get; set; } = 10;
@@ -694,7 +693,6 @@ namespace DungeonRunners.Networking
             StunMod = 100;
             AttackSpeed = 100;
             CastSpeedMod = 0;
-            ArmorDefenseRating = 0;
             EquipmentStats.Clear();
         }
 
@@ -729,7 +727,10 @@ namespace DungeonRunners.Networking
         public void AddArmorDefenseRating(int defenseRating)
         {
             if (defenseRating > 0)
-                ArmorDefenseRating += defenseRating;
+            {
+                EquipmentStats.TryGetValue("DEFENSE_RATING", out int current);
+                EquipmentStats["DEFENSE_RATING"] = current + defenseRating;
+            }
         }
 
         public void AddManaBonus(int manaBonus)
@@ -923,7 +924,9 @@ namespace DungeonRunners.Networking
             return (ushort)value;
         }
 
-        public void AdvanceEntitySynchInfoHPToTick(uint tick, string source = null, bool clientDriven = false)
+        // True only on the live-to-dead edge of the unit update. Direct hits
+        // have already released control in the attack phase.
+        public bool AdvanceEntitySynchInfoHPToTick(uint tick, string source = null, bool clientDriven = false)
         {
             if (_hasStagedAllocatedStats)
                 ApplyAllocatedStats(_stagedAllocatedStrength, _stagedAllocatedAgility, _stagedAllocatedEndurance, _stagedAllocatedIntellect);
@@ -931,13 +934,15 @@ namespace DungeonRunners.Networking
             {
                 _entitySynchInfoHPTick = tick;
                 AdvanceEntitySynchInfoHPCore(0, source ?? "init", clientDriven);
-                return;
+                return false;
             }
 
             long delta = (long)tick - _entitySynchInfoHPTick;
             int ticks = delta <= 0 ? 0 : delta >= int.MaxValue ? int.MaxValue : (int)delta;
+            bool wasAlive = _currentHPWire != 0;
             AdvanceEntitySynchInfoHPCore(ticks, source, clientDriven);
             _entitySynchInfoHPTick = tick;
+            return wasAlive && _currentHPWire == 0;
         }
 
         private void AdvanceEntitySynchInfoHPCore(int ticks, string source = null, bool clientDriven = false)

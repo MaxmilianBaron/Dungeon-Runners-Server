@@ -1291,6 +1291,21 @@ namespace DungeonRunners.Combat.Behavior
                 _alternateTargetEntityId = context.AssistSourceEntityId;
         }
 
+        internal bool ResumeIdleAfterSoloFlee(IMonsterBehaviorContext context)
+        {
+            if (_currentAction != ActionSlot.Flee || SpawnActive || context.HasTarget)
+                return false;
+
+            _pendingAcquireState = null;
+            TerminateAllActionsLocal(context, true);
+            ReleaseAlternateAction();
+            if (IsIdleState)
+                DoIdleAction(context);
+            else
+                SetState(context, StateIdle);
+            return true;
+        }
+
         internal bool ResumeIdleAfterTargetLoss(IMonsterBehaviorContext context)
         {
             if (TopState is not (StateAttack or StateRecover or StateAcquire)

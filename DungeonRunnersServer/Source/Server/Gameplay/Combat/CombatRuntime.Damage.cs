@@ -531,26 +531,9 @@ public partial class CombatRuntime
                  followTargetEntityId == lostPlayerEntityId ||
                  monster.CombatContactTargetId == lostPlayerEntityId ||
                  monster.SelectedActiveSkillTargetEntityId == lostPlayerEntityId);
-            bool hasRuntimeTargetState =
-                monster.TargetId != 0 ||
-                followTargetEntityId != 0 ||
-                monster.CombatContactTargetId != 0 ||
-                monster.SelectedActiveSkillTargetEntityId != 0 ||
-                monster.AlertSourceEntityId != 0 ||
-                monster.AggroTriggered ||
-                monster.AggroSent ||
-                monster.AttackPending ||
-                monster.AttackSoundPending ||
-                monster.AttackClientVisible ||
-                monster.AttackContactOnly ||
-                monster.AttackHitResolved ||
-                monster.UsePrimaryActiveSkillThisAttack ||
-                monster.State == MonsterState.Chase ||
-                monster.State == MonsterState.Combat ||
-                monster.State == MonsterState.Attacking;
-            uint runtimeTargetId = monster.TargetId != 0 ? monster.TargetId : followTargetEntityId;
-            bool targetMissing = runtimeTargetId == 0 || !TryGetCombatTarget(runtimeTargetId, out _);
-            if (!hasRuntimeTargetState || (!touchesLostPlayer && !targetMissing))
+            // Retreat clears the target before the movement home finishes. A
+            // different player leaving the world must not end that movement.
+            if (!touchesLostPlayer)
                 return false;
 
             MonsterState oldState = monster.State;

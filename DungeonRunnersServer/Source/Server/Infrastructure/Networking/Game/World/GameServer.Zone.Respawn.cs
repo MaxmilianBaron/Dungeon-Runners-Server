@@ -23,6 +23,18 @@ namespace DungeonRunners.Networking
 
         private static bool RespawnTracking => ServerDiagnostics.IsEnabled("respawnTracking");
 
+        internal bool ShouldRememberRespawnSource(RRConnection conn, bool zoneErrorTransfer)
+        {
+            if (zoneErrorTransfer)
+                return true;
+            if (conn.InstanceId == 0 || string.IsNullOrEmpty(conn.CurrentZoneName)
+                || IsPublicZone(conn.CurrentZoneName) || GroupDirectory.Instance.GetGroupForConn(conn.ConnId) != null)
+                return false;
+
+            string key = GetSoloDungeonInstanceOwnerKey(conn, conn.CurrentZoneName);
+            return _soloDungeons.TryGet(key, out uint roomId) && roomId == conn.InstanceId;
+        }
+
         private void HandleClientRequestRespawn(RRConnection conn, bool zoneErrorTransfer = false)
         {
             using var trace = SimulationParityLedger.EnterOperationPhase("respawn", conn == null ? null : GetInstanceZoneKey(conn), (uint?)conn?.Avatar?.Id);
@@ -141,7 +153,7 @@ namespace DungeonRunners.Networking
                     exactSpawnFixedY: destination.PosFixedY,
                     exactSpawnFixedZ: destination.PosFixedZ,
                     exactSpawnHeadingFixed: destination.HeadingFixed,
-                    errorRecovery: zoneErrorTransfer))
+                    rememberRespawnSource: ShouldRememberRespawnSource(conn, zoneErrorTransfer)))
                 {
                     Debug.LogError($"[RESPAWN] state=blocked reason=persist-failed zone='{destination.Zone.name}' spawnPoint='{destination.SpawnPoint}'");
                     if (RespawnTracking)

@@ -41,7 +41,10 @@ namespace DungeonRunners.Networking
             state.BraveryTicks = giveBravery ? state.FleeTicks * 6 : 0;
             state.FleeAvoidCorners = avoidCorners;
             state.FleeBlocked = false;
+            // Fear interrupts speed matching. Flee starts at the companion's base
+            // speed even if the previous follow action had already stopped moving.
             StopFollowMover(state);
+            state.FollowSpeedMod = FollowBaseSpeedMod;
             state.FollowState = -1;
             state.FollowMoverMode = FollowMoverModeDirection;
             state.FollowMoving = true;
