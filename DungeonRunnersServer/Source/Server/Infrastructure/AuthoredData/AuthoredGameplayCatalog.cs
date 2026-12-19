@@ -35,6 +35,7 @@ public static class AuthoredGameplayCatalog
     public static readonly List<CreatureData> Creatures = new();
     public static readonly List<SummonedUnitData> SummonedUnits = new();
     public static readonly Dictionary<string, CreatureData> CreatureDatabase = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, SummonedUnitData> ReferencedSummons = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConcurrentDictionary<string, CreatureData> ReferencedCreatures = new(StringComparer.OrdinalIgnoreCase);
     public static readonly Dictionary<string, SummonedUnitData> SummonedUnitDatabase = new(StringComparer.OrdinalIgnoreCase);
     public static readonly List<ZonePortalData> ZonePortals = new();
@@ -129,7 +130,33 @@ public static class AuthoredGameplayCatalog
 
     public static SummonedUnitData FindSummonedUnit(string gcType)
     {
-        return TryLookup(SummonedUnitDatabase, gcType, out SummonedUnitData summonedUnit) ? summonedUnit : null;
+        if (TryLookup(SummonedUnitDatabase, gcType, out SummonedUnitData unit)) return unit;
+        // Nested summon definitions are referenced by spells but are not package roots.
+        if (string.IsNullOrWhiteSpace(gcType) || !GCDatabase.Instance.IsLoaded
+            || !gcType.StartsWith("creatures.", StringComparison.OrdinalIgnoreCase)) return null;
+        if (ReferencedSummons.TryGetValue(gcType, out unit)) return unit;
+        GCNode node = GCDatabase.Instance.Resolve(gcType);
+        if (node == null || !AuthoredWorldLayout.IsKindOf(node, "base.Summonable")) return null;
+        return ReferencedSummons.GetOrAdd(gcType, _ => BuildSummon(node.CanonicalPath, Effective(node)));
+    }
+
+    private static SummonedUnitData BuildSummon(string path, GCNode effective)
+    {
+        GCNode description = effective.GetChild("Description") ?? effective;
+        return new SummonedUnitData
+        {
+            unit = BuildCreatureData(path, effective),
+            gcType = path,
+            behaviourType = ResolveBehaviorType(effective),
+            name = description.GetString("Label", description.GetString("Name", Leaf(path))),
+            maxHealthFixed32 = description.GetFixed32("MaxHealth", 0),
+            maxManaFixed32 = description.GetFixed32("MaxMana", 0),
+            lifespanFixed32 = description.GetFixed32("Lifespan", 0),
+            lifespanIncrementFixed32 = description.GetFixed32("LifespanInc", 0),
+            useSummonerAsSource = description.GetBool("UseSummonerAsSource", false),
+            element = description.GetString("CreatureElement", string.Empty),
+            description = description.GetString("Description", string.Empty)
+        };
     }
 
     public static List<CreatureData> GetCreaturesByFaction(string faction)
@@ -214,6 +241,7 @@ public static class AuthoredGameplayCatalog
         SummonedUnits.Clear();
         CreatureDatabase.Clear();
         ReferencedCreatures.Clear();
+        ReferencedSummons.Clear();
         SummonedUnitDatabase.Clear();
         ZonePortals.Clear();
         ZoneWaypoints.Clear();
@@ -433,20 +461,7 @@ public static class AuthoredGameplayCatalog
             GCNode description = effective.GetChild("Description") ?? effective;
             if (IsSummonedUnit(root.Node))
             {
-                var summonedUnit = new SummonedUnitData
-                {
-                    unit = BuildCreatureData(root.Node.CanonicalPath, effective),
-                    gcType = root.Node.CanonicalPath,
-                    behaviourType = ResolveBehaviorType(effective),
-                    name = description.GetString("Label", description.GetString("Name", Leaf(root.Node.CanonicalPath))),
-                    maxHealthFixed32 = description.GetFixed32("MaxHealth", 0),
-                    maxManaFixed32 = description.GetFixed32("MaxMana", 0),
-                    lifespanFixed32 = description.GetFixed32("Lifespan", 0),
-                    lifespanIncrementFixed32 = description.GetFixed32("LifespanInc", 0),
-                    useSummonerAsSource = description.GetBool("UseSummonerAsSource", false),
-                    element = description.GetString("CreatureElement", string.Empty),
-                    description = description.GetString("Description", string.Empty)
-                };
+                var summonedUnit = BuildSummon(root.Node.CanonicalPath, effective);
                 Register(SummonedUnitDatabase, summonedUnit.gcType, summonedUnit);
                 SummonedUnits.Add(summonedUnit);
                 continue;

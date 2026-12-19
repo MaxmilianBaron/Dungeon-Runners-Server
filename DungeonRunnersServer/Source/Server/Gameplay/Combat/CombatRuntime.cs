@@ -102,7 +102,6 @@ namespace DungeonRunners.Combat
         private const ushort CLIENT_DAMAGE_REGEN_COOLDOWN_TICKS = 300;
         private const int CLIENT_UNIT_REGEN_DIVISOR = 3000;
         private const int CLIENT_PERCENT_SCALE = 100;
-        private const ushort CLIENT_STOCKUNIT_FADE_TICKS = 35;
         private const int CLIENT_TICKS_PER_SECOND = 30;
         private const int CLIENT_CONTACT_RANGE_EPSILON_FIXED = 0x10;
         private const int CLIENT_DEFAULT_UNIT_COLLISION_BAND = 1;
@@ -573,6 +572,7 @@ namespace DungeonRunners.Combat
         public event Action<Monster, CombatTarget> OnMonsterFollowReachedNearStop;
         public event Action<Monster, CombatTarget, bool, uint> OnMonsterAttackResolved;
         public event Action<Monster, CombatPlayer, bool, uint, string> OnPlayerDamageResolved;
+        internal event Action<CombatPlayer, int, bool, bool> OnPlayerFearResolved;
         public event Action<Monster, CombatPlayer, PlayerStunActionResolved> OnPlayerStunActionResolved;
         public event Action<Monster, CombatTarget, PlayerModifierNetworkEvent> OnPlayerModifierNetworkEvent;
         public event Action<CombatPlayer, PlayerState.AttributeModifierRemoval> OnPlayerAttributeModifierRemoved;
@@ -734,6 +734,52 @@ namespace DungeonRunners.Combat
             _entityUpdateAdmissionTicks.Remove(entityId);
             _entityUpdateRemovalTicks.Remove(entityId);
             _entityUpdateRemovalOrder.Remove(entityId);
+        }
+
+        // A returning client initializes its avatar before receiving the
+        // surviving monsters. Their first movement query must see this tick's
+        // avatar update. Preserve admission/removal times and monster order.
+        internal void PrepareSoloRoomSnapshot(uint avatarId, string instanceKey)
+        {
+            if (!_players.TryGetValue(avatarId, out var avatar)
+                || !string.Equals(avatar.InstanceKey, instanceKey, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            // The new client epoch receives surviving units but no in-flight projectiles.
+            // Retire both the scheduler entries and their backing runtime objects.
+            ClearClientSubEntitiesForInstance(instanceKey);
+
+
+            foreach (uint id in _entityOrder)
+            {
+                if (!_activeMonsters.TryGetValue(id, out Monster unit) || !unit.IsAlive
+                    || unit.TargetId != 0 || unit.AggroTriggered || !MatchesInstance(unit, instanceKey))
+                    continue;
+
+                // Spawn packets omit the previous swing. A fresh client starts the sequence at zero.
+                if (!unit.AttackPending)
+                    unit.AttackAnimationIndex = 0;
+
+                // The returning client has no active encounter until a new threat is acquired.
+                unit.Encounter?.EndAbandonedCombat();
+                ApplyEncounterMirror(unit);
+                if (unit.Behavior == null || unit.Behavior.IsIdleState)
+                    continue;
+                var context = BuildMeleeBehaviorContextForMonster(unit);
+                if (context != null && unit.Behavior.ResumeIdleAfterTargetLoss(context))
+                    RegisterPendingWander(unit);
+            }
+
+            int avatarIndex = _entityOrder.IndexOf(avatarId);
+            for (int i = 0; i < avatarIndex; i++)
+            {
+                if (!_activeMonsters.TryGetValue(_entityOrder[i], out var monster)
+                    || !MatchesInstance(monster, instanceKey))
+                    continue;
+                _entityOrder.RemoveAt(avatarIndex);
+                _entityOrder.Insert(i, avatarId);
+                return;
+            }
         }
 
         public List<uint> GetEntityOrderSnapshot()

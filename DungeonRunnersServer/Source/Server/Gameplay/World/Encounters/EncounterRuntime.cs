@@ -42,6 +42,12 @@ namespace DungeonRunners.Combat
             StateByte = 2;
         }
 
+        internal void EndAbandonedCombat()
+        {
+            if (StateByte == 2)
+                StateByte = 1;
+        }
+
         public bool TickActive(bool playerInRange)
         {
             if (StateByte != 2)

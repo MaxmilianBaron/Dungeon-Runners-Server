@@ -157,6 +157,17 @@ namespace DungeonRunners.Combat
             string childEffectPath = childDesc.GetString("Effect", null);
             GCNode childEffect = ResolveAuthoredNodeReference(childEffectPath, childModifier ?? skillContext);
             GCNode damageEffect = FindEffectChildByExtends(childEffect, "SpellDamageEffect");
+            // RangedPoisonCloudAura wraps the inherited bolt damage and overrides its scale.
+            if (damageEffect == null && childEffect != null)
+            {
+                foreach (var child in childEffect.EnumerateChildrenInOrder())
+                {
+                    if (!AuthoredExtends(child, "SpellEffect")) continue;
+                    var nested = GCDatabase.Instance.ResolveWithInheritance(child);
+                    damageEffect = FindEffectChildByExtends(nested, "SpellDamageEffect");
+                    if (damageEffect != null) break;
+                }
+            }
             if (childEffect == null || damageEffect == null)
             {
                 reason = "unsupported-aura-child-effect";

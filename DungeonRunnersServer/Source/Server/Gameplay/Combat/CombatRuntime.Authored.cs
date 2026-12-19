@@ -769,29 +769,6 @@ public partial class CombatRuntime
             return TryGetManipulatorFixed32(manipulator, property, out valueF32);
         }
 
-        private static void ApplyMonsterActiveSkillSelection(Monster monster, MonsterActiveSkillRuntime skill)
-        {
-            if (monster == null || skill == null) return;
-            monster.SelectedActiveSkill = skill;
-            monster.PrimaryActiveSkillPath = skill.Path;
-            monster.PrimaryActiveSkillId = skill.Id;
-            monster.PrimaryActiveSkillRangeF32 = skill.RangeF32;
-            monster.PrimaryActiveSkillSpellUseRangeF32 = skill.SpellUseRangeF32;
-            monster.PrimaryActiveSkillMinimumRangeF32 = skill.SpellUseMinimumRangeF32;
-            monster.PrimaryActiveSkillTargetType = skill.TargetType;
-            monster.PrimaryActiveSkillSpellUse = skill.SpellUse;
-            monster.PrimaryActiveSkillHasSelfHealthPct = skill.HasSelfHealthPct;
-            monster.PrimaryActiveSkillSelfHealthPctF32 = skill.SelfHealthPctF32;
-            monster.PrimaryActiveSkillHasTargetHealthPct = skill.HasTargetHealthPct;
-            monster.PrimaryActiveSkillTargetHealthPctF32 = skill.TargetHealthPctF32;
-            monster.PrimaryActiveSkillCooldownTicks = skill.CooldownTicks;
-            monster.PrimaryActiveSkillCooldownRemainingTicks = skill.CooldownRemainingTicks;
-            monster.PrimaryActiveSkillCooldownLastTick = skill.CooldownLastTick;
-            monster.PrimaryActiveSkillAnimationId = skill.AnimationId;
-            monster.PrimaryActiveSkillEffect = skill.Effect;
-            monster.PrimaryActiveSkillCastModifier = skill.CastModifier;
-        }
-
         private bool IsPrimaryActiveSkillManipulator(ManipulatorData manipulator)
         {
             var desc = ResolveAuthoredActiveSkillDescription(manipulator);

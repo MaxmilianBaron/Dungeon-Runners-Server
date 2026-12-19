@@ -1104,6 +1104,11 @@ namespace DungeonRunners.Networking
                 Debug.LogError($"[PLAYER-STUN-ACTION] not-sent reason=missing-behavior-component player={target.Name}#{target.EntityId} action={action.ActionClassName} actionId=0x{action.ActionClassId:X2}");
                 return;
             }
+            // Weapon damage interrupts the local action before the next weapon frame.
+            // The later component update passes through the same recovery gate.
+            if (action.ActionClassId == 0x0C && action.EffectFamily == "Unit::onApplyDamage")
+                StartPlayerStun(targetConn, _combatTick);
+
             QueuePlayerStunAction(targetConn, componentId, action, () =>
             {
                 if (!ResolveEntitySynchInfoForComponent(targetConn, componentId, 0x04, EntitySynchInfoContext.PlayerActionResponse,
@@ -1295,6 +1300,7 @@ namespace DungeonRunners.Networking
             if (conn == null) return;
             if (BlingGnomeRuntime.Instance.HasGnome(conn.ConnId))
                 BlingGnomeRuntime.Instance.DespawnGnome(conn, (c, d, t, b) => SendCompressedA(c, d, t, b), playDeathAnim: false);
+            InterruptPlayerSkills(conn, _combatTick, "player-death", TargetActionEnd.Interrupted);
             ClearUseTarget(conn);
             Combat.WeaponUseRuntime.Instance.ClearConnection(conn.ConnId.ToString());
             if (conn.Avatar != null)
@@ -2412,6 +2418,7 @@ namespace DungeonRunners.Networking
             CombatRuntime.Instance.OnMonsterAttackResolved += OnMonsterAttackResolved;
             CombatRuntime.Instance.OnPlayerDamageResolved += OnPlayerDamageResolved;
             CombatRuntime.Instance.OnPlayerStunActionResolved += OnPlayerStunActionResolved;
+            CombatRuntime.Instance.OnPlayerFearResolved += OnPlayerFearResolved;
             CombatRuntime.Instance.OnPlayerModifierNetworkEvent += OnPlayerModifierNetworkEvent;
             CombatRuntime.Instance.OnPlayerAttributeModifierRemoved += OnPlayerAttributeModifierRemoved;
             CombatRuntime.Instance.OnPlayerAttributeModifiersRemovingForDeath += OnPlayerAttributeModifiersRemovingForDeath;
@@ -2458,6 +2465,7 @@ namespace DungeonRunners.Networking
             CombatRuntime.Instance.OnStockUnitRespawned -= OnStockUnitRespawned;
             CombatRuntime.Instance.OnPlayerDamageResolved -= OnPlayerDamageResolved;
             CombatRuntime.Instance.OnPlayerStunActionResolved -= OnPlayerStunActionResolved;
+            CombatRuntime.Instance.OnPlayerFearResolved -= OnPlayerFearResolved;
             CombatRuntime.Instance.OnPlayerModifierNetworkEvent -= OnPlayerModifierNetworkEvent;
             CombatRuntime.Instance.OnPlayerAttributeModifierRemoved -= OnPlayerAttributeModifierRemoved;
             CombatRuntime.Instance.OnPlayerAttributeModifiersRemovingForDeath -= OnPlayerAttributeModifiersRemovingForDeath;
@@ -3000,7 +3008,8 @@ namespace DungeonRunners.Networking
             int spawnFixedX,
             int spawnFixedY,
             int spawnFixedZ,
-            Action afterPersistBeforeTransition = null)
+            Action afterPersistBeforeTransition = null,
+            uint portalInstanceId = 0)
         {
             bool durableCommitted = false;
             try
@@ -3012,7 +3021,13 @@ namespace DungeonRunners.Networking
                     return false;
                 }
 
-                PathMap targetPathMap = PathMapCatalog.Instance.GetPathMap(zone.name);
+                string mapKey = zone.name;
+                if (portalInstanceId != 0 && !TryResolveSoloPortalMap(conn, zone.name, portalInstanceId, out mapKey))
+                {
+                    Debug.LogError($"[ZONE] state=blocked phase=plan target={zone.name} reason=stale-portal-instance");
+                    return false;
+                }
+                PathMap targetPathMap = PathMapCatalog.Instance.GetPathMap(mapKey);
                 if (targetPathMap == null || !targetPathMap.IsWalkableFixed(spawnFixedX, spawnFixedY))
                 {
                     Debug.LogError($"[ZONE] state=blocked phase=plan target={zone.name} reason={(targetPathMap == null ? "missing-pathmap" : "position-not-walkable")}");
@@ -3065,8 +3080,7 @@ namespace DungeonRunners.Networking
             conn.FullHPBaselineOnNextSpawn = ShouldUseFullHPZoneBaseline(conn.CurrentZoneName, zone.name);
             if (conn.FullHPBaselineOnNextSpawn)
                 Debug.LogError($"[ZONE-HP-BASELINE] full HP baseline queued: {conn.CurrentZoneName} -> {zone.name}");
-            conn.CurrentZoneId = zone.id;
-            conn.CurrentZoneName = zone.name;
+            CommitZoneIdentity(conn, zone.id, zone.name, false);
             _monsterSpawnSentByConn.Remove(conn.ConnId);
             _encounterObjectSentByConn.Remove(conn.ConnId);
             GroupDirectory.Instance.UpdateMemberZone(conn.ConnId, zone.name);
@@ -3083,6 +3097,7 @@ namespace DungeonRunners.Networking
                 SocialRuntime.Instance.PushWhoListToAll(SendSocialViaAuth);
             }
 
+            conn.PendingPortalInstanceId = portalInstanceId;
             conn.PendingSpawnFixedX = spawnFixedX;
             conn.PendingSpawnFixedY = spawnFixedY;
             conn.PendingSpawnFixedZ = spawnFixedZ;
@@ -3197,6 +3212,29 @@ namespace DungeonRunners.Networking
             });
         }
 
+        internal static bool TryPlaceTownPortal(PathMap map, int x, int y, int headingFixed, out int fx, out int fy)
+        {
+            int degrees = ((headingFixed + 0x80) >> 8) % 360;
+            if (degrees < 0) degrees += 360;
+            int dx = UnitMover.ZRotateSinFixed(degrees);
+            int dy = UnitMover.ZRotateCosFixed(degrees);
+            fx = x;
+            fy = y;
+            // Keep the entire offset on the player's side of a wall.
+            if (map != null && !map.IsWalkableFixed(x, y))
+                return false;
+            for (int step = 1; step <= 10; step++)
+            {
+                int nextX = x + dx * step;
+                int nextY = y + dy * step;
+                if (map != null && !map.IsWalkableFixed(nextX, nextY))
+                    break;
+                fx = nextX;
+                fy = nextY;
+            }
+            return true;
+        }
+
         public bool SpawnTownPortalWithRemoval(RRConnection conn, string targetZone,
       ushort componentId, uint itemSlotId, PlayerState playerState,
       GCObject item, string gcLower, byte itemX, byte itemY, int remainingCount)
@@ -3207,10 +3245,13 @@ namespace DungeonRunners.Networking
                 return false;
             }
 
-            int headingDegrees = ((conn.PlayerHeadingFixed + 0x80) >> 8) % 360;
-            if (headingDegrees < 0) headingDegrees += 360;
-            int fx = conn.PlayerPosFixedX + UnitMover.ZRotateSinFixed(headingDegrees) * 10;
-            int fy = conn.PlayerPosFixedY + UnitMover.ZRotateCosFixed(headingDegrees) * 10;
+            PathMap map = PathMapCatalog.Instance.GetPathMap(GetInstanceZoneKey(conn));
+            if (!TryPlaceTownPortal(map, conn.PlayerPosFixedX, conn.PlayerPosFixedY,
+                    conn.PlayerHeadingFixed, out int fx, out int fy))
+            {
+                ReleasePortalEntityId(portalEntityId);
+                return false;
+            }
             int fz = conn.PlayerPosFixedZ;
             Debug.LogError($"[TOWN-PORTAL] Player fixed=({conn.PlayerPosFixedX},{conn.PlayerPosFixedY}) headingFixed={conn.PlayerHeadingFixed} portalFixed=({fx},{fy})");
 
@@ -3231,6 +3272,7 @@ namespace DungeonRunners.Networking
 
             conn.HasSavedTownPortal = true;
             conn.TownPortalZoneName = conn.CurrentZoneName;
+            conn.TownPortalInstanceId = GroupDirectory.Instance.GetGroupForConn(conn.ConnId) == null ? conn.InstanceId : 0;
             conn.TownPortalZoneId = conn.CurrentZoneId;
             conn.TownPortalTargetZone = targetZone;
             conn.TownPortalPosFixedX = fx;
@@ -3363,6 +3405,7 @@ namespace DungeonRunners.Networking
                 return;
             conn.HasSavedTownPortal = false;
             conn.TownPortalZoneName = "";
+            conn.TownPortalInstanceId = 0;
             conn.TownPortalZoneId = 0;
             conn.TownPortalTargetZone = "";
             conn.TownPortalPosFixedX = 0;
@@ -3455,7 +3498,18 @@ namespace DungeonRunners.Networking
         }
 
 
-        private bool ChangeZone(RRConnection conn, string targetZone, string spawnPoint, uint? forcedInstanceId = null, bool queueEntityRemoval = false, bool restoreFullHealth = false, int? exactSpawnFixedX = null, int? exactSpawnFixedY = null, int? exactSpawnFixedZ = null, int? exactSpawnHeadingFixed = null)
+        private void CommitZoneIdentity(RRConnection conn, uint id, string zoneName, bool errorRecovery)
+        {
+            // Start the idle interval when leaving a floor, after the transition
+            // has been accepted and while the source instance is still selected.
+            TouchSoloDungeonInstance(conn, "zone-exit");
+            if (errorRecovery && !IsPublicZone(conn.CurrentZoneName) && IsPublicZone(zoneName))
+                conn.ZonePortalSource = conn.CurrentZoneName;
+            conn.CurrentZoneId = id;
+            conn.CurrentZoneName = zoneName;
+        }
+
+        private bool ChangeZone(RRConnection conn, string targetZone, string spawnPoint, uint? forcedInstanceId = null, bool queueEntityRemoval = false, bool restoreFullHealth = false, int? exactSpawnFixedX = null, int? exactSpawnFixedY = null, int? exactSpawnFixedZ = null, int? exactSpawnHeadingFixed = null, bool errorRecovery = false)
         {
             bool durableCommitted = false;
             try
@@ -3601,8 +3655,7 @@ namespace DungeonRunners.Networking
             conn.FullHPBaselineOnNextSpawn = !hasExactPosition && ShouldUseFullHPZoneBaseline(conn.CurrentZoneName, zone.name);
             if (conn.FullHPBaselineOnNextSpawn)
                 Debug.LogError($"[ZONE-HP-BASELINE] full HP baseline queued: {conn.CurrentZoneName} -> {zone.name}");
-            conn.CurrentZoneId = zone.id;
-            conn.CurrentZoneName = zone.name;
+            CommitZoneIdentity(conn, zone.id, zone.name, errorRecovery);
             _monsterSpawnSentByConn.Remove(conn.ConnId);
             _encounterObjectSentByConn.Remove(conn.ConnId);
             GroupDirectory.Instance.UpdateMemberZone(conn.ConnId, zone.name);

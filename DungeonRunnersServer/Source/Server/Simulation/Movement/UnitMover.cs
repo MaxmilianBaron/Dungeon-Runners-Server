@@ -365,50 +365,27 @@ namespace DungeonRunners.Combat
 
         public static void StepTowardFixedHeading(int curX, int curY, int headingCur, int tgtX, int tgtY, int stepFixed, int turnRate, out int newX, out int newY, out int newHeading, out bool arrived)
         {
-            long dx = (long)tgtX - curX;
-            long dy = (long)tgtY - curY;
-            if (dx == 0 && dy == 0)
-            {
-                newX = tgtX; newY = tgtY; newHeading = headingCur; arrived = true;
-                return;
-            }
-            int targetHeading = VectorToHeadingFixed((int)dx, (int)dy);
-            long distanceSquared = dx * dx + dy * dy;
-            if (distanceSquared <= (long)stepFixed * stepFixed)
-            {
-                newX = tgtX; newY = tgtY; newHeading = headingCur; arrived = true;
-                return;
-            }
-            newHeading = InterpolateHeading(headingCur, targetHeading, turnRate);
-            var facingVector = VectorType2D.FromHeading(new Fixed32(newHeading));
-            var targetVector = VectorType2D.FromHeading(new Fixed32(targetHeading));
-            int fx = facingVector.X.RawValue;
-            int fy = facingVector.Y.RawValue;
-            int dot = facingVector.DotProduct(targetVector).RawValue;
-            if (dot <= 0xE5)
-            {
-                newX = curX; newY = curY; arrived = false;
-                return;
-            }
-            newX = curX + (int)(((long)fx * stepFixed) >> 8);
-            newY = curY + (int)(((long)fy * stepFixed) >> 8);
-            arrived = false;
+            StepTowardFixedHeading(curX, curY, headingCur, tgtX, tgtY, stepFixed, turnRate,
+                false, out newX, out newY, out newHeading, out arrived);
         }
 
         public static void StepTowardFixedHeading(int curX, int curY, int headingCur, int tgtX, int tgtY, int stepFixed, int turnRate, bool movingThisFrame, out int newX, out int newY, out int newHeading, out bool arrived)
         {
             long dx = (long)tgtX - curX;
             long dy = (long)tgtY - curY;
-            if (!movingThisFrame || dx * dx + dy * dy <= (long)stepFixed * stepFixed)
+            arrived = dx * dx + dy * dy <= (long)stepFixed * stepFixed;
+            if (arrived)
             {
-                StepTowardFixedHeading(curX, curY, headingCur, tgtX, tgtY, stepFixed, turnRate,
-                    out newX, out newY, out newHeading, out arrived);
+                newX = tgtX;
+                newY = tgtY;
+                newHeading = headingCur;
                 return;
             }
+
+            // Only a stationary unit must face its destination before taking a step.
             int targetHeading = VectorToHeadingFixed((int)dx, (int)dy);
             StepInDirectionFixedHeading(curX, curY, headingCur, targetHeading, stepFixed, turnRate,
                 true, movingThisFrame, out newX, out newY, out newHeading, out _);
-            arrived = false;
         }
 
         public static void StepInDirectionFixedHeading(int curX, int curY, int headingCur, int directionHeading, int stepFixed, int turnRate, bool turnBeforeMoving, bool movingThisFrame, out int newX, out int newY, out int newHeading, out bool nextMovingThisFrame)

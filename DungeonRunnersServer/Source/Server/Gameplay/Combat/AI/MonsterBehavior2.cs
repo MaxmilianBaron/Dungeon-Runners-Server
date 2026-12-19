@@ -538,6 +538,14 @@ namespace DungeonRunners.Combat.Behavior
             }
             if (action == ActionSlot.SearchForAttack)
             {
+                // SearchForAttack::States exits before the scan when its target
+                // has left the room. A pending scan must not consume a heading.
+                if (!context.OwnerActionValid || (context.TargetEntityId == 0
+                    && (_primaryTargetEntityId == 0 || !context.IsPrimaryTargetValid(_primaryTargetEntityId))))
+                {
+                    TerminateCurrentAction(context);
+                    return;
+                }
                 if (_maneuverStartPending)
                     StartManeuver(context);
                 else
@@ -1036,7 +1044,10 @@ namespace DungeonRunners.Combat.Behavior
                         context.MarkEncounterActive();
                         if (HasPrimaryTarget(context))
                         {
-                            bool wanderActionTerminated = context.ConsumeWanderActionTermination();
+                            // A damage reaction already retired Wander. Unregister its mover,
+                            // but keep the pending attack until the reaction releases the slot.
+                            bool wanderActionTerminated = context.ConsumeWanderActionTermination()
+                                && !(_currentAction == ActionSlot.DamageReaction && _alternateAction == ActionSlot.Wander);
                             if (wanderActionTerminated && _currentAction == ActionSlot.Wander)
                                 RetireCurrentAction(context, false);
                             bool actionStartedCurrent = !HasCurrentActionNow();
@@ -1278,6 +1289,22 @@ namespace DungeonRunners.Combat.Behavior
         {
             if (_alternateTargetEntityId == 0 || !context.IsAssistSourceValid(_alternateTargetEntityId))
                 _alternateTargetEntityId = context.AssistSourceEntityId;
+        }
+
+        internal bool ResumeIdleAfterTargetLoss(IMonsterBehaviorContext context)
+        {
+            if (TopState is not (StateAttack or StateRecover or StateAcquire)
+                || SpawnActive || context.HasTarget
+                || _currentAction is ActionSlot.DamageReaction or ActionSlot.Flee or ActionSlot.Kill)
+                return false;
+
+            // The departed target cannot complete a pending attack or search.
+            // Retire it before the new client receives the action and its timer.
+            _pendingAcquireState = null;
+            TerminateAllActionsLocal(context, true);
+            ReleaseAlternateAction();
+            SetState(context, StateIdle);
+            return true;
         }
 
         public void ProcessTerminateAllInput(IMonsterBehaviorContext context)
@@ -1767,6 +1794,9 @@ namespace DungeonRunners.Combat.Behavior
             }
             if (action == ActionSlot.SearchForAttack)
             {
+                // A self cast leaves the committed retreat under UnitMover control.
+                // Cancelling it changes the origin and ordering of area effects.
+                bool keepRetreat = _scanSub == ScanSubRetreatMove && _pendingAction == ActionSlot.Use;
                 _maneuverActive = false;
                 _maneuverStartPending = false;
                 _scanSub = 0;
@@ -1774,7 +1804,8 @@ namespace DungeonRunners.Combat.Behavior
                 _scanCountdown = 0;
                 _scanMoveGapTicks = 0;
                 _searchSm.Reset();
-                context?.StopAttackSearchMove();
+                if (!keepRetreat)
+                    context?.StopAttackSearchMove();
                 return;
             }
             if (action == ActionSlot.AttackTarget2)

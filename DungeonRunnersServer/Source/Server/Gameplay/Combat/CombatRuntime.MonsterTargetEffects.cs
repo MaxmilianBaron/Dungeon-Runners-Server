@@ -16,6 +16,7 @@ namespace DungeonRunners.Combat
             Projectile,
             SpellDamage,
             WeaponDamage,
+            Cowardice,
             StunAction,
             AttributeModifier,
             DamageModifier,
@@ -25,7 +26,7 @@ namespace DungeonRunners.Combat
             Chain
         }
 
-        private sealed class MonsterTargetSkillPlan
+        private sealed class MonsterTargetSkillPlan : IMonsterSkillPlan
         {
             public string SkillPath;
             public string EffectPath;
@@ -45,6 +46,7 @@ namespace DungeonRunners.Combat
             public int MaxTargets = int.MaxValue;
             public MonsterSpellDamagePlan Damage;
             public MonsterWeaponDamageSkillEffect WeaponDamage;
+            public MonsterSelfEffectNode Fear;
             public MonsterStunActionSkillEffect StunAction;
             public MonsterAttributeModifierPlan AttributeModifier;
             public MonsterDamageModifierSkillEffect DamageModifier;
@@ -52,6 +54,7 @@ namespace DungeonRunners.Combat
             public MonsterProjectilePlan Projectile;
             public MonsterChainPlan Chain;
             public string SpawnUnitPath;
+            public int SpawnCount;
         }
 
         private sealed class MonsterSpellDamagePlan
@@ -377,6 +380,7 @@ namespace DungeonRunners.Combat
                     Kind = MonsterTargetEffectNodeKind.Spawn,
                     EffectPath = nodePath,
                     ChanceWire = ResolveSpellEffectChanceWire(node),
+                    SpawnCount = node.GetInt("Quantity", 1),
                     SpawnUnitPath = spawnUnit
                 };
                 return true;
@@ -575,6 +579,20 @@ namespace DungeonRunners.Combat
                 reason = "missing-target-modifier";
                 return false;
             }
+            if (AuthoredExtends(modifier, "CowardiceModifier"))
+            {
+                if (!TryBuildMonsterSelfModifierNode(modEffect, effectPath, skillContext, skillLevel,
+                    (int)Math.Min(int.MaxValue, powerLevel), out var fear, out reason))
+                    return false;
+                plan = new MonsterTargetEffectNode
+                {
+                    Kind = MonsterTargetEffectNodeKind.Cowardice,
+                    EffectPath = effectPath,
+                    ChanceWire = fear.ChanceWire,
+                    Fear = fear
+                };
+                return true;
+            }
             if (AuthoredExtends(modifier, "AuraMod"))
             {
                 int auraDurationF32 = ResolveMonsterSpellModDurationF32(modEffect, skillLevel);
@@ -621,7 +639,7 @@ namespace DungeonRunners.Combat
                 };
                 return true;
             }
-            if (!AuthoredExtends(modifier, "AttributeModifier") && !AuthoredExtends(modifier, "CowardiceModifier"))
+            if (!AuthoredExtends(modifier, "AttributeModifier"))
             {
                 reason = $"unsupported-target-modifier-family:{modifier.Extends ?? "unknown"}";
                 return false;
@@ -642,7 +660,14 @@ namespace DungeonRunners.Combat
                     reason = "missing-target-attribute-name";
                     return false;
                 }
-                if (!SpellDatabase.IsPlayerAuthoredAttributeSupported(attributeName))
+                // Dark Angel bolts modify the victim's damage or attack rating.
+                // Both values are read by DamageResolver while the modifier is active.
+                if (!SpellDatabase.IsPlayerAuthoredAttributeSupported(attributeName)
+                    && !string.Equals(attributeName, "IMMOBILE", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(attributeName, "MELEE_DAMAGE_MOD", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(attributeName, "SIZEMOD", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(attributeName, "DAMAGE_MOD", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(attributeName, "ATTACK_RATING_MOD", StringComparison.OrdinalIgnoreCase))
                 {
                     reason = $"unsupported-target-attribute:{attributeName}";
                     return false;
@@ -707,6 +732,9 @@ namespace DungeonRunners.Combat
             var attributes = new List<GCNode>();
             if (attributeModifier)
                 CollectMonsterModifierAttributeNodes(modifierDesc, attributes, new HashSet<GCNode>());
+            // Some casts have an AttributeModifier carrying only a timed visual.
+            if (attributeModifier && attributes.Count == 0 && !string.IsNullOrWhiteSpace(visualPath))
+                visualOnly = true;
             var authoredAttributes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (GCNode attribute in attributes)
             {
@@ -947,6 +975,17 @@ namespace DungeonRunners.Combat
                     }
                 return true;
             }
+            if (plan.Kind == MonsterTargetEffectNodeKind.Cowardice)
+            {
+                if (target == null || !target.IsAlive)
+                    return true;
+                var fear = plan.Fear;
+                if (target.Monster != null)
+                    return ExecuteMonsterSelfEffectPlan(fear, sourceMonster, target.Monster, true);
+                if (PassesMonsterTargetEffectChance(sourceMonster, target, plan.EffectPath, plan.ChanceWire))
+                    OnPlayerFearResolved?.Invoke(target.Player, fear.DurationTicks, fear.AvoidCorners, fear.GiveBravery);
+                return true;
+            }
             if (plan.Kind == MonsterTargetEffectNodeKind.StunAction)
             {
                 ApplyMonsterStunActionSkillEffect(sourceMonster, target, plan.StunAction, marker, source, directCast);
@@ -970,23 +1009,26 @@ namespace DungeonRunners.Combat
             {
                 if (!PassesMonsterTargetEffectChance(sourceMonster, target, plan.EffectPath, plan.ChanceWire))
                     return true;
-                SpawnMonsterFixed(
-                    plan.SpawnUnitPath,
-                    target.PosFixedX,
-                    target.PosFixedY,
-                    target.PosFixedZ,
-                    sourceMonster.HeadingFixed,
-                    sourceMonster.ZoneName,
-                    null,
-                    sourceMonster.DifficultyF32,
-                    null,
-                    sourceMonster.InstanceKey);
-                Debug.LogError($"[MON-SKILL-SPAWN] source={sourceMonster.Name}#{sourceMonster.EntityId} target={target.Name}#{target.EntityId} unit={plan.SpawnUnitPath} position=({target.PosFixedX},{target.PosFixedY},{target.PosFixedZ}) sourceFunction=SpellSpawnEffect::doEffect");
-                return true;
+                return SpawnEffectUnits(plan, sourceMonster, target.PosFixedX, target.PosFixedY, target.PosFixedZ);
             }
             if (!PassesMonsterTargetEffectChance(sourceMonster, target, plan.EffectPath, plan.ChanceWire))
                 return true;
             Debug.LogError($"[MON-SKILL-VISUAL] source={sourceMonster.Name}#{sourceMonster.EntityId} target={target?.Name ?? "none"}#{target?.EntityId ?? 0} effect={plan.EffectPath ?? "none"} sourceFunction=SpellEffect::doEffect@0x00545DD0");
+            return true;
+        }
+
+        private bool SpawnEffectUnits(MonsterTargetEffectNode plan, Monster source, int x, int y, int z)
+        {
+            bool summoned = AuthoredGameplayCatalog.FindSummonedUnit(plan.SpawnUnitPath) != null;
+            if (plan.SpawnCount <= 0 || plan.SpawnCount > byte.MaxValue || (summoned && source.Summoner == null))
+                return false;
+            for (int i = 0; i < plan.SpawnCount; i++)
+            {
+                var spawned = SpawnMonsterFixed(plan.SpawnUnitPath, x, y, z, source.HeadingFixed,
+                    source.ZoneName, null, source.DifficultyF32, null, source.InstanceKey,
+                    summoner: summoned ? source.Summoner : null, summonLevel: summoned ? (byte)source.Level : null);
+                if (spawned == null) return false;
+            }
             return true;
         }
 

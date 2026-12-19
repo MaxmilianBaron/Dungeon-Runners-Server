@@ -140,7 +140,8 @@ namespace DungeonRunners.Networking
                     exactSpawnFixedX: destination.PosFixedX,
                     exactSpawnFixedY: destination.PosFixedY,
                     exactSpawnFixedZ: destination.PosFixedZ,
-                    exactSpawnHeadingFixed: destination.HeadingFixed))
+                    exactSpawnHeadingFixed: destination.HeadingFixed,
+                    errorRecovery: zoneErrorTransfer))
                 {
                     Debug.LogError($"[RESPAWN] state=blocked reason=persist-failed zone='{destination.Zone.name}' spawnPoint='{destination.SpawnPoint}'");
                     if (RespawnTracking)

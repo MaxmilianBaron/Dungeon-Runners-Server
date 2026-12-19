@@ -390,7 +390,8 @@ public partial class CombatRuntime
 
         private static int ResolveMonsterStunResistChanceWire(Monster target, int attackerLevel)
         {
-            int resist = (target?.Slots?.Get(UnitSlot.StunResist) ?? 0) * 0x100;
+            int resist = ((target?.Slots?.Get(UnitSlot.StunResist) ?? 0)
+                + (target?.GetActiveAttributeModifierValue("STUN_RESIST") ?? 0)) * 0x100;
             int targetLevel = target?.Level ?? 0;
             int diff = (targetLevel * 0x100) - (Math.Max(1, attackerLevel) * 0x100);
             if (diff > 0x500)

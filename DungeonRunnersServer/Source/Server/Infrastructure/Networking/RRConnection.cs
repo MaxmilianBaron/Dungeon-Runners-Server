@@ -61,12 +61,26 @@ namespace DungeonRunners.Networking
         public bool UnitFollowClientMovingThisFrame { get; set; }
         public byte UnitFollowClientMoverMode { get; set; } = 1;
         public bool UnitFollowClientWriterStateInitialized { get; set; }
-        public bool UnitFollowClientClientControlEnabled { get; set; } = true;
+        // A remote viewer can replay an older control change after the owner has resumed.
+        private bool _ownerClientControl = true;
+        private bool? _viewerClientControl;
+        public bool UnitFollowClientClientControlEnabled
+        {
+            get => _viewerClientControl ?? _ownerClientControl;
+            set
+            {
+                _ownerClientControl = value;
+                _viewerClientControl = null;
+            }
+        }
+
+        internal void SetViewerClientControl(bool? enabled) => _viewerClientControl = enabled;
         public bool UnitFollowClientFollowingClient { get; set; } = true;
         public bool UnitFollowClientActionActive { get; set; }
         public byte AvatarSpawnUpdatesRemaining { get; set; }
         internal uint GroupGotoWarpLifecycle { get; set; }
         internal Combat.KnockbackMotion Knockback;
+        internal Combat.PlayerFearMotion Fear;
         internal PlayerState ClosingSkillOwner;
         internal void EndSkillApproach()
         {
@@ -108,6 +122,7 @@ namespace DungeonRunners.Networking
         public uint ActiveUseTargetInitUseEvaluationTick { get; set; } = uint.MaxValue;
         public ushort ActiveUseTargetInitUseEvaluationTargetId { get; set; } = 0;
         public bool ActiveUseTargetStartedWeaponUse { get; set; } = false;
+        internal (int X, int Y, byte Generation)? PickupAfterWeapon;
         public bool ActiveUseTargetVisibleHit { get; set; } = false;
         public int ActiveUseTargetInitUseRangeF32 { get; set; }
         public int ActiveUseTargetInitUseDistanceF32 { get; set; }
@@ -124,6 +139,7 @@ namespace DungeonRunners.Networking
         public int UsePositionActionTargetFixedY { get; set; }
         public int UsePositionActionTargetFixedZ { get; set; }
         public uint UsePositionActionApplyTick { get; set; }
+        public long UsePositionSpellSequence;
         public uint UsePositionActionBusyUntilTick { get; set; }
         public bool UsePositionWeaponAction { get; set; }
         public int UsePositionActionAdmissionFollowClientRecords { get; set; }
@@ -272,7 +288,6 @@ namespace DungeonRunners.Networking
         public bool UseTargetMovingMoverActive { get; set; } = false;
         public bool UseTargetMovingMoverStarted { get; set; } = false;
         public bool UseTargetMovingMoverMovingThisFrame { get; set; } = false;
-        public bool UseTargetMovingMoverInitialUpdatePending { get; set; } = false;
         public bool UseTargetMovingInitUseInitialized { get; set; } = false;
         public bool ActiveUseTargetInitUseCooldownStarted { get; set; } = false;
         public ushort ActiveUseTargetInitUseCooldownComponentId { get; set; } = 0;
@@ -310,6 +325,8 @@ namespace DungeonRunners.Networking
         public string TownPortalZoneName { get; set; } = "";
         public string TownPortalTargetZone { get; set; } = "";
         public uint TownPortalZoneId { get; set; } = 0;
+        public uint TownPortalInstanceId { get; set; }
+        public uint PendingPortalInstanceId { get; set; }
         public int TownPortalPosFixedX { get; set; }
         public int TownPortalPosFixedY { get; set; }
         public int TownPortalPosFixedZ { get; set; }

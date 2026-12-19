@@ -14,9 +14,7 @@ namespace DungeonRunners.Networking.EntitySynchInfo
 
         private readonly Dictionary<uint, EntitySynchInfoOwnerState> _byEntity = new Dictionary<uint, EntitySynchInfoOwnerState>();
         private readonly Dictionary<uint, EntitySynchInfoOwnerState> _playerByConn = new Dictionary<uint, EntitySynchInfoOwnerState>();
-        private readonly Dictionary<ushort, uint> _componentOwnerEntity = new Dictionary<ushort, uint>();
-        private readonly Dictionary<ushort, EntitySynchInfoOwnerKind> _componentKind = new Dictionary<ushort, EntitySynchInfoOwnerKind>();
-        private readonly List<ushort> _componentOrder = new List<ushort>();
+        private readonly ComponentOwnerIndex _components = new();
         private readonly Dictionary<uint, RRConnection> _playerConnections = new Dictionary<uint, RRConnection>();
         private readonly Dictionary<uint, Monster> _monsters = new Dictionary<uint, Monster>();
 
@@ -65,7 +63,7 @@ namespace DungeonRunners.Networking.EntitySynchInfo
         {
             if (gnomeEntityId == 0) return;
             _byEntity.Remove(gnomeEntityId);
-            RemoveComponentOwner(gnomeEntityId);
+            _components.RemoveOwner(gnomeEntityId);
         }
 
         public bool TryResolveBlingGnomeOwner(uint gnomeEntityId, out EntitySynchInfoOwnerRef owner)
@@ -78,16 +76,12 @@ namespace DungeonRunners.Networking.EntitySynchInfo
 
         public bool IsBlingGnomeComponent(ushort componentId)
         {
-            return componentId != 0
-                && _componentKind.TryGetValue(componentId, out EntitySynchInfoOwnerKind kind)
-                && kind == EntitySynchInfoOwnerKind.BlingGnome;
+            return _components.TryGet(componentId, out var binding) && binding.Kind == EntitySynchInfoOwnerKind.BlingGnome;
         }
 
         public bool ObserveClientBlingGnomeHP(RRConnection conn, ushort componentId, uint clientHPWire, string source)
         {
-            if (componentId == 0) return false;
-            if (!_componentKind.TryGetValue(componentId, out EntitySynchInfoOwnerKind kind) || kind != EntitySynchInfoOwnerKind.BlingGnome)
-                return false;
+            if (!IsBlingGnomeComponent(componentId)) return false;
             if (!TryResolveComponentOwner(conn, componentId, 0, out EntitySynchInfoOwnerRef owner) || owner.Kind != EntitySynchInfoOwnerKind.BlingGnome)
                 return false;
             return ObserveClientHpReport(owner, clientHPWire, ClassifyReportSource(source), source ?? "client-gnome-hp", true, out _);
@@ -100,7 +94,7 @@ namespace DungeonRunners.Networking.EntitySynchInfo
             _playerByConn.Remove((uint)Math.Max(0, conn.ConnId));
             if (avatarEntityId != 0)
                 _playerConnections.Remove(avatarEntityId);
-            UnregisterPlayerComponents(conn, avatarEntityId);
+            _components.RemoveOwner(avatarEntityId);
         }
 
         public void UnregisterMonster(uint monsterEntityId)
@@ -108,7 +102,7 @@ namespace DungeonRunners.Networking.EntitySynchInfo
             if (monsterEntityId == 0) return;
             _byEntity.Remove(monsterEntityId);
             _monsters.Remove(monsterEntityId);
-            RemoveComponentOwner(monsterEntityId);
+            _components.RemoveOwner(monsterEntityId);
         }
 
         public EntitySynchInfoOwnerState GetPlayerState(RRConnection conn, PlayerState playerState, uint avatarEntityId)
@@ -140,55 +134,38 @@ namespace DungeonRunners.Networking.EntitySynchInfo
         public bool TryResolveComponentOwner(RRConnection conn, ushort componentId, uint entityId, out EntitySynchInfoOwnerRef owner)
         {
             owner = default;
-            if (componentId != 0 && _componentKind.TryGetValue(componentId, out EntitySynchInfoOwnerKind kind) && kind == EntitySynchInfoOwnerKind.NonUnit)
+            if (_components.TryGet(componentId, out var binding))
             {
-                owner = EntitySynchInfoOwnerRef.NonUnit(componentId, "player-empty-component");
-                return true;
-            }
-            if (componentId != 0 && _componentOwnerEntity.TryGetValue(componentId, out uint ownerEntity))
-            {
-                if (_byEntity.TryGetValue(ownerEntity, out EntitySynchInfoOwnerState state))
+                if (binding.Kind == EntitySynchInfoOwnerKind.NonUnit)
                 {
-                    if (state.OwnerKind == EntitySynchInfoOwnerKind.PlayerAvatar)
-                    {
-                        _playerConnections.TryGetValue(ownerEntity, out RRConnection playerConn);
-                        owner = EntitySynchInfoOwnerRef.Player(ownerEntity, playerConn ?? conn);
-                        return true;
-                    }
-                    if (state.OwnerKind == EntitySynchInfoOwnerKind.Monster)
-                    {
-                        _monsters.TryGetValue(ownerEntity, out Monster monster);
-                        owner = new EntitySynchInfoOwnerRef(EntitySynchInfoOwnerKind.Monster, ownerEntity, null, monster, state.OwnerName);
-                        return true;
-                    }
-                    if (state.OwnerKind == EntitySynchInfoOwnerKind.BlingGnome)
-                    {
-                        owner = EntitySynchInfoOwnerRef.BlingGnomeOwner(ownerEntity, state.OwnerName);
-                        return true;
-                    }
-                }
-            }
-            if (entityId != 0 && _byEntity.TryGetValue(entityId, out EntitySynchInfoOwnerState entityState))
-            {
-                if (entityState.OwnerKind == EntitySynchInfoOwnerKind.PlayerAvatar)
-                {
-                    _playerConnections.TryGetValue(entityId, out RRConnection playerConn);
-                    owner = EntitySynchInfoOwnerRef.Player(entityId, playerConn ?? conn);
+                    owner = EntitySynchInfoOwnerRef.NonUnit(componentId, "player-empty-component");
                     return true;
                 }
-                if (entityState.OwnerKind == EntitySynchInfoOwnerKind.Monster)
-                {
-                    _monsters.TryGetValue(entityId, out Monster monster);
-                    owner = new EntitySynchInfoOwnerRef(EntitySynchInfoOwnerKind.Monster, entityId, null, monster, entityState.OwnerName);
-                    return true;
-                }
-                if (entityState.OwnerKind == EntitySynchInfoOwnerKind.BlingGnome)
-                {
-                    owner = EntitySynchInfoOwnerRef.BlingGnomeOwner(entityId, entityState.OwnerName);
-                    return true;
-                }
+                if (TryResolveEntity(conn, binding.EntityId, out owner)) return true;
             }
-            return false;
+            return TryResolveEntity(conn, entityId, out owner);
+        }
+
+        private bool TryResolveEntity(RRConnection conn, uint entityId, out EntitySynchInfoOwnerRef owner)
+        {
+            owner = default;
+            if (entityId == 0 || !_byEntity.TryGetValue(entityId, out var state)) return false;
+            switch (state.OwnerKind)
+            {
+                case EntitySynchInfoOwnerKind.PlayerAvatar:
+                    _playerConnections.TryGetValue(entityId, out var player);
+                    owner = EntitySynchInfoOwnerRef.Player(entityId, player ?? conn);
+                    return true;
+                case EntitySynchInfoOwnerKind.Monster:
+                    _monsters.TryGetValue(entityId, out var monster);
+                    owner = new EntitySynchInfoOwnerRef(state.OwnerKind, entityId, null, monster, state.OwnerName);
+                    return true;
+                case EntitySynchInfoOwnerKind.BlingGnome:
+                    owner = EntitySynchInfoOwnerRef.BlingGnomeOwner(entityId, state.OwnerName);
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         public EntitySynchInfoResolveResult ResolveOutboundPlayer(RRConnection conn, PlayerState playerState, uint avatarEntityId, EntitySynchInfoContext context, string packetName, out uint hpWire)
@@ -260,76 +237,33 @@ namespace DungeonRunners.Networking.EntitySynchInfo
 
         private void RegisterPlayerComponents(RRConnection conn, uint avatarEntityId)
         {
-            RegisterComponent((ushort)avatarEntityId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
-            RegisterComponent((ushort)conn.UnitBehaviorId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
-            RegisterComponent(conn.BehaviorComponentId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
-            RegisterComponent(conn.SkillsComponentId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
-            RegisterComponent(conn.ManipulatorsComponentId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
-            RegisterComponent((ushort)conn.ModifiersId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
-            RegisterComponent(conn.ModifiersComponentId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
-            RegisterComponent((ushort)conn.UnitContainerId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
-            RegisterComponent((ushort)conn.DialogManagerId, avatarEntityId, EntitySynchInfoOwnerKind.NonUnit);
-            RegisterComponent((ushort)conn.QuestManagerId, avatarEntityId, EntitySynchInfoOwnerKind.NonUnit);
-        }
-
-        private void UnregisterPlayerComponents(RRConnection conn, uint avatarEntityId)
-        {
-            if (conn == null) return;
-            RemoveComponent((ushort)avatarEntityId);
-            RemoveComponent((ushort)conn.UnitBehaviorId);
-            RemoveComponent(conn.BehaviorComponentId);
-            RemoveComponent(conn.SkillsComponentId);
-            RemoveComponent(conn.ManipulatorsComponentId);
-            RemoveComponent((ushort)conn.ModifiersId);
-            RemoveComponent(conn.ModifiersComponentId);
-            RemoveComponent((ushort)conn.UnitContainerId);
-            RemoveComponent((ushort)conn.DialogManagerId);
-            RemoveComponent((ushort)conn.QuestManagerId);
+            _components.Register((ushort)avatarEntityId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
+            _components.Register((ushort)conn.UnitBehaviorId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
+            _components.Register(conn.BehaviorComponentId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
+            _components.Register(conn.SkillsComponentId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
+            _components.Register(conn.ManipulatorsComponentId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
+            _components.Register((ushort)conn.ModifiersId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
+            _components.Register(conn.ModifiersComponentId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
+            _components.Register((ushort)conn.UnitContainerId, avatarEntityId, EntitySynchInfoOwnerKind.PlayerAvatar);
+            _components.Register((ushort)conn.DialogManagerId, avatarEntityId, EntitySynchInfoOwnerKind.NonUnit);
+            _components.Register((ushort)conn.QuestManagerId, avatarEntityId, EntitySynchInfoOwnerKind.NonUnit);
         }
 
         private void RegisterMonsterComponents(Monster monster)
         {
             if (monster == null) return;
-            RegisterComponent((ushort)monster.EntityId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
-            RegisterComponent((ushort)monster.BehaviorId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
-            RegisterComponent((ushort)monster.SkillsId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
-            RegisterComponent((ushort)monster.ManipulatorsId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
-            RegisterComponent((ushort)monster.ModifiersId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
-            RegisterComponent((ushort)monster.UnitId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
+            _components.Register((ushort)monster.EntityId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
+            _components.Register((ushort)monster.BehaviorId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
+            _components.Register((ushort)monster.SkillsId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
+            _components.Register((ushort)monster.ManipulatorsId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
+            _components.Register((ushort)monster.ModifiersId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
+            _components.Register((ushort)monster.UnitId, monster.EntityId, EntitySynchInfoOwnerKind.Monster);
         }
 
         private void RegisterBlingGnomeComponents(uint gnomeEntityId, ushort behaviorComponentId)
         {
-            RegisterComponent((ushort)gnomeEntityId, gnomeEntityId, EntitySynchInfoOwnerKind.BlingGnome);
-            RegisterComponent(behaviorComponentId, gnomeEntityId, EntitySynchInfoOwnerKind.BlingGnome);
-        }
-
-        private void RegisterComponent(ushort componentId, uint ownerEntityId, EntitySynchInfoOwnerKind kind)
-        {
-            if (componentId == 0 || ownerEntityId == 0) return;
-            if (!_componentOwnerEntity.ContainsKey(componentId))
-                _componentOrder.Add(componentId);
-            _componentOwnerEntity[componentId] = ownerEntityId;
-            _componentKind[componentId] = kind;
-        }
-
-        private void RemoveComponent(ushort componentId)
-        {
-            if (componentId == 0) return;
-            _componentOwnerEntity.Remove(componentId);
-            _componentKind.Remove(componentId);
-            _componentOrder.Remove(componentId);
-        }
-
-        private void RemoveComponentOwner(uint ownerEntityId)
-        {
-            if (ownerEntityId == 0) return;
-            for (int componentIndex = _componentOrder.Count - 1; componentIndex >= 0; componentIndex--)
-            {
-                ushort componentId = _componentOrder[componentIndex];
-                if (_componentOwnerEntity.TryGetValue(componentId, out uint componentOwnerEntityId) && componentOwnerEntityId == ownerEntityId)
-                    RemoveComponent(componentId);
-            }
+            _components.Register((ushort)gnomeEntityId, gnomeEntityId, EntitySynchInfoOwnerKind.BlingGnome);
+            _components.Register(behaviorComponentId, gnomeEntityId, EntitySynchInfoOwnerKind.BlingGnome);
         }
 
         private void MirrorPlayer(RRConnection conn, PlayerState playerState, EntitySynchInfoOwnerState s)

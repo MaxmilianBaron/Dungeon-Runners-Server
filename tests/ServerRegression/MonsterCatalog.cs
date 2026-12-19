@@ -1,0 +1,175 @@
+using System.Text.Json;
+using DungeonRunners.Combat;
+using DungeonRunners.Data;
+using DungeonRunners.Networking;
+
+internal static class MonsterCatalog
+{
+    private static string CheckPlan(CombatRuntime runtime, Monster monster, MonsterActiveSkillRuntime skill)
+    {
+        monster.SelectSkill(skill);
+        return runtime.TryPrepareSelectedSkill(monster, out string reason) ? "prepared" : reason ?? "rejected";
+    }
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "DispatchMonsterDeathProcs")]
+    private static extern bool OnDeath(CombatRuntime runtime, Monster monster, string source);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "DispatchMonsterHitProcs")]
+    private static extern bool OnHit(CombatRuntime runtime, Monster monster, CombatTarget target, string attackType,
+        int damageTypeId, uint damage, string source);
+
+    internal static void VerifyMonsterTriggers()
+    {
+        const string key = "monster-triggers";
+        var runtime = new CombatRuntime();
+        runtime.GetRoomRuntime(key).Initialize(0xBB26BA63);
+        var state = new PlayerState();
+        state.InitializeStats("Mage", 7, "avatar.classes.WarlockMale");
+        var owner = runtime.RegisterPlayer(999, "demo", state, 55407, 45066, -2559, key);
+        const string path = "creatures.mutants.Spitter_Melee.skills.Shadow.DelayObject";
+        Monster Spawn(CombatPlayer player) => runtime.SpawnMonsterFixed(path, 56687, 40628, -2559,
+            zoneName: "dungeon01_level01", instanceKey: key, summoner: player, summonLevel: 7);
+        if (Spawn(null) != null) throw new InvalidOperationException("Summon accepted without an owner");
+        var delay = Spawn(owner);
+        if (delay == null || !OnDeath(runtime, delay, "test"))
+            throw new InvalidOperationException($"Missing delayed summon: {delay?.ProcModifiers.Count} procs, {delay?.BlockedProcModifierPaths.Count} blocked");
+        var units = runtime.GetMonstersInZone(key).Where(m => m != delay).ToArray();
+        if (units.Length != 6 || units.Any(m => m.Summoner != owner || m.Level != 7
+            || m.PosFixedX != delay.PosFixedX || m.PosFixedY != delay.PosFixedY
+            || !m.GCType.EndsWith(".AuraObject", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Unexpected delayed summons: {units.Length}");
+        Console.WriteLine("PASS DelayedSummons");
+
+        int tested = 0;
+        foreach (string type in GCDatabase.Instance.RegisteredPaths.Where(p =>
+            p.StartsWith("creatures.relic.Relic_Guardian.Base", StringComparison.OrdinalIgnoreCase) && p.Count(c => c == '.') == 3))
+        {
+            var guardian = runtime.SpawnMonsterFixed(type, 56687, 40628, -2559, zoneName: "dungeon01_level01", instanceKey: key);
+            var proc = guardian.ProcModifiers.Single(p => p.ModifierPath.Contains("RelicStun", StringComparison.OrdinalIgnoreCase));
+            int element = proc.Conditions.Single().DamageTypeId;
+            if (element < 0 || OnHit(runtime, guardian, owner, "MAGIC", element, 0, "test"))
+                throw new InvalidOperationException($"Invalid hit predicate for {type}");
+            for (int i = 0; i < 128 && state.GetActiveAttributeModifierValue("IMMOBILE") == 0; i++)
+                OnHit(runtime, guardian, owner, "MAGIC", element, 256, "test");
+            if (state.GetActiveAttributeModifierValue("IMMOBILE") == 0)
+                throw new InvalidOperationException($"Missing immobilization for {type}");
+            for (int tick = 0; tick < 302; tick++) state.AdvanceModifiersChild();
+            if (state.GetActiveAttributeModifierValue("IMMOBILE") != 0)
+                throw new InvalidOperationException($"Persistent immobilization for {type}");
+            tested++;
+        }
+        if (tested != 14) throw new InvalidOperationException($"Expected 14 guardians, got {tested}");
+        Console.WriteLine("PASS GuardianHitTriggers");
+    }
+
+    internal static void VerifyGuardianBurst()
+    {
+        const string key = "guardian-burst";
+        var runtime = new CombatRuntime();
+        runtime.GetRoomRuntime(key).Initialize(0xBB26BA63);
+        var guardian = runtime.SpawnMonsterFixed("creatures.relic.Relic_Guardian.Base1HStaff",
+            56687, 40628, -2559, zoneName: "dungeon01_level01", encounterDifficultyF32: 0, instanceKey: key);
+        if (guardian.BlockedProcModifierPaths.Count != 0 || guardian.ProcModifiers.Count == 0)
+            throw new InvalidOperationException("Relic Guardian has no hit proc");
+        var skill = guardian.ActiveSkillInstances.Values.Single(s => s.Path.EndsWith(".SummonTrophy", StringComparison.OrdinalIgnoreCase));
+        string result = CheckPlan(runtime, guardian, skill);
+        if (result != "prepared" || !runtime.TryApplyMonsterSelfActiveSkillEffect(guardian, guardian))
+            throw new InvalidOperationException($"Guardian burst failed: {result}");
+        var spawned = runtime.GetMonstersInZone(key).Where(m => m != guardian).ToArray();
+        if (spawned.Length != 4 || spawned.GroupBy(m => m.PosFixedX).Count() != 2
+            || spawned.Any(m => Math.Abs(m.PosFixedX - guardian.PosFixedX) != 2560 || m.PosFixedY != guardian.PosFixedY)
+            || spawned.GroupBy(m => m.GCType).Count() != 2)
+            throw new InvalidOperationException($"Wrong guardian burst: {string.Join(", ", spawned.Select(m => $"{m.GCType}@{m.PosFixedX},{m.PosFixedY}"))}");
+        Console.WriteLine("PASS GuardianBurst");
+    }
+
+    internal static void VerifyDarkAngelBolts()
+    {
+        foreach (var (element, attribute) in new[] { ("Divine", "DAMAGE_MOD"), ("Shadow", "ATTACK_RATING_MOD") })
+        {
+            var runtime = new CombatRuntime();
+            const string key = "dark-angel";
+            runtime.GetRoomRuntime(key).Initialize(0xBB26BA63);
+            var path = $"creatures.shadowSpawn.darkAngel.{element}.Grunt";
+            var monster = runtime.SpawnMonsterFixed(path, 56687, 40628, -2559, 3840,
+                zoneName: "dungeon01_level01", encounterDifficultyF32: 0, instanceKey: key);
+            var skill = monster.ActiveSkillInstances.Values.Single(s => s.Path.EndsWith(".CreatureBolt", StringComparison.OrdinalIgnoreCase));
+            string result = CheckPlan(runtime, monster, skill);
+            if (result != "prepared")
+                throw new InvalidOperationException($"{path} bolt rejected: {result}");
+            var player = new PlayerState();
+            player.InitializeStats("Fighter", 7, "avatar.classes.FighterMale");
+            int before = player.GetActiveAttributeModifierValue(attribute);
+            if (!player.ApplyAuthoredAttributeModifier(skill.Path, new Dictionary<string, int> { [attribute] = -25 }, 2, true)
+                || player.GetActiveAttributeModifierValue(attribute) != before - 25)
+                throw new InvalidOperationException($"Missing {attribute} penalty");
+            player.AdvanceModifiersChild();
+            if (player.GetActiveAttributeModifierValue(attribute) != before - 25)
+                throw new InvalidOperationException($"Premature {attribute} expiry");
+            player.AdvanceModifiersChild();
+            if (player.GetActiveAttributeModifierValue(attribute) != before)
+                throw new InvalidOperationException($"Stale {attribute} penalty");
+        }
+        Console.WriteLine("PASS DarkAngelBolts");
+    }
+
+    // Construction and effect classification only. Execution requires combat fixtures.
+    internal static void Write(TextWriter output)
+    {
+        var db = GCDatabase.Instance;
+        int count = 0;
+        foreach (var path in db.RegisteredPaths.Where(p => p.StartsWith("creatures.", StringComparison.OrdinalIgnoreCase))
+                     .Order(StringComparer.OrdinalIgnoreCase))
+        {
+            var chain = db.GetInheritanceChainPaths(path);
+            if (!chain.Contains("base.StockUnit", StringComparer.OrdinalIgnoreCase)) continue;
+            count++;
+            try
+            {
+                const string key = "monster-catalog";
+                var runtime = new CombatRuntime();
+                runtime.GetRoomRuntime(key).Initialize(0xBB26BA63);
+                runtime.SetNextClientEntityUpdateTick(Math.Max(4u, SimulationClock.SimulationTick));
+                if (chain.Contains("npc.base", StringComparer.OrdinalIgnoreCase))
+                {
+                    var npc = new GameServer.ZoneNPC { Id = 2000, GCClass = path };
+                    var record = GameServer.BuildNpcRootRecord(npc, 2002, 2003, 2004);
+                    if (record.Initialize.ToArray().Length == 0) throw new InvalidDataException("Empty NPC record");
+                    output.WriteLine(JsonSerializer.Serialize(new { path, npc = true, skills = Array.Empty<string>() }));
+                    continue;
+                }
+                CombatPlayer owner = null;
+                if (AuthoredGameplayCatalog.FindSummonedUnit(path) != null)
+                {
+                    var state = new PlayerState();
+                    state.InitializeStats("Mage", 7, "avatar.classes.WarlockMale");
+                    owner = runtime.RegisterPlayer(999, "demo", state, 55407, 45066, -2559, key);
+                }
+                var m = runtime.SpawnMonsterFixed(path, 56687, 40628, -2559, 3840,
+                    zoneName: "dungeon01_level01", encounterDifficultyF32: 0, instanceKey: key,
+                    summoner: owner, summonLevel: owner == null ? null : (byte)owner.PlayerState.Level)
+                    ?? throw new InvalidDataException("Spawn returned no entity");
+                var skills = m.ActiveSkillInstances.Values.Select(s => new
+                {
+                    s.Path, s.Id, s.IsPrimaryAttack, s.SpellUse, s.TargetType, s.RangeF32,
+                    s.InitUseRangeF32, s.SpellUseRangeF32, s.SpellUseMinimumRangeF32, s.CooldownTicks,
+                    s.HasSelfHealthPct, s.SelfHealthPctF32, s.HasTargetHealthPct, s.TargetHealthPctF32,
+                    plan = CheckPlan(runtime, m, s)
+                }).ToArray();
+                output.WriteLine(JsonSerializer.Serialize(new
+                {
+                    path, summoned = m.Summoner != null, m.Level, m.MaxHPWire, m.AttackType, m.AttackRangeF32, m.AttackSpeedF32,
+                    m.MoveSpeedF32, m.WalkSpeedF32, m.BlockedProcModifierPaths, skills
+                }));
+                runtime.DespawnMonster(m.EntityId);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+            {
+                output.WriteLine(JsonSerializer.Serialize(new { path, error = ex.Message }));
+            }
+        }
+        if (count == 0) throw new InvalidDataException("No stock units found");
+    }
+}

@@ -1541,6 +1541,19 @@ namespace DungeonRunners.Networking
                     FinishRetrieve(state, simulationTick, state.RetrieveItemAcquired, "item-and-animation-complete");
                 return;
             }
+            // RetrieveItem state 2 polls the mover before checking the item.
+            // Another player pickup cannot cancel a path already in progress.
+            if (state.RetrieveState == 2 && state.RetrievePathRequestId > 0)
+                return;
+            if (state.RetrieveState == 2 && state.FollowMoving)
+            {
+                int stepFixed = UnitMover.CacheSpeedPerFrame(FollowSpeedF32, FollowBaseSpeedMod, out int effectiveSpeedF32);
+                int stopRadius = UnitMover.CacheSteeringArrivalDistance(effectiveSpeedF32, FollowTurnRateFixed * 30);
+                AdvancePath(state, ResolvePathMap(state), state.RetrievePathFixed, ref state.RetrievePathIndex,
+                    stepFixed, stopRadius, simulationTick);
+                BlingGnomeRuntime.Instance.UpdateGnomeLockstepPose(state.Owner.ConnId, state.EntityId, state.FixedX, state.FixedY, state.FixedZ, state.HeadingFixed);
+                return;
+            }
             if (!server.TryGetBlingDroppedItem(state.RetrieveItemEntityId, out GameServer.DroppedItemInfo item)
                 || !CanAcquireRetrieveItem(state, item)
                 || !item.IsGoldDrop
@@ -1552,21 +1565,11 @@ namespace DungeonRunners.Networking
 
             if (state.RetrieveState == 2)
             {
-                if (state.RetrievePathRequestId > 0)
-                    return;
-                if (!state.FollowMoving)
-                {
-                    if (!entered)
-                        BeginRetrieveAnimation(state, simulationTick);
-                    return;
-                }
-                int stepFixed = UnitMover.CacheSpeedPerFrame(FollowSpeedF32, FollowBaseSpeedMod, out int effectiveSpeedF32);
-                int stopRadius = UnitMover.CacheSteeringArrivalDistance(effectiveSpeedF32, FollowTurnRateFixed * 30);
-                AdvancePath(state, ResolvePathMap(state), state.RetrievePathFixed, ref state.RetrievePathIndex,
-                    stepFixed, stopRadius, simulationTick);
-                BlingGnomeRuntime.Instance.UpdateGnomeLockstepPose(state.Owner.ConnId, state.EntityId, state.FixedX, state.FixedY, state.FixedZ, state.HeadingFixed);
+                if (!entered)
+                    BeginRetrieveAnimation(state, simulationTick);
                 return;
             }
+
             if (state.RetrieveTimer > 0)
                 state.RetrieveTimer--;
             if (state.RetrieveTimer != 0)

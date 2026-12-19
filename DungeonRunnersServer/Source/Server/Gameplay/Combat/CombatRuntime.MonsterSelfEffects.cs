@@ -21,7 +21,8 @@ namespace DungeonRunners.Combat
             VisualOnly,
             PositionAoe,
             Dfa,
-            PositionProjectile
+            PositionProjectile,
+            SpawnBurst
         }
 
         private sealed class MonsterSelfEffectNode
@@ -50,11 +51,12 @@ namespace DungeonRunners.Combat
             public MonsterTargetEffectNode EnemyEffect;
             public MonsterProcModifierRuntime HitProc;
             public int PositionBurstCount;
+            public MonsterSpawnBurst SpawnBurst;
             public (int X, int Y, int Z) DfaOffset;
             public MonsterProjectilePlan PositionProjectile;
         }
 
-        private sealed class MonsterSelfSkillPlan
+        private sealed class MonsterSelfSkillPlan : IMonsterSkillPlan
         {
             public string SkillPath;
             public string EffectPath;
@@ -177,6 +179,17 @@ namespace DungeonRunners.Combat
                     Kind = MonsterSelfEffectNodeKind.VisualOnly,
                     EffectPath = nodePath,
                     ChanceWire = ResolveSpellEffectChanceWire(authoredNode)
+                };
+                return true;
+            }
+            if (AuthoredExtends(authoredNode, "SpellBurstEffect"))
+            {
+                if (!MonsterSpawnBurst.TryRead(authoredNode, out var burst, out reason))
+                    return false;
+                plan = new MonsterSelfEffectNode
+                {
+                    Kind = MonsterSelfEffectNodeKind.SpawnBurst, SpawnBurst = burst,
+                    EffectPath = nodePath, ChanceWire = ResolveSpellEffectChanceWire(authoredNode)
                 };
                 return true;
             }
@@ -500,6 +513,9 @@ namespace DungeonRunners.Combat
                 case "DAMAGEIMMUNITY":
                 case "SPEED":
                 case "ATTACKRATING":
+                case "MINSPEEDMOD":
+                case "STUNRESIST":
+                case "FEARRESIST":
                 case "SPEEDMOD":
                 case "SIZEMOD":
                 case "ATTACKSPEEDMOD":
@@ -624,6 +640,13 @@ namespace DungeonRunners.Combat
                 foreach (MonsterSelfEffectNode child in plan.Children)
                     handled &= ExecuteMonsterSelfEffectPlan(child, sourceMonster, target, hostile, targetPosition, sourcePosition);
                 return handled;
+            }
+            if (plan.Kind == MonsterSelfEffectNodeKind.SpawnBurst)
+            {
+                if (!PassesMonsterEffectChance(sourceMonster, target, plan.ChanceWire, plan.EffectPath))
+                    return true;
+                var center = targetPosition ?? (target.PosFixedX, target.PosFixedY, target.PosFixedZ);
+                return plan.SpawnBurst.Execute(this, sourceMonster, center);
             }
             if (plan.Kind == MonsterSelfEffectNodeKind.PositionAoe)
             {

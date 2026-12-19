@@ -996,7 +996,7 @@ namespace DungeonRunners.Networking
             }
         }
 
-        private struct SpellProjectileGeometry
+        internal struct SpellProjectileGeometry
         {
             public int BurstHeadingFixed;
             public int BurstDirectionFixedX;
@@ -1315,7 +1315,7 @@ namespace DungeonRunners.Networking
             int simulationTick,
             bool startsAfterSkillsChild)
         {
-            if (conn == null || state == null || spell == null)
+            if (conn == null || state == null || spell == null || state.CurrentHPWire == 0)
                 return false;
             if (state.GetActiveAttributeModifierValue("SILENCE") > 0)
                 return false;
@@ -1584,7 +1584,7 @@ namespace DungeonRunners.Networking
             return (value >> 8) << 8;
         }
 
-        private static bool TryResolveSpellProjectileGeometryFixed(
+        internal static bool TryResolveSpellProjectileGeometryFixed(
             RRConnection conn,
             string instanceKey,
             Combat.SpellData spell,
@@ -1693,7 +1693,10 @@ namespace DungeonRunners.Networking
                 directionFixedX,
                 directionFixedY,
                 requestedDistanceFixed);
-            if (actualDistanceFixed <= 0)
+            // On a tile edge the ray can hit the wall at its origin. Keep the
+            // projected source there so the next leg still uses the spell heading.
+            if (actualDistanceFixed < 0 ||
+                (actualDistanceFixed == 0 && pathMap.GetClosestNodeFixed(actorFixedX, actorFixedY, 0) == null))
                 return false;
 
             projectedFixedX = actorFixedX + MultiplySpellFixed8(directionFixedX, actualDistanceFixed);

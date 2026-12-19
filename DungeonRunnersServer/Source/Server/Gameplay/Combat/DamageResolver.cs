@@ -30,16 +30,11 @@ namespace DungeonRunners.Combat
             }
             return $"{(negative ? "-" : "")}{whole}.{fraction:D4}";
         }
-        public static int FixedMul(int a, int b) => (int)(((long)a * (long)b) >> 8);
+        public static int FixedMul(int a, int b)
+            => DamageMath.FixedMul(a, b);
 
         public static int ResolvePerStatBonus(int stat, int rateF32, int statModF32, int pctMod)
-        {
-            if (stat < 0) stat = 0;
-            int innerMod = (int)(((long)statModF32 * (((pctMod + 100) * 0x10000) / 0x6400)) >> 8);
-            if (innerMod < 0) innerMod = 0;
-            int scaledRate = (int)(((long)rateF32 * innerMod) >> 8);
-            return (int)(((long)(stat << 8) * scaledRate) >> 8) >> 8;
-        }
+            => DamageMath.ResolvePerStatBonus(stat, rateF32, statModF32, pctMod);
 
         public static readonly WeaponDamageAddSlot[] WeaponDamageAddSlots =
         {
@@ -86,120 +81,19 @@ namespace DungeonRunners.Combat
         };
 
         public static int RoundFixed32(int f)
-        {
-            if ((f & 0xFF) > 0x7E) f += 0x100;
-            return f & ~0xFF;
-        }
+            => DamageMath.RoundFixed32(f);
 
         public static int RollDamageRange(int minDmg, int maxDmg, uint raw)
-        {
-            uint divisor = unchecked((uint)(maxDmg - minDmg) + 1u);
-            return unchecked((int)(raw % divisor + (uint)minDmg));
-        }
+            => DamageMath.RollDamageRange(minDmg, maxDmg, raw);
 
         public static int RollSpellDamageRange(int minDmg, int maxDmg, uint raw)
-        {
-            int minHp = minDmg >> 8;
-            int maxHp = maxDmg >> 8;
-            if (minHp < 1) minHp = 1;
-            if (maxHp < minHp) maxHp = minHp;
-
-            int damageHp = minHp;
-            int rangeHp = maxHp - minHp;
-            if (rangeHp > 0)
-                damageHp = (int)(raw % (uint)rangeHp) + minHp;
-
-            return Math.Max(0x100, damageHp << 8);
-        }
+            => DamageMath.RollSpellDamageRange(minDmg, maxDmg, raw);
 
         public static WeaponDamageResult ResolveWeaponDamage(WeaponDamageInput input, bool isSpellEffect = false)
         {
-            var result = new WeaponDamageResult();
-            if (input == null)
-                return result;
+            var result = WeaponDamageRoll.Resolve(input, isSpellEffect);
+            if (!result.IsHit || result.IsBlocked) return result;
 
-            result.AttackRating = input.AttackRating;
-            result.DefenseRating = input.DefenseRating;
-            result.AttackerLevel = input.AttackerLevel;
-            result.DefenderLevel = input.DefenderLevel;
-            // Weapon::applyDamage disables shield blocks for a HitContext with a spell effect.
-            // Both paths still draw the block roll before deciding whether to roll damage.
-            result.BlockChance = isSpellEffect ? 0 : input.BlockChance;
-            result.DamageLevel = input.DamageLevel;
-            result.DamageBonus = input.DamageBonus;
-            result.DamageMod = input.DamageMod;
-            result.WeaponClassId = input.WeaponClassId;
-            result.DamageTypeId = input.DamageTypeId;
-            result.WeaponDamageF32 = input.WeaponDamageF32;
-            result.WeaponVolatilityF32 = input.WeaponVolatilityF32;
-            result.CritThreshold = input.CritThreshold;
-            result.CritDamagePercent = input.CritDamagePercent;
-            result.AttackerState = input.AttackerState;
-
-            if (input.Rng == null)
-            {
-                result.Type = AttackResultType.Miss;
-                result.ResultName = "NO-RNG";
-                return result;
-            }
-
-            result.HitThreshold = ResolveHitThreshold(
-                input.AttackRating,
-                input.DefenseRating,
-                input.AttackerLevel,
-                input.IgnoreLevelDifference ? input.AttackerLevel : input.DefenderLevel);
-
-            uint? combatEntityId = input.AttackerEntityId ?? input.DefenderEntityId;
-            result.HitRaw = RngLedger.Generate(input.Rng, "unitOwnedCombat", $"{input.Source ?? "Weapon::applyDamage"}:hit", "Weapon::applyDamage", combatEntityId, input.AttackerEntityId, input.DefenderEntityId);
-            result.HitRoll = (int)(result.HitRaw % 25700u);
-
-            result.BlockRaw = RngLedger.Generate(input.Rng, "unitOwnedCombat", $"{input.Source ?? "Weapon::applyDamage"}:block", "Weapon::applyDamage", combatEntityId, input.AttackerEntityId, input.DefenderEntityId);
-            result.BlockRoll = (int)(((result.BlockRaw >> 8) & 0xFF) % 100) + 1;
-
-            result.IsHit = result.HitRoll < result.HitThreshold;
-            result.IsBlocked = result.IsHit && result.BlockRoll < result.BlockChance;
-
-            if (!result.IsHit)
-            {
-                result.Type = AttackResultType.Miss;
-                result.ResultName = "MISS";
-                result.RoomRngAfter = input.Rng.CallsSinceReseed;
-                return result;
-            }
-
-            if (result.IsBlocked)
-            {
-                result.Type = AttackResultType.Block;
-                result.ResultName = "BLOCK";
-                result.RoomRngAfter = input.Rng.CallsSinceReseed;
-                return result;
-            }
-
-            ComputeWeaponDamageRange(
-                input.DamageLevel,
-                input.DamageBonus,
-                input.DamageMod,
-                input.WeaponDamageF32,
-                input.WeaponVolatilityF32,
-                out int minDamage,
-                out int maxDamage);
-            result.MinDamageF32 = minDamage;
-            result.MaxDamageF32 = maxDamage;
-
-            result.DamageRaw = RngLedger.Generate(input.Rng, "unitOwnedCombat", $"{input.Source ?? "Weapon::applyDamage"}:damage", "Weapon::computeDamage", combatEntityId, input.AttackerEntityId, input.DefenderEntityId);
-            uint damage = unchecked((uint)RollDamageRange(minDamage, maxDamage, result.DamageRaw));
-
-            if (input.CritThreshold > 0 && result.HitRoll < input.CritThreshold)
-            {
-                result.IsCritical = true;
-                damage = unchecked(damage * (uint)input.CritDamagePercent) / 100u;
-            }
-            if (damage < 0x100) damage = 0x100;
-
-            result.DamageF32 = unchecked((int)damage);
-            result.DamageWire = damage;
-            result.Type = result.IsCritical ? AttackResultType.Critical : AttackResultType.Hit;
-            result.ResultName = result.IsCritical ? "CRIT" : "HIT";
             if (input.IncludeWeaponDamageAdds && input.AttackerState != null)
                 result.DamageAdds.AddRange(ResolveWeaponDamageAdds(input.AttackerState, input.WeaponDamageF32));
             result.TotalDamageWire = result.DamageWire;
@@ -209,7 +103,6 @@ namespace DungeonRunners.Combat
                 result.TotalDamageWire = ClampWireAdd(result.TotalDamageWire, add.DamageWire);
                 result.TotalDamageF32 = ClampIntAdd(result.TotalDamageF32, add.DamageF32);
             }
-            result.RoomRngAfter = input.Rng.CallsSinceReseed;
             return result;
         }
 
@@ -1035,30 +928,10 @@ namespace DungeonRunners.Combat
         }
 
         public static int ResolveHitThreshold(int attackRating, int defenseRating, int attackerLevel, int defenderLevel)
-        {
-            int attack = Math.Max(0, attackRating);
-            int defense = Math.Max(0, defenseRating);
-            int chancePercent = attack + defense == 0 ? 0 : (attack * 100) / (attack + defense);
-            int threshold = chancePercent << 8;
-            int levelDelta = Math.Max(0, Math.Min(110, defenderLevel)) - Math.Max(0, Math.Min(110, attackerLevel));
-            threshold -= levelDelta * 0x500;
-            if (threshold < 0x0A00) threshold = 0x0A00;
-            return threshold;
-        }
+            => DamageMath.ResolveHitThreshold(attackRating, defenseRating, attackerLevel, defenderLevel);
 
         public static void ComputeWeaponDamageRange(int damageLevel, int damageBonus, int damageMod, int weaponDamageF32, int volatilityF32, out int minDamage, out int maxDamage)
-        {
-            int levelF32 = unchecked((ushort)damageLevel << 8);
-            int normalized = FixedMul(unchecked(levelF32 + (damageBonus << 8)), weaponDamageF32);
-            normalized = FixedMul(normalized, unchecked(damageMod << 8));
-            normalized = (int)(((long)normalized << 8) / 0x6400L);
-
-            int spread = FixedMul(normalized, volatilityF32);
-            minDamage = RoundFixed32(unchecked(normalized - spread));
-            maxDamage = RoundFixed32(unchecked(normalized + spread));
-            if (minDamage < 0x100) minDamage = 0x100;
-            if (maxDamage < 0x100) maxDamage = 0x100;
-        }
+            => DamageMath.ComputeWeaponDamageRange(damageLevel, damageBonus, damageMod, weaponDamageF32, volatilityF32, out minDamage, out maxDamage);
 
         public static int GetWeaponBaseDamageF32(PlayerState state)
         {

@@ -40,10 +40,7 @@ namespace DungeonRunners.Networking
         private Dictionary<int, uint> _pendingZoneConnectSeeds = new Dictionary<int, uint>();
         private Dictionary<string, uint> _zoneInstanceLayoutSeeds = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, uint> _zoneInstanceRoomSeeds = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
-        private Dictionary<string, uint> _soloDungeonInstanceIds = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
-        private Dictionary<string, uint> _soloDungeonLastActiveTicks = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
-        private const uint SoloDungeonMemoryTicks = 18000u;
-        private uint _nextSoloDungeonInstanceId = 0x80000000u;
+        private readonly SoloDungeonRegistry _soloDungeons = new();
         private HashSet<string> _loggedRuntimeZoneSeeds = new HashSet<string>();
         private Dictionary<uint, Zone> _zones = new Dictionary<uint, Zone>();
         private readonly List<Zone> _zoneOrder = new List<Zone>();
@@ -2756,6 +2753,21 @@ namespace DungeonRunners.Networking
             SendCompressedA(conn, 0x01, 0x0F, groupAck.ToArray());
         }
 
+        internal static bool TryTakePortalSpawn(RRConnection conn, out int x, out int y, out int z)
+        {
+            uint expected = conn.PendingPortalInstanceId;
+            conn.PendingPortalInstanceId = 0;
+            x = y = z = 0;
+            if (expected == 0 || expected != conn.InstanceId
+                || !string.Equals(conn.CurrentZoneName, conn.TownPortalZoneName, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            x = conn.PendingSpawnFixedX;
+            y = conn.PendingSpawnFixedY;
+            z = conn.PendingSpawnFixedZ;
+            return true;
+        }
+
         private bool ResolveZoneJoinMobState(RRConnection conn, bool zoneRuntimePrepared, Zone preparedSpawnZone, string preparedZoneName, string preparedInstanceKey, out Zone spawnZone, out string zoneName, out string instanceKey, out bool mobsAlreadyExist)
         {
             spawnZone = preparedSpawnZone;
@@ -2770,6 +2782,17 @@ namespace DungeonRunners.Networking
             instanceKey = zoneRuntimePrepared ? preparedInstanceKey : GetInstanceZoneKey(conn);
             string resolvedInstanceKey = instanceKey;
             Debug.LogError($"[ZONE-JOIN] Zone: '{zoneName}' instance: '{instanceKey}' (inst={conn.InstanceId})");
+
+            // A remembered solo room can be empty because its encounters were cleared.
+            // Keep the existing spawn state, ground items and opened chests until expiry.
+            if (conn.InstanceId != 0 && !IsPublicZone(zoneName)
+                && _soloDungeons.TryGet(GetSoloDungeonInstanceOwnerKey(conn, zoneName), out uint remembered)
+                && remembered == conn.InstanceId
+                && ZoneSpawner.Instance.IsZoneSpawned(resolvedInstanceKey))
+            {
+                mobsAlreadyExist = true;
+                return true;
+            }
 
             mobsAlreadyExist = CombatRuntime.Instance.GetMonstersInZone(resolvedInstanceKey).Any();
             bool continuousPresence = GetConnectionInsertionOrderSnapshot().Any(o =>
@@ -4539,7 +4562,11 @@ namespace DungeonRunners.Networking
             {
                 proceduralSnapshotSpawn = true;
                 string pendingSpawnPoint = conn.PendingSpawnPoint ?? "";
-                if (DungeonMazeSpawner.TryResolveSpawnPointFixed(
+                if (TryTakePortalSpawn(conn, out spawnFixedX, out spawnFixedY, out spawnFixedZ))
+                {
+                    Debug.LogError($"[SPAWN] Portal return instance={conn.InstanceId:X8} playerFixed=({spawnFixedX},{spawnFixedY},{spawnFixedZ})");
+                }
+                else if (DungeonMazeSpawner.TryResolveSpawnPointFixed(
                     dungeonSnapshot,
                     pendingSpawnPoint,
                     out spawnFixedX,

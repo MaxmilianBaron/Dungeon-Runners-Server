@@ -14,7 +14,7 @@ namespace DungeonRunners.Combat
             Ressurect
         }
 
-        private sealed class MonsterCorpseEffectNode
+        private sealed class MonsterCorpseEffectNode : IMonsterSkillPlan
         {
             public MonsterCorpseEffectNodeKind Kind;
             public readonly List<MonsterCorpseEffectNode> Children = new List<MonsterCorpseEffectNode>();

@@ -76,13 +76,35 @@ namespace DungeonRunners.Networking
                 InterruptTargetSpell(conn, tick);
             if (conn.HasActiveUseTarget || conn.UseTargetMovingActive)
                 StopPlayerUseTargetActionSlot(conn, "KnockBack::EnterKnockBack");
+            // A charge can land during the wind-up. An already launched projectile
+            // continues independently while the caster is displaced.
+            if (conn.UsePositionActionMirrored && InterruptPendingSpell(conn, tick, conn.UsePositionSpellSequence))
+                StopPlayerUsePositionAction(conn, tick, true, "KnockBack::EnterKnockBack");
         }
 
         private void StartPlayerStun(RRConnection conn, uint tick)
         {
             if (!conn.Knockback.TryStartStun()) return;
 
-            const string source = "Stun::start";
+            InterruptPlayerAction(conn, tick, "Stun::start");
+        }
+
+        private void OnPlayerFearResolved(CombatPlayer player, int ticks, bool avoidCorners, bool giveBravery)
+        {
+            var conn = FindConnectionByAvatarEntityId(player.EntityId);
+            if (conn?.Avatar == null || player.PlayerState == null ||
+                !CombatRuntime.Instance.TryGetRoomRuntime(player.InstanceKey, out var room))
+                return;
+            int heading = conn.PlayerHeadingFixed;
+            if (!conn.Fear.Start(ref conn.Knockback, room.RoomRng, player.EntityId, player.InstanceKey,
+                player.PlayerState.GetActiveAttributeModifierValue("FEAR_RESIST"), ticks, avoidCorners, giveBravery, ref heading))
+                return;
+            conn.LivePlayerHeadingFixed = conn.PlayerHeadingFixed = heading;
+            InterruptPlayerAction(conn, _combatTick, "Flee::initState");
+        }
+
+        private void InterruptPlayerSkills(RRConnection conn, uint tick, string source, TargetActionEnd end)
+        {
             DiscardPendingUseTargetBehaviorAction(conn, source);
             DiscardPendingPlayerUsePositionWeaponBehaviorAction(conn, source);
             DiscardPendingPlayerSpellBehaviorAction(conn, 0, source);
@@ -90,9 +112,17 @@ namespace DungeonRunners.Networking
             if (conn.HasActiveUseTarget)
                 InterruptTargetSpell(conn, tick);
             if (conn.HasActiveUseTarget || conn.UseTargetMovingActive)
-                StopPlayerUseTargetActionSlot(conn, source, TargetActionEnd.Stunned);
+                StopPlayerUseTargetActionSlot(conn, source, end);
             if (conn.UsePositionActionMirrored)
+            {
+                InterruptPendingSpell(conn, tick, conn.UsePositionSpellSequence);
                 StopPlayerUsePositionAction(conn, tick, true, source);
+            }
+        }
+
+        private void InterruptPlayerAction(RRConnection conn, uint tick, string source)
+        {
+            InterruptPlayerSkills(conn, tick, source, TargetActionEnd.Stunned);
 
             ResolveAuthoritativePlayerPositionFixed(conn, out int x, out int y, out int z);
             StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed, source);
@@ -106,16 +136,19 @@ namespace DungeonRunners.Networking
             {
                 if (conn.Knockback.AdvanceRecovery())
                 {
+                    bool fleeing = conn.Fear.Active;
+                    conn.Fear.End();
                     if (conn.IsSpawned && conn.UnitFollowClientClientControlEnabled)
-                        RemarryClientToLogicalMovement(conn, "KnockBack::States-terminal");
+                        RemarryClientToLogicalMovement(conn, fleeing ? "Flee::terminate" : "KnockBack::States-terminal");
                     conn.PlayerBehaviorActionStoppedTick = _combatTick;
                 }
-                return true;
+                if (!conn.Fear.Active) return true;
             }
             ResolveAuthoritativePlayerPositionFixed(conn, out int x, out int y, out int z);
             var map = ResolveUseTargetMovingPathMap(conn);
             if (map == null)
             {
+                if (conn.Fear.Active) return true;
                 conn.Knockback = default;
                 return false;
             }
@@ -127,10 +160,23 @@ namespace DungeonRunners.Networking
                 conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
                 conn.UnitFollowClientMovingThisFrame = false;
             }
-            if (!conn.Knockback.TryStep(x, y, out int nextX, out int nextY))
+            int nextX, nextY;
+            if (conn.Fear.Active)
+            {
+                var state = GetPlayerState(conn.ConnId.ToString());
+                if (state == null) return true;
+                int heading = conn.PlayerHeadingFixed;
+                int speed = state.CacheAvatarMovementSpeedPerFrame(false, out _, out _);
+                conn.ReflectedAvatarMovingThisFrame = conn.Fear.Step(x, y, speed, USE_TARGET_AVATAR_TURN_RATE_FIXED,
+                    ref heading, out nextX, out nextY);
+                conn.LivePlayerHeadingFixed = conn.PlayerHeadingFixed = heading;
+            }
+            else if (!conn.Knockback.TryStep(x, y, out nextX, out nextY))
                 return false;
 
             map.CastGroundRayFixed(x, y, z, nextX, nextY, out int groundX, out int groundY, out int groundZ);
+            if (conn.Fear.Active)
+                conn.Fear.Blocked = conn.ReflectedAvatarMovingThisFrame && groundX == x && groundY == y;
             groundZ = ResolveConnectionGroundHeightFixed(conn, map, groundX, groundY, groundZ);
             conn.PlayerPosFixedX = conn.LivePlayerPosFixedX = groundX;
             conn.PlayerPosFixedY = conn.LivePlayerPosFixedY = groundY;
@@ -150,6 +196,7 @@ namespace DungeonRunners.Networking
                 if (conn == null)
                     continue;
                 conn.ReflectedAvatarMovingThisFrame = false;
+                if (conn.Fear.BraveryTicks > 0) conn.Fear.BraveryTicks--;
                 if (conn.Knockback.BlocksActions && conn.Avatar != null && AdvancePlayerKnockback(conn))
                     continue;
                 SyncReflectedAvatarCombatPosition(conn);
@@ -429,6 +476,7 @@ namespace DungeonRunners.Networking
             if (conn == null)
                 return;
             conn.Knockback = default;
+            conn.Fear = default;
             conn.AvatarSpawnUpdatesRemaining = 0;
             conn.UsePositionActionMirrored = false;
             conn.UsePositionActionStoppedFollowClient = false;

@@ -54,7 +54,7 @@ public partial class CombatRuntime
                     continue;
                 if (!IsMonsterSkillTargetUnitTypeAllowed(skill, player))
                     continue;
-                if (!PassesMonsterActiveSkillHealthPct(player.CurrentHPWire, player.MaxHPWire, true, skill.TargetHealthPctF32))
+                if (!MonsterSkillRules.PassesHealthLimit(player.CurrentHPWire, player.MaxHPWire, true, skill.TargetHealthPctF32))
                     continue;
                 TryGetMonsterClientVisiblePositionFixed(monster, player.EntityId, out int monsterFixedX, out int monsterFixedY);
                 long dx = (long)player.ClientSimulationPosFixedX - monsterFixedX;
@@ -100,7 +100,7 @@ public partial class CombatRuntime
                     || IsMonsterTargetEnemy(monster, candidate)
                     || !ReferenceEquals(monster.Encounter, candidate.Encounter)
                     || !IsMonsterSkillTargetUnitTypeAllowed(skill, candidate)
-                    || !PassesMonsterActiveSkillHealthPct(candidate.CurrentHPWire, candidate.MaxHPWire, skill.HasTargetHealthPct, skill.TargetHealthPctF32))
+                    || !MonsterSkillRules.PassesHealthLimit(candidate.CurrentHPWire, candidate.MaxHPWire, skill.HasTargetHealthPct, skill.TargetHealthPctF32))
                     continue;
                 long dx = (long)candidate.PosFixedX - monster.PosFixedX;
                 long dy = (long)candidate.PosFixedY - monster.PosFixedY;
@@ -138,7 +138,7 @@ public partial class CombatRuntime
             {
                 if (!IsMonsterFriendCorpseTarget(monster, candidate)
                     || !IsMonsterSkillTargetUnitTypeAllowed(skill, candidate)
-                    || !PassesMonsterActiveSkillHealthPct(candidate.CurrentHPWire, candidate.MaxHPWire, skill.HasTargetHealthPct, skill.TargetHealthPctF32))
+                    || !MonsterSkillRules.PassesHealthLimit(candidate.CurrentHPWire, candidate.MaxHPWire, skill.HasTargetHealthPct, skill.TargetHealthPctF32))
                     continue;
                 long dx = (long)candidate.PosFixedX - monster.PosFixedX;
                 long dy = (long)candidate.PosFixedY - monster.PosFixedY;
@@ -187,48 +187,6 @@ public partial class CombatRuntime
                 && string.Equals(sourceInstance, targetInstance, StringComparison.OrdinalIgnoreCase);
         }
 
-        private static int ResolveMonsterSpellUse(string spellUse)
-        {
-            if (int.TryParse(spellUse, out int numeric))
-                return numeric;
-            if (string.Equals(spellUse, "PEACE", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(spellUse, "IDLE", StringComparison.OrdinalIgnoreCase))
-                return 1;
-            if (string.Equals(spellUse, "COMBAT", StringComparison.OrdinalIgnoreCase))
-                return 2;
-            return 3;
-        }
-
-        private static int ResolveMonsterTargetType(string targetType)
-        {
-            if (int.TryParse(targetType, out int numeric))
-                return numeric;
-            if (string.Equals(targetType, "SELF", StringComparison.OrdinalIgnoreCase))
-                return 0;
-            if (string.Equals(targetType, "FRIEND", StringComparison.OrdinalIgnoreCase))
-                return 1;
-            if (string.Equals(targetType, "ENEMY", StringComparison.OrdinalIgnoreCase))
-                return 2;
-            if (string.Equals(targetType, "FRIENDCORPSE", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(targetType, "FRIEND_CORPSE", StringComparison.OrdinalIgnoreCase))
-                return 6;
-            return -1;
-        }
-
-        private static int ResolveHealthRatioF32(uint currentHPWire, uint maxHPWire)
-        {
-            if (maxHPWire == 0)
-                return int.MaxValue;
-            return (int)Math.Min(int.MaxValue, ((ulong)currentHPWire << 8) / maxHPWire);
-        }
-
-        private static bool PassesMonsterActiveSkillHealthPct(uint currentHPWire, uint maxHPWire, bool hasLimit, int limitF32)
-        {
-            if (!hasLimit)
-                return true;
-            return ResolveHealthRatioF32(currentHPWire, maxHPWire) <= Math.Max(0, limitF32);
-        }
-
         public void CommitMonsterPrimarySkillUse(Monster monster, string source, bool initialized = false)
         {
             if (monster == null || !monster.UsePrimaryActiveSkillThisAttack || string.IsNullOrWhiteSpace(monster.PrimaryActiveSkillPath))
@@ -239,9 +197,7 @@ public partial class CombatRuntime
             if (selected == null)
                 return;
             bool cooldownStartedAtInit = initialized && selected.InitUseResetsCooldown;
-            if (monster.SilenceAttributeValue > 0
-                || (selected.CooldownRemainingTicks != 0 && !cooldownStartedAtInit)
-                || monster.CurrentManaWire < selected.ManaCostWire)
+            if (!selected.CanPayCost(monster, initialized))
             {
                 Debug.LogError($"[MON-SKILL-USE] {monster.Name}#{monster.EntityId} blocked skill={selected.Path ?? "none"} silence={monster.SilenceAttributeValue} cooldown={selected.CooldownRemainingTicks} mana={monster.CurrentManaWire} cost={selected.ManaCostWire} source={source ?? "unknown"} sourceFunction=ActiveSkill::validateUse@0x00538710");
                 return;
@@ -255,8 +211,24 @@ public partial class CombatRuntime
             monster.CurrentManaWire = oldManaWire - selected.ManaCostWire;
             if (monster.CurrentManaWire < oldManaWire)
                 _monsterManaRegenCooldownTicks[monster.EntityId] = 0x96;
-            ApplyMonsterActiveSkillSelection(monster, selected);
+            monster.SelectSkill(selected);
             Debug.LogError($"[MON-SKILL-USE] {monster.Name}#{monster.EntityId} skill={selected.Path} cooldown={selected.CooldownRemainingTicks}/{selected.CooldownTicks} mana={oldManaWire}->{monster.CurrentManaWire} cost={selected.ManaCostWire} source={source ?? "unknown"} sourceFunction=ActiveSkill::use@0x00538DD0");
+        }
+        internal bool TryPrepareSelectedSkill(Monster monster, out string reason)
+        {
+            if (monster?.SelectedActiveSkill == null)
+            {
+                reason = "missing-selected-skill";
+                return false;
+            }
+            reason = "unknown-target";
+            return monster.SelectedActiveSkill.Target switch
+            {
+                MonsterSkillTarget.Self or MonsterSkillTarget.Friend => CanExecuteMonsterSelfActiveSkillEffect(monster, out reason),
+                MonsterSkillTarget.Enemy => CanExecuteMonsterTargetActiveSkillEffect(monster, out reason),
+                MonsterSkillTarget.FriendCorpse => CanExecuteMonsterCorpseActiveSkillEffect(monster, out reason),
+                _ => false
+            };
         }
 
         private bool CanExecuteMonsterSelfActiveSkillEffect(Monster monster, out string reason)
@@ -424,12 +396,12 @@ public partial class CombatRuntime
             int elapsed = animationTicks - monster.ActiveSkillBusyTicksRemaining % animationTicks;
             if (elapsed == triggerTicks)
             {
-                int targetType = ResolveMonsterTargetType(monster.SelectedActiveSkill?.TargetType);
-                Monster effectTarget = targetType == 1 || targetType == 6
+                var targetType = monster.SelectedActiveSkill?.Target ?? MonsterSkillTarget.Unknown;
+                Monster effectTarget = targetType == MonsterSkillTarget.Friend || targetType == MonsterSkillTarget.FriendCorpse
                     ? GetMonster(monster.ActiveSkillEffectTargetEntityId)
                     : monster;
                 bool handled;
-                if (targetType == 6)
+                if (targetType == MonsterSkillTarget.FriendCorpse)
                 {
                     handled = TryApplyMonsterCorpseActiveSkillEffect(monster, effectTarget);
                 }
@@ -449,7 +421,7 @@ public partial class CombatRuntime
                 monster.ActiveSkillEffectPending = false;
         }
 
-        private bool TryApplyMonsterSelfActiveSkillEffect(Monster monster, Monster target)
+        internal bool TryApplyMonsterSelfActiveSkillEffect(Monster monster, Monster target)
         {
             MonsterSelfSkillPlan skillPlan = monster?.ActiveSkillEffectPlan as MonsterSelfSkillPlan;
             if (skillPlan == null

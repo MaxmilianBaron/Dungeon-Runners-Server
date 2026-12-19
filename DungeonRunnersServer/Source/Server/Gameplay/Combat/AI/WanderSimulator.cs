@@ -242,7 +242,7 @@ namespace DungeonRunners.Combat
             int speedFixed = ws.Monster.MoveSpeedF32 > 0
                 ? ws.Monster.MoveSpeedF32
                 : ws.Monster.WalkSpeedF32 > 0 ? ws.Monster.WalkSpeedF32 : 0;
-            int stepFixed = UnitMover.CacheSpeedPerFrame(speedFixed, ws.Monster.SpeedMod + ws.Monster.GetActiveAttributeModifierValue("SPEEDMOD"), out int effectiveSpeed);
+            int stepFixed = UnitMover.CacheSpeedPerFrame(speedFixed, ws.Monster.EffectiveSpeedMod, out int effectiveSpeed);
             int turnRate = UnitMover.TurnRatePerTickFixed(ws.Monster.TurnRateDegrees);
             int currentFixedZ = ws.FixedZInit ? ws.FixedZ : ws.Monster.PosFixedZ;
             int steeringDistance = UnitMover.CacheSteeringArrivalDistance(effectiveSpeed, ws.Monster.TurnRateDegrees << 8);

@@ -423,9 +423,11 @@ namespace DungeonRunners.Networking
             ushort targetEntityId,
             byte responseId,
             byte sessionId,
-            WorldEntityData chest)
+            WorldEntityData chest, bool acknowledged)
         {
-            QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "CHEST");
+            // A walking interaction already sent Activate to start the approach.
+            if (!acknowledged)
+                QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "CHEST");
 
             QueueInteractiveActivation(conn, targetEntityId, chest.GCType);
         }
@@ -449,7 +451,7 @@ namespace DungeonRunners.Networking
             ushort targetEntityId,
             byte responseId,
             byte sessionId,
-            WorldEntityData chest)
+            WorldEntityData chest, bool acknowledged)
         {
             if (IsPublicZone(conn.CurrentZoneName) && chest.AllowMultiple)
             {
@@ -469,7 +471,7 @@ namespace DungeonRunners.Networking
                 if (alreadyCommitted)
                 {
                     AddOrderedWorldEntityState(_activatedWorldEntities, _activatedWorldEntityOrder, activationKey);
-                    QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest);
+                    QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest, acknowledged);
                     if (!chest.AllowMultiple)
                         DespawnWorldEntityForInstance(conn, chest);
                     return;
@@ -519,7 +521,7 @@ namespace DungeonRunners.Networking
                 if (result == WorldChestCommitResult.AlreadyCommitted)
                 {
                     CommitWorldEntityActivation(conn, chest);
-                    QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest);
+                    QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest, acknowledged);
                     if (!chest.AllowMultiple)
                         DespawnWorldEntityForInstance(conn, chest);
                     return;
@@ -535,7 +537,7 @@ namespace DungeonRunners.Networking
                 SendCommittedWorldChestGold(conn, plan.Gold, $"worldentity-chest:{chest.GCType}");
                 if (QuestLootTracking)
                     Debug.LogError($"[QUEST-LOOT-TRACK] source=world-chest-gold characterId={GetCharSqlId(conn)} entity={chest.Id} gc='{chest.GCType}' quantity={plan.Gold} dbCommit=true instance='{RoomRuntime.NormalizeInstanceKey(GetInstanceZoneKey(conn))}'");
-                QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest);
+                QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest, acknowledged);
                 SendCommittedWorldChestDrops(conn, plan, false);
                 if (!chest.AllowMultiple || plan.RemoveEntity)
                     DespawnWorldEntityForInstance(conn, chest);

@@ -339,8 +339,13 @@ public partial class GameServer
         // update can still be stopped, but a projectile already in flight cannot.
         private void InterruptTargetSpell(RRConnection conn, uint tick)
         {
-            long sequence = conn.ActiveUseTargetSpellSequence;
-            if (sequence == 0) return;
+            InterruptPendingSpell(conn, tick, conn.ActiveUseTargetSpellSequence);
+        }
+
+        private bool InterruptPendingSpell(RRConnection conn, uint tick, long sequence)
+        {
+            if (sequence == 0) return false;
+            bool interrupted = false;
 
             int count = _pendingSpells.Count;
             for (int i = 0; i < count && _pendingSpells.TryDequeue(out var cast); i++)
@@ -352,10 +357,12 @@ public partial class GameServer
                     continue;
                 }
 
+                interrupted = true;
                 if (cast.SkillUseCommitted)
                     StopInterruptedSkill(conn, cast.ComponentId, cast.UseFlags, cast.Spell, cast.State,
                         GetPlayerSkillLevel(conn, cast.Spell));
             }
+            return interrupted;
         }
 
         // ActiveSkill::stop clears the animation timer and starts cooldown.
@@ -570,6 +577,7 @@ public partial class GameServer
         private static void ClearUseTarget(RRConnection conn)
         {
             if (conn == null) return;
+            conn.PickupAfterWeapon = null;
             conn.EndSkillApproach();
             conn.HasActiveUseTarget = false;
             conn.ActiveUseTargetTerminal = false;
@@ -965,7 +973,11 @@ public partial class GameServer
                     }
                 }
                 Debug.LogError($"[CONTROL] UseTarget slot target={conn.ActiveUseTargetId} tick={simulationTick} state=weapon-complete sourceFunction=UseTarget::States@0x00548370 state=0x18->4");
+                var pickup = conn.PickupAfterWeapon;
                 StopPlayerUseTargetActionSlot(conn, "UseTarget::States-weapon-complete", TargetActionEnd.Completed);
+                if (pickup is { } pending && pending.Generation == conn.MovementGeneration
+                    && !conn.Knockback.BlocksActions)
+                    CompletePickupMovement(conn, pending.X, pending.Y);
                 return;
             }
             if (conn.ActiveUseTargetRemoved)

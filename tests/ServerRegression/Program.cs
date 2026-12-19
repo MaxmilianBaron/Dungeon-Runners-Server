@@ -10,11 +10,19 @@ using DungeonRunners.Networking;
 using DungeonRunners.Networking.EntitySynchInfo;
 using DungeonRunners.Runtime;
 
-if (args is ["--catalog", var serverRoot])
+if (args is ["--monster-catalog", var dataRoot])
 {
-    PlayerSkillCatalog.Verify(serverRoot);
+    CatalogFixture.Run(dataRoot, () => MonsterCatalog.Write(Console.Out));
     return;
 }
+
+if (args is ["--catalog", var serverRoot])
+{
+    CatalogFixture.Run(serverRoot, PlayerSkillCatalog.Verify);
+    return;
+}
+
+CombatBoundaryTests.Run();
 
 static void Check(bool value, string message)
 {
@@ -158,6 +166,98 @@ static void IdleAction()
     Check(CombatRuntime.ShouldRegisterWander("WANDER", 150 << 8), "Wandering creature became stationary");
 }
 
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "StopPlayerUsePositionAction")]
+static extern void EndPositionCast(GameServer server, RRConnection conn, uint tick, bool cancel, string source, bool peer);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AdvancePlayerKnockback")]
+static extern bool AdvancePush(GameServer server, RRConnection conn);
+
+static void PlayerFear()
+{
+    var gate = new KnockbackMotion();
+    var fear = new PlayerFearMotion();
+    var room = new CombatRuntime().GetRoomRuntime("banshee");
+    room.Initialize(123);
+    var rng = room.RoomRng;
+    int heading = 0;
+    bool Start(int resist) => fear.Start(ref gate, rng, 12, "banshee", resist, 150, true, true, ref heading);
+    int baseline = rng.CallsSinceReseed;
+    Check(!Start(101) && !gate.BlocksActions && rng.CallsSinceReseed == baseline + 1, "Resisted fear moved player");
+    Check(Start(0) && heading == (180 << 8) && fear.BraveryTicks == 630, "Fear duration or direction incorrect");
+    Check(!gate.TryStartStun() && !Start(0) && rng.CallsSinceReseed == baseline + 2, "Overlapping interrupt");
+    for (int i = 1; i < 105; i++)
+    {
+        Check(!gate.AdvanceRecovery(), "Early fear release");
+        fear.Step(0, 0, 100, 30 << 8, ref heading, out int x, out int y);
+        if (i == 15) Check(rng.CallsSinceReseed == baseline + 3 && (x != 0 || y != 0), "Missing flee movement");
+        fear.Blocked = i == 15;
+        if (i == 16) Check(rng.CallsSinceReseed == baseline + 4, "Missing corner turn");
+    }
+    Check(gate.AdvanceRecovery() && !gate.BlocksActions, "Fear did not expire");
+    fear.End();
+    Check(!Start(0) && !fear.Active, "Bravery did not prevent a second fear");
+}
+
+static void DepartedSearchTarget()
+{
+    var context = DispatchProxy.Create<IMonsterBehaviorContext, LostSearchContext>();
+    var probe = (LostSearchContext)(object)context;
+    var behavior = new MonsterBehavior2();
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.SearchForAttack),
+        "Could not start search before departure");
+    probe.Target = 0;
+    behavior.UpdateActions(context);
+    Check(!behavior.HasCurrentAction && probe.Stopped && probe.Draws == 0,
+        "An abandoned search advanced the room RNG after re-entry");
+}
+
+static void ChargeBeforeFireBolt()
+{
+    var server = new GameServer();
+    var player = new RRConnection(4, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, IsConnected = true, RuntimeInstanceKey = "mine",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 2126 }, UnitBehaviorId = 2155,
+        UsePositionActionMirrored = true, UsePositionActionComponentId = 2155,
+        UsePositionActionSessionId = 1, UsePositionSpellSequence = 17
+    };
+    var pending = (System.Collections.Concurrent.ConcurrentQueue<GameServer.PendingSpell>)typeof(GameServer)
+        .GetField("_pendingSpells", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(server)!;
+    pending.Enqueue(new() { Conn = player, Sequence = 16, FireTick = 4780, ProjectileSubEntityRegistered = true });
+    pending.Enqueue(new() { Conn = player, Sequence = 17, FireTick = 4793 });
+    pending.Enqueue(new() { Conn = player, Sequence = 18, FireTick = 4805 });
+    player.Knockback.Schedule(355, 90);
+    KnockbackInterrupt(server, player, 4790);
+    Check(!player.UsePositionActionMirrored && pending.Select(s => s.Sequence).SequenceEqual(new long[] { 16, 18 }),
+        "Charge failed to cancel only the unreleased position spell");
+}
+
+static void CastEndsDuringKnockback()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, IsConnected = true, RuntimeInstanceKey = "forest",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 2609 }, UnitBehaviorId = 2638,
+        UsePositionActionMirrored = true, UsePositionActionComponentId = 2638,
+        UsePositionActionStoppedFollowClient = true, UsePositionActionSessionId = 11,
+        OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode, ReflectedAvatarUnitMoverMode = UnitMover.StoppedMode,
+        UnitFollowClientMoverMode = UnitMover.StoppedMode
+    };
+    conn.Knockback.Schedule(24, 90);
+    for (int i = 0; i < 6; i++)
+        Check(conn.Knockback.TryStep(0, 0, out _, out _), "Missing knockback step");
+    EndPositionCast(server, conn, 17231, false, "ActiveSkill::isBusy-false", true);
+    Check(!conn.UsePositionActionMirrored && conn.OwnerUnitBehaviorMoverMode == UnitMover.StoppedMode
+        && conn.ReflectedAvatarUnitMoverMode == UnitMover.StoppedMode && conn.UnitFollowClientMoverMode == UnitMover.StoppedMode,
+        "Fire Bolt released movement during Blademaster knockback");
+    for (int i = 0; i < 31; i++) AdvancePush(server, conn);
+    Check(conn.OwnerUnitBehaviorMoverMode == UnitMover.StoppedMode, "Movement released before recovery");
+    AdvancePush(server, conn);
+    Check(conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode && !conn.Knockback.BlocksActions,
+        "Knockback did not restore movement");
+}
+
 static void Knockback()
 {
     var motion = new KnockbackMotion(90, 90);
@@ -223,6 +323,252 @@ static extern bool QueueTargetCast(GameServer server, RRConnection conn, PlayerS
 [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InterruptTargetForKnockback")]
 static extern void KnockbackInterrupt(GameServer server, RRConnection conn, uint tick);
 
+[UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "MarkPendingPlayerActivateActionPacketFlushed")]
+static extern void FlushPeerActivation(GameServer type, RRConnection conn, List<byte[]> messages, uint tick);
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_remoteBehaviorIds")]
+static extern ref Dictionary<string, Dictionary<string, ushort>> RemoteIds(GameServer server);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CompleteInRangeActivationMovement")]
+static extern void EndActivation(GameServer server, RRConnection conn, int x, int y);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TickActionMirroredActivateMoving")]
+static extern void TickActivation(GameServer server, RRConnection conn, PlayerState state, CombatPlayer player,
+    uint tick, int x, int y);
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_soloDungeons")]
+static extern ref SoloDungeonRegistry SoloActivity(GameServer server);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AllocateSoloDungeonInstanceId")]
+static extern uint SoloInstance(GameServer server, RRConnection conn, string zone);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CommitZoneIdentity")]
+static extern void EnterZone(GameServer server, RRConnection conn, uint id, string zone, bool errorRecovery);
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spawnedZones")]
+static extern ref HashSet<string> SpawnedRooms(ZoneSpawner spawner);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ResolveZoneJoinMobState")]
+static extern bool ResolveRoom(GameServer server, RRConnection conn, bool prepared, GameServer.Zone zone,
+    string name, string key, out GameServer.Zone actual, out string actualName, out string actualKey, out bool existing);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "SetState")]
+static extern void ChangeMonsterState(MonsterBehavior2 behavior, IMonsterBehaviorContext context, int state);
+
+static void WanderInterruptedByKnockdown()
+{
+    var context = DispatchProxy.Create<IMonsterBehaviorContext, ApproachContext>();
+    var behavior = new MonsterBehavior2();
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.Wander), "Could not start wander");
+    Check(behavior.BeginDamageReaction(context, 0x0B), "Could not interrupt wander");
+    behavior.NotifyThreatNear(context);
+    behavior.Sm.Reset();
+    ChangeMonsterState(behavior, context, 6);
+    Check(behavior.PendingAction == MonsterBehavior2.ActionSlot.AttackTarget2
+        && behavior.CurrentAction == MonsterBehavior2.ActionSlot.DamageReaction
+        && behavior.Sm.GetMessageETA(8) == -1, "The retired wander replaced a queued attack during knockdown");
+    behavior.UpdateActions(context);
+    Check(!behavior.HasCurrentAction && behavior.AlternateAction == MonsterBehavior2.ActionSlot.DamageReaction
+        && behavior.PendingAction == MonsterBehavior2.ActionSlot.AttackTarget2, "Attack did not wait for knockdown retirement");
+    behavior.UpdateActions(context);
+    Check(behavior.AttackTarget2Active, "Pending attack was not promoted on the next update");
+}
+
+static void ReturnToClearedFloor()
+{
+    const string floor = "dungeon00_level02";
+    var server = new GameServer();
+    var zone = new GameServer.Zone { id = 42, name = floor };
+    var conn = new RRConnection(5, null, null)
+    {
+        LoginName = "demo", CharSqlId = 5, CurrentZoneName = floor, CurrentZoneId = zone.id
+    };
+    conn.InstanceId = SoloInstance(server, conn, floor);
+    var key = $"{floor}_inst{conn.InstanceId}";
+    var rooms = SpawnedRooms(ZoneSpawner.Instance);
+    Check(rooms.Add(key), "Fixture room already exists");
+    try
+    {
+        Check(ResolveRoom(server, conn, true, zone, floor, key, out _, out _, out _, out bool existing)
+            && existing, "A cleared solo floor was treated as a fresh room after re-entry");
+        conn.CharSqlId = 7;
+        Check(ResolveRoom(server, conn, true, zone, floor, key, out _, out _, out _, out existing)
+            && !existing, "The room was restored for a different character");
+    }
+    finally { rooms.Remove(key); }
+}
+
+static void DungeonErrorReturn()
+{
+    const string floor = "dungeon00_level02";
+    var server = new GameServer();
+    var conn = new RRConnection(5, null, null)
+    {
+        LoginName = "demo", CharSqlId = 5, CurrentZoneName = floor, ZonePortalSource = "dungeon00_level01"
+    };
+    var instance = conn.InstanceId = SoloInstance(server, conn, floor);
+    var activity = SoloActivity(server);
+    const string key = "char5:dungeon00_level02";
+    Check(activity.TryGet(key, out var registered) && registered == instance, "Solo room was not registered");
+    activity.Touch(key, unchecked(SimulationClock.SimulationTick - 18001u));
+    EnterZone(server, conn, 1, "tutorial", true);
+    Check(conn.ZonePortalSource == floor && !activity.IsExpired(key, unchecked(SimulationClock.SimulationTick + SoloDungeonRegistry.RetentionTicks)),
+        "An error return must remember the departed floor and start its timeout on exit");
+    Check(SoloInstance(server, conn, floor) == instance, "Immediate return lost the cleared encounters");
+    EnterZone(server, conn, 2, "Town", false);
+    Check(conn.ZonePortalSource == floor, "A hub transfer overwrote the return destination");
+    conn.CurrentZoneName = floor;
+    conn.InstanceId = instance;
+    activity.Touch(key, unchecked(SimulationClock.SimulationTick - 18001u));
+    conn.ZonePortalSource = "tutorial";
+    EnterZone(server, conn, 3, "dungeon00_level03", false);
+    Check(conn.ZonePortalSource == "tutorial" && !activity.IsExpired(key, unchecked(SimulationClock.SimulationTick + SoloDungeonRegistry.RetentionTicks)),
+        "A normal exit changed the portal or counted play time as inactivity");
+}
+
+static void DepartingActivationTarget()
+{
+    var server = new GameServer();
+    var owner = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, Avatar = new DungeonRunners.Data.GCObject { Id = 985 },
+        UseTargetMovingActive = true, UseTargetMovingActionMirrored = true,
+        UseTargetMovingActivate = true, UseTargetMovingActivateTargetId = 1170,
+        UseTargetMovingFollowConnId = 2, UseTargetMovingMoverStarted = true,
+        OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode, UnitFollowClientClientControlEnabled = true,
+        MovementGeneration = 9
+    };
+    Registry(server).Add(owner);
+    server.GetPlayerState("1").AvatarHP = 154880;
+    var actors = CombatPlayers(CombatRuntime.Instance);
+    actors.Add(985, new CombatPlayer { EntityId = 985 });
+    try
+    {
+        TickTarget(server, 985, 2780);
+        Check(!owner.UseTargetMovingActive && owner.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode
+            && owner.UnitFollowClientMoverMode == UnitMover.FollowClientMode && owner.MovementGeneration == 9,
+            "Leaving the room during Activate must restore player movement once");
+    }
+    finally { actors.Remove(985); }
+}
+
+static void ActivationWithUnreadMovement()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(5, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, RuntimeInstanceKey = "forest_boss",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 2657 }, UnitBehaviorId = 2682,
+        OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode, MovementGeneration = 34,
+        UnitFollowClientClientControlEnabled = true, UnitFollowClientMoverMode = UnitMover.FollowClientMode,
+        UseTargetMovingActive = true, UseTargetMovingActivate = true, UseTargetMovingActivateTargetId = 24605,
+        UseTargetMovingActivateRangeFixed = 8960, UseTargetMovingInputAdmitted = true,
+        UseTargetMovingAdmissionTick = 18960, UseTargetMovingUnitFollowClientWaitActive = true,
+        UseTargetMovingUnitFollowClientWaitThroughOrdinal = 2,
+        PlayerPosFixedX = 23618, PlayerPosFixedY = -246625, PlayerPosFixedZ = 10239
+    };
+    Registry(server).Add(conn);
+    for (ulong i = 1; i <= 2; i++)
+    {
+        conn.OwnerAckFollowClientMovementSamples.Enqueue((0, 4608, 23618, -246625, 18960, i));
+        conn.UnitFollowClientMovementSamples.Enqueue((0, 4608, 23618, -246625, 18960, i));
+    }
+    conn.UnitFollowClientReceivedOrdinal = conn.OwnerAckFollowClientReceivedOrdinal = 2;
+    TickActivation(server, conn, null, null, 18960, 90000, -241029);
+    Check(conn.UseTargetMovingActive && !conn.UseTargetMovingMoverStarted, "A distant target skipped queued movement");
+    TickActivation(server, conn, null, null, 18961, 20433, -241029);
+    Check(!conn.UseTargetMovingActive && conn.MovementGeneration == 34
+        && conn.OwnerAckFollowClientMovementSamples.Count == 2 && conn.UnitFollowClientMovementSamples.Count == 2,
+        "An in-range activation must finish before the movement queue drains without advancing its generation");
+}
+
+static void RepeatedActivationWithViewer()
+{
+    var server = new GameServer();
+    var owner = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, IsConnected = true, RuntimeInstanceKey = "village",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 985 }, UnitBehaviorId = 1113,
+        OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode, MovementGeneration = 2,
+        UnitFollowClientClientControlEnabled = true
+    };
+    var viewer = new RRConnection(2, null, null)
+    {
+        LoginName = "observer", IsConnected = true, IsSpawned = true, RuntimeInstanceKey = "village",
+        AllowFlush = true, TickUpdatesActive = true
+    };
+    Registry(server).Add(owner);
+    Registry(server).Add(viewer);
+    RemoteIds(server)[viewer.LoginName] = new() { [owner.LoginName] = 1700 };
+    for (int i = 0; i < 3; i++)
+    {
+        owner.SetViewerClientControl(i == 0);
+        owner.UseTargetMovingActive = true;
+        owner.UseTargetMovingActivate = true;
+        owner.UseTargetMovingActivateTargetId = 240;
+        EndActivation(server, owner, 1024, 1024);
+    }
+    Check(owner.MovementGeneration == 5 && owner.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode,
+        $"Observer control stalled the owner after NPC activation at generation {owner.MovementGeneration}");
+    Check(!owner.UnitFollowClientClientControlEnabled, "Owner completion changed the peer control flag");
+    viewer.IsSpawned = false;
+    RemoteIds(server).Remove(viewer.LoginName);
+    owner.UseTargetMovingActive = owner.UseTargetMovingActivate = true;
+    EndActivation(server, owner, 1024, 1024);
+    Check(owner.UnitFollowClientClientControlEnabled && owner.MovementGeneration == 6 &&
+        owner.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode,
+        "Last viewer departure left NPC movement disabled");
+    owner.UnitFollowClientClientControlEnabled = false;
+    owner.SetViewerClientControl(true);
+    owner.UseTargetMovingActive = owner.UseTargetMovingActivate = true;
+    EndActivation(server, owner, 1024, 1024);
+    Check(!owner.UnitFollowClientClientControlEnabled, "Viewer overrode disabled owner control");
+}
+
+static void PortalWithPeerMovement()
+{
+    var conn = new RRConnection(1, null, null)
+    {
+        UnitBehaviorId = 2539, UseTargetMovingActive = true, UseTargetMovingActivate = true,
+        UseTargetMovingActivateTargetId = 65046, UnitFollowClientReceivedOrdinal = 395,
+        UnitFollowClientAppliedOrdinal = 389
+    };
+    byte[] movement = new byte[37];
+    Convert.FromHexString("35EB09650902000063010006").CopyTo(movement, 0);
+    byte[] activate = Convert.FromHexString("35EB090100060B16FE0200290000");
+    FlushPeerActivation(null, conn, [movement, movement, activate], 18212);
+    Check(conn.UseTargetMovingInputAdmitted && conn.UseTargetMovingUnitFollowClientWaitActive
+        && conn.UseTargetMovingUnitFollowClientWaitThroughOrdinal == 395,
+        $"Portal should await only accepted peer movement, got {conn.UseTargetMovingUnitFollowClientWaitThroughOrdinal}");
+    conn.UnitFollowClientAppliedOrdinal = 395;
+    FlushPeerActivation(null, conn, [movement, activate], 18213);
+    Check(!conn.UseTargetMovingUnitFollowClientWaitActive, "Drained peer movement blocked portal entry");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnPlayerStunActionResolved")]
+static extern void ResolvePlayerStun(GameServer server, Monster monster, CombatPlayer player, CombatRuntime.PlayerStunActionResolved action);
+
+static void StunBeforeProjectileRelease()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsConnected = true, IsSpawned = true, RuntimeInstanceKey = "mine",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 1631 }, UnitBehaviorId = 1660,
+        HasActiveUseTarget = true, ActiveUseTargetId = 32994, ActiveUseTargetFlags = 10,
+        ActiveUseTargetSessionId = 1, ActiveUseTargetComponentId = 1660
+    };
+    Registry(server).Add(conn);
+    // Weapon damage at 7572 must cancel the shot at 7573, before the next writer batch.
+    ResolvePlayerStun(server, null, new CombatPlayer { EntityId = 1631 },
+        new CombatRuntime.PlayerStunActionResolved { ActionClassId = 0x0C, EffectFamily = "Unit::onApplyDamage" });
+    Check(!conn.HasActiveUseTarget && conn.Knockback.BlocksActions,
+        "An interrupted weapon could fire while waiting for the stun packet");
+    QueueInputs(server, conn, [[0x35, 0x7c, 6, 4, 12, 0, 2, 0x1f, 0xc1, 1, 0]], 7576, 1894);
+    ApplyInputs(server, 7576);
+    Check(conn.Knockback.AcceptsPendingAction(1), "Stun feedback interrupted the weapon twice");
+}
+
 static void StunDuringAttack()
 {
     var server = new GameServer();
@@ -283,7 +629,7 @@ static void InterruptedSelfCast()
         Set("ComponentId", (ushort)conn.UnitBehaviorId);
         Set("SlotId", (byte)100);
         Set("SkillUseCommitted", true);
-        Set("InstanceKey", "forest");
+        Set("InstanceKey", "pickup_fixture_inst3");
         Set("CastTick", now);
         Set("DueTick", now + 13);
         queue.Add(item);
@@ -955,6 +1301,57 @@ static void GnomeWaypointSteering()
     Check(popped && !moving && x == 111360 && y == 172800, "Overshot the final waypoint");
 }
 
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_loaded")]
+static extern ref bool MapsLoaded(PathMapCatalog catalog);
+
+static void GnomePickupRace()
+{
+    var runtime = typeof(BlingGnomeLockstepRuntime);
+    var type = runtime.GetNestedType("State", BindingFlags.NonPublic);
+    var state = Activator.CreateInstance(type);
+    void Set(string key, object value) => type.GetField(key).SetValue(state, value);
+    T Read<T>(string key) => (T)type.GetField(key).GetValue(state);
+    Set("Owner", new RRConnection(3, null, null));
+    Set("EntityId", 24581u);
+    Set("InstanceKey", "pickup_fixture_inst3");
+    Set("FixedX", -52115);
+    Set("FixedY", -87330);
+    Set("FixedZ", 2559);
+    Set("HeadingFixed", 61952);
+    Set("FollowMoving", true);
+    Set("FollowMoverMode", 2);
+    Set("RetrieveActive", true);
+    Set("RetrieveState", 2);
+    Set("RetrieveItemEntityId", (ushort)49201);
+    Read<List<(int, int)>>("RetrievePathFixed").Add((-46435, -90354));
+    var tick = runtime.GetMethod("TickRetrieve", BindingFlags.NonPublic | BindingFlags.Static);
+    var server = new GameServer();
+    var maps = PathMapCatalog.Instance;
+    bool loaded = MapsLoaded(maps);
+    var map = PathMap.CreateEmptyFixed("pickup_fixture_inst3", -220 << 8, -160 << 8, -370 << 8, -310 << 8);
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 6; j++)
+            map.SetNodeFixed(new PathNode { GridX = i, GridY = j, ConnectionFlags = 0xff },
+                (-215 + i * 10) << 8, (-365 + j * 10) << 8, 10 << 8);
+    maps.RegisterInstancePathMap(map.ZoneName, map);
+    try
+    {
+        MapsLoaded(maps) = true;
+        tick.Invoke(null, [server, state, 7643u]);
+    }
+    finally
+    {
+        maps.UnregisterInstancePathMap(map.ZoneName);
+        MapsLoaded(maps) = loaded;
+    }
+    Check(Read<bool>("RetrieveActive") && Read<int>("FixedX") == -51646 && Read<int>("FixedY") == -87580,
+        $"Ranger pickup stopped the gnome at {Read<int>("FixedX")},{Read<int>("FixedY")}");
+    Set("FollowMoving", false);
+    tick.Invoke(null, [server, state, 7656u]);
+    Check(!Read<bool>("RetrieveActive") && !Read<bool>("RetrieveItemAcquired"),
+        "Gnome acquired an item that the player already collected");
+}
+
 static void GnomeRetrieveTiming()
 {
     var timer = new DungeonRunners.Combat.Behavior.StateMachine();
@@ -997,6 +1394,255 @@ static extern ref Dictionary<string, uint> SkillDeadlines(GameServer server);
 
 [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ReleaseKilledTarget")]
 static extern void OnKilledTarget(GameServer server, RRConnection conn, string source);
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_droppedItems")]
+static extern ref Dictionary<ushort, GameServer.DroppedItemInfo> GroundItems(GameServer server);
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "PrepareTargetInteraction")]
+static extern bool PrepareInteraction(GameServer server, RRConnection conn, byte action, ushort component, ushort target);
+
+static void PickupDuringTargetApproach()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, RuntimeInstanceKey = "forest_inst1",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 2796 }, UnitBehaviorId = 2821,
+        HasActiveUseTarget = true, ActiveUseTargetId = 35558, ActiveUseTargetFlags = 10,
+        ActiveUseTargetStartedWeaponUse = false, IsConnected = true, UseTargetMovingMoverStarted = true, ActiveUseTargetComponentId = 2821,
+        PlayerPosFixedX = 10410, PlayerPosFixedY = 33898, MovementGeneration = 90,
+        OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode, UseTargetMovingActive = true
+    };
+    Registry(server).Add(conn);
+    var drop = new GameServer.DroppedItemInfo
+    {
+        Zone = conn.CurrentZoneName, InstanceId = conn.InstanceId, RuntimeInstanceKey = conn.RuntimeInstanceKey,
+        PosFixedX = 10410 + 4096, PosFixedY = 33898
+    };
+    GroundItems(server)[49213] = drop;
+    Check(PrepareInteraction(server, conn, 6, 2821, 49213) && conn.HasActiveUseTarget,
+        "Pickup stopped the approach before its response");
+    Check(conn.MessageQueue.DequeueAll().Count == 0,
+        "Pickup during approach queued an extra client control reset");
+    Check(server.QueueFullInventoryActivation(conn, 2821, 49213, 1, 22, drop.PosFixedX, drop.PosFixedY,
+        (_, writer) => { writer.WriteByte(0); return true; }), "Pickup response missing");
+    var messages = conn.MessageQueue.DequeueAll();
+    QueueInputs(server, conn, messages, 10836, 1);
+    Check(conn.HasActiveUseTarget && conn.MovementGeneration == 90, "Approach interrupted before admission");
+    ApplyInputs(server, 10836);
+    Check(!conn.HasActiveUseTarget, "Admitted pickup left the previous approach active");
+    Check(conn.MovementGeneration == 91 && conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode,
+        "The replacement pickup must retire exactly one movement generation");
+}
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spawnPhase")]
+static extern ref byte SpawnPhase(MonsterBehavior2 behavior);
+
+[UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_scanSub")]
+static extern ref int SearchPhase(MonsterBehavior2 behavior);
+
+static void RetreatDuringSelfCast()
+{
+    // A lookout commits the retreat path before queuing its area fear.
+    foreach (var next in new[] { MonsterBehavior2.ActionSlot.Use, MonsterBehavior2.ActionSlot.UseTarget })
+    {
+        var behavior = new MonsterBehavior2 { TopState = 11 };
+        SpawnPhase(behavior) = 100;
+        var context = DispatchProxy.Create<IMonsterBehaviorContext, LostSearchContext>();
+        Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.SearchForAttack), "Could not begin search");
+        SearchPhase(behavior) = 0x13; // RetreatMove
+        Check(StartLocal(behavior, context, next), "Could not queue skill");
+        Check(((LostSearchContext)(object)context).Stopped == (next != MonsterBehavior2.ActionSlot.Use),
+            "Only a self cast should preserve the retreat path when replacing search");
+    }
+}
+
+static void ReturnWithProjectilesInFlight()
+{
+    const string key = "dungeon01_level02_inst904";
+    var runtime = new CombatRuntime();
+    var removed = new List<long>();
+    runtime.RegisterPlayer(4571, "demo", null, 31232, 225280, 2560, key);
+    runtime.RegisterClientSubEntity(ClientSubEntityKind.PlayerWeaponProjectile, 128, key, removed.Add);
+    runtime.RegisterClientSubEntity(ClientSubEntityKind.PlayerSpellProjectile, 129, key, removed.Add);
+    runtime.RegisterClientSubEntity(ClientSubEntityKind.MonsterProjectile, 130, key, removed.Add);
+    runtime.RegisterClientSubEntity(ClientSubEntityKind.PlayerSpellChainProjectile, 131, key, removed.Add);
+    runtime.RegisterClientSubEntity(ClientSubEntityKind.MonsterSpellChainProjectile, 132, key, removed.Add);
+    runtime.RegisterClientSubEntity(ClientSubEntityKind.PlayerWeaponProjectile, 133, "other", removed.Add);
+    runtime.PrepareSoloRoomSnapshot(4571, "other");
+    Check(removed.Count == 0, "Invalid room request removed projectiles");
+    runtime.PrepareSoloRoomSnapshot(4571, key);
+    runtime.PrepareSoloRoomSnapshot(4571, key);
+    Check(removed.Order().SequenceEqual(new long[] { 128, 129, 130, 131, 132 }),
+        "Stale projectiles can resume after the player returns or were removed twice");
+    var remaining = runtime.GetClientSubEntityOrderSnapshot();
+    Check(remaining.Count == 1 && remaining[0].LocalId == 133, "Another room lost its projectile");
+}
+
+static void ReturnAttackSequence()
+{
+    const string key = "dungeon01_level01_inst903";
+    var runtime = new CombatRuntime();
+    runtime.RegisterPlayer(2367, "demo", null, 0, 0, 0, key);
+    Monster Add(uint id, string room)
+    {
+        var unit = new Monster { EntityId = id, InstanceKey = room, IsAlive = true, AttackAnimationIndex = 2 };
+        Monsters(runtime)[id] = unit;
+        EntityOrder(runtime).Add(id);
+        return unit;
+    }
+    var blade = Add(32994, key);
+    var brood = Add(33000, key);
+    var pending = Add(33001, key);
+    pending.AttackPending = true;
+    var other = Add(33002, "other");
+    runtime.PrepareSoloRoomSnapshot(2367, key);
+    Check(blade.AttackAnimationIndex == 0 && brood.AttackAnimationIndex == 0,
+        "Idle monsters retained an animation sequence that the returning client cannot reconstruct");
+    Check(pending.AttackAnimationIndex == 2 && other.AttackAnimationIndex == 2,
+        "Preparing a solo room changed an active attack or another room");
+}
+
+static void ReturnAfterEncounterAlert()
+{
+    const string key = "dungeon01_level01_inst902";
+    var runtime = new CombatRuntime();
+    var alerted = new EncounterRuntime();
+    var cleared = new EncounterRuntime();
+    var other = new EncounterRuntime();
+    void Add(uint id, EncounterRuntime encounter, string room)
+    {
+        encounter.MarkUnitSpawned(id);
+        encounter.MarkActive();
+        Monsters(runtime)[id] = new Monster { EntityId = id, InstanceKey = room, Encounter = encounter, IsAlive = true };
+        EntityOrder(runtime).Add(id);
+    }
+    Add(33163, alerted, key);
+    Add(33169, alerted, key);
+    Add(33200, cleared, key);
+    cleared.MarkUnitDied(33200);
+    Monsters(runtime)[33200].IsAlive = false;
+    Add(33300, other, "other");
+    runtime.RegisterPlayer(3026, "demo", null, 0, 0, 0, key);
+    runtime.PrepareSoloRoomSnapshot(3026, key);
+    Check(alerted.StateByte == 1 && alerted.LiveUnitCount == 2, "Old combat alert expanded the returning player's aggro range");
+    Check(other.StateByte == 2 && cleared.StateByte == 3 && cleared.LiveUnitCount == 0,
+        "An unrelated encounter changed or a cleared encounter reopened");
+}
+
+static void ReturnAfterInterruptedSearch()
+{
+    const string key = "dungeon01_level01_inst900";
+    var runtime = new CombatRuntime();
+    var room = runtime.GetRoomRuntime(key);
+    room.Initialize(0x3505F92D);
+    var behavior = new MonsterBehavior2 { TopState = 11 };
+    SpawnPhase(behavior) = 100; // The retained monster already finished its spawn animation.
+    var monster = new Monster
+    {
+        EntityId = 33021, IsAlive = true, InstanceKey = key, Behavior = behavior,
+        IdleAction = "Wander", WanderRangeF32 = 150 << 8, MoveSpeedF32 = 75 << 8
+    };
+    Monsters(runtime)[monster.EntityId] = monster;
+    EntityOrder(runtime).Add(monster.EntityId);
+    runtime.RegisterPlayer(1626, "demo", null, 31232, 225280, 2560, key);
+    var context = DispatchProxy.Create<IMonsterBehaviorContext, LostSearchContext>();
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.SearchForAttack), "Search was not active");
+    try
+    {
+        int calls = room.RoomRng.CallsSinceReseed;
+        runtime.PrepareSoloRoomSnapshot(1626, "another-room");
+        Check(behavior.CurrentAction == MonsterBehavior2.ActionSlot.SearchForAttack, "Changed a different room");
+        runtime.PrepareSoloRoomSnapshot(1626, key);
+        Check(behavior.IsIdleState && behavior.CurrentAction == MonsterBehavior2.ActionSlot.Wander
+            && WanderSimulator.Instance.IsRegisteredEntity(monster.EntityId), "Missing idle action in the returning player's snapshot");
+        byte generation = behavior.ActionGeneration;
+        runtime.PrepareSoloRoomSnapshot(1626, key);
+        Check(behavior.ActionGeneration == generation && calls == room.RoomRng.CallsSinceReseed,
+            "Repeated snapshot restarted a timer or advanced the random stream");
+    }
+    finally
+    {
+        WanderSimulator.Instance.UnregisterEntity(monster.EntityId);
+    }
+}
+
+static void ReturnBeforeMonsterCharge()
+{
+    const string room = "dungeon01_level01_inst2147483654";
+    var runtime = new CombatRuntime();
+    var champion = new Monster { EntityId = 34111, InstanceKey = room };
+    Monsters(runtime)[champion.EntityId] = champion;
+    EntityOrder(runtime).Add(champion.EntityId);
+    runtime.RegisterPlayer(2239, "demo", null, 24979, 149926, 2559, room);
+    runtime.RegisterBlingGnomeEntity(24599, 23229);
+    runtime.PrepareSoloRoomSnapshot(2239, "another-room");
+    Check(runtime.GetEntityUpdateOrderSnapshot(23228).SequenceEqual(new uint[] { 34111, 2239 }),
+        "Another room changed the charge order");
+    runtime.PrepareSoloRoomSnapshot(2239, room);
+    runtime.PrepareSoloRoomSnapshot(2239, room);
+    Check(runtime.GetEntityUpdateOrderSnapshot(23228).SequenceEqual(new uint[] { 2239, 34111 })
+        && runtime.GetEntityUpdateOrderSnapshot(23229).SequenceEqual(new uint[] { 2239, 34111, 24599 }),
+        "A retained champion read last tick's mover on re-entry or admitted a companion early");
+}
+
+static void PickupAfterKillingBlow()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(2, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, IsConnected = true, RuntimeInstanceKey = "forest",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 1069 }, UnitBehaviorId = 1096,
+        HasActiveUseTarget = true, ActiveUseTargetId = 32922, ActiveUseTargetFlags = 10,
+        ActiveUseTargetStartedWeaponUse = true, ActiveUseTargetComponentId = 1096,
+        PlayerPosFixedX = 55350, PlayerPosFixedY = 250522, MovementGeneration = 8,
+        UnitFollowClientClientControlEnabled = true, OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode,
+        UseTargetMovingActive = true, UseTargetMovingFixedX = 55350, UseTargetMovingFixedY = 250522
+    };
+    Registry(server).Add(conn);
+    Check(server.QueuePickupUpdate(conn, 1096, 49154, 0, 10, true, 0, 61598, 253439, [],
+        (_, writer) => { writer.WriteByte(0); return true; }), "Pickup failed");
+    QueueInputs(server, conn, conn.MessageQueue.DequeueAll(), 1752, 1);
+    ApplyInputs(server, 1752);
+    Check(conn.MovementGeneration == 8 && conn.HasActiveUseTarget, "Pickup interrupted the finishing hit");
+    conn.ActiveUseTargetWeaponReleasePending = true;
+    AdvanceTargetSlot(server, 1069, 1763);
+    AdvanceTargetSlot(server, 1069, 1764);
+    Check(conn.MovementGeneration == 9 && conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode,
+        $"Movement after pickup expected generation 9, got {conn.MovementGeneration}");
+}
+
+static void PickupDuringWeaponRecovery()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, RuntimeInstanceKey = "forest_inst1",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 2796 }, UnitBehaviorId = 2821,
+        HasActiveUseTarget = true, ActiveUseTargetId = 35558, ActiveUseTargetFlags = 10,
+        ActiveUseTargetStartedWeaponUse = true, ActiveUseTargetComponentId = 2821,
+        PlayerPosFixedX = 10410, PlayerPosFixedY = 33898, MovementGeneration = 19,
+        OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode, UseTargetMovingActive = true
+    };
+    Registry(server).Add(conn);
+    var drop = new GameServer.DroppedItemInfo
+    {
+        Zone = conn.CurrentZoneName, InstanceId = conn.InstanceId, RuntimeInstanceKey = conn.RuntimeInstanceKey,
+        PosFixedX = 10410 + 4096, PosFixedY = 33898
+    };
+    GroundItems(server)[49213] = drop;
+    Check(PrepareInteraction(server, conn, 6, 2821, 49213) && conn.HasActiveUseTarget
+        && conn.ActiveUseTargetStartedWeaponUse && conn.UseTargetMovingActive,
+        "An in-range pickup interrupted the active strike");
+    byte[] pickup = [0x35, 0x05, 0x0b, 1, 1, 6, 22, 0x3d, 0xc0, 2, 0, 0, 0, 0, 5, 0x3d, 0xc0];
+    QueueInputs(server, conn, [pickup], 33748, 1);
+    ApplyInputs(server, 33748);
+    Check(conn.MovementGeneration == 19 && conn.HasActiveUseTarget,
+        "Pickup response reset the mover before weapon release");
+    drop.PosFixedX += 20000;
+    Check(!PrepareInteraction(server, conn, 6, 2821, 49213) && !conn.HasActiveUseTarget,
+        "A distant drop must still start a separate approach");
+}
 
 static void PickupAndConversionMovement()
 {
@@ -1042,7 +1688,7 @@ static extern void StopForCast(GameServer server, RRConnection conn);
 
 [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "AdvanceActionMirroredMoveToPoint")]
 static extern bool AdvanceApproach(GameServer server, RRConnection conn, PathMap map, int speed,
-    int arrival, bool sendMovement, bool initialHeadingOnly);
+    int arrival, bool sendMovement);
 
 [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "EndFailedTargetApproach")]
 static extern void EndApproach(GameServer server, RRConnection conn, string reason);
@@ -1083,7 +1729,7 @@ static void ChaseMovingBoss()
         Check(!GameServer.AdvanceTargetRetargetTimer(conn, tick), $"Replaced the chase before arrival at tick {tick}");
         conn.UseTargetMovingPathRequestId = -1;
     }
-    Check(AdvanceApproach(server, conn, map, 486, 600, false, false) && !conn.UseTargetMovingMoverActive
+    Check(AdvanceApproach(server, conn, map, 486, 600, false) && !conn.UseTargetMovingMoverActive
         && conn.UseTargetMovingFixedX == 93732 && conn.UseTargetMovingFixedY == -300196,
         $"Missed final chase step at {conn.UseTargetMovingFixedX},{conn.UseTargetMovingFixedY}");
     Check(GameServer.AdvanceTargetRetargetTimer(conn, 17934) && conn.UseTargetMovingRetargetCountdown == 15,
@@ -1091,6 +1737,33 @@ static void ChaseMovingBoss()
     conn.UseTargetMovingMoverActive = true;
     for (uint tick = 17935; tick <= 17949; tick++)
         Check(GameServer.AdvanceTargetRetargetTimer(conn, tick) == (tick == 17949), "Follow-up cadence changed");
+}
+
+static void TurningPickupApproach()
+{
+    var server = new GameServer();
+    var map = PathMap.CreateEmptyFixed("forest", -700 << 8, -600 << 8, -200 << 8, -100 << 8);
+    for (int i = 0; i < 10; i++)
+        for (int j = 0; j < 10; j++)
+            map.SetNodeFixed(new PathNode { GridX = i, GridY = j, ConnectionFlags = 0xff }, (-695 + i * 10) << 8, (-195 + j * 10) << 8, 10 << 8);
+    var conn = new RRConnection(5, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, UseTargetMovingActivate = true,
+        UseTargetMovingActive = true, UseTargetMovingActionMirrored = true, UseTargetMovingMoverStarted = true,
+        UseTargetMovingHasFixedState = true, UseTargetMovingMoverActive = true, UseTargetMovingHeadingFixed = 75776,
+        UseTargetMovingFixedX = -167327, UseTargetMovingFixedY = -42958, UseTargetMovingFixedZ = 2559,
+        OwnerUnitBehaviorMoverMode = UnitMover.MoveToPointMode, UnitFollowClientMoverMode = UnitMover.MoveToPointMode
+    };
+    conn.UseTargetMovingPathFixed.Add((-162938, -32727));
+    (int X, int Y, int Heading)[] expected = [
+        (-167017, -42587, 81920), (-166830, -42142, 86272), (-166643, -41697, 86272),
+        (-166456, -41252, 86272), (-166269, -40807, 86272)];
+    for (int i = 0; i < expected.Length; i++)
+    {
+        Check(AdvanceApproach(server, conn, map, 486, 600, false), "Pickup approach failed");
+        var actual = (conn.UseTargetMovingFixedX, conn.UseTargetMovingFixedY, conn.UseTargetMovingHeadingFixed);
+        Check(actual == expected[i], $"Pickup step {i} changed to {actual}");
+    }
 }
 
 static void BlockedTargetApproach()
@@ -1108,7 +1781,7 @@ static void BlockedTargetApproach()
     };
     // A final waypoint can coincide with the current position while the target is behind a wall.
     conn.UseTargetMovingPathFixed.Add((5120, 5120));
-    Check(AdvanceApproach(server, conn, map, 486, 600, false, false) && !conn.UseTargetMovingMoverActive,
+    Check(AdvanceApproach(server, conn, map, 486, 600, false) && !conn.UseTargetMovingMoverActive,
         "An exhausted approach path stayed active");
     Check(conn.OwnerUnitBehaviorMoverMode == UnitMover.StoppedMode &&
         conn.UnitFollowClientMoverMode == UnitMover.StoppedMode && !conn.UnitFollowClientMovingThisFrame,
@@ -1746,6 +2419,31 @@ static void RandomSequence()
     for (int i = 0; i < 1000; i++) Check(rng.Generate() == copy.Generate(), "Random state rollover");
 }
 
+static void SoloPortalReturn()
+{
+    const string floor = "dungeon01_level01";
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", CharSqlId = 5, CurrentZoneName = "Town", HasSavedTownPortal = true,
+        TownPortalZoneName = floor, PendingSpawnFixedX = -33280, PendingSpawnFixedY = 221952, PendingSpawnFixedZ = 2559
+    };
+    uint id = conn.TownPortalInstanceId = SoloInstance(server, conn, floor);
+    Check(server.TryResolveSoloPortalMap(conn, floor, id, out string map) && map == $"{floor}_inst{id}",
+        "Obelisk used the zone instead of the retained floor map");
+    Check(!server.TryResolveSoloPortalMap(conn, "dungeon01_level02", id, out _), "Wrong floor accepted");
+    conn.TownPortalInstanceId = id + 1;
+    Check(!server.TryResolveSoloPortalMap(conn, floor, id + 1, out _), "Stale instance accepted");
+    conn.TownPortalInstanceId = conn.PendingPortalInstanceId = conn.InstanceId = id;
+    conn.CurrentZoneName = floor;
+    Check(GameServer.TryTakePortalSpawn(conn, out int x, out int y, out int z)
+        && (x, y, z) == (-33280, 221952, 2559), "Portal position replaced by procedural entrance");
+    Check(!GameServer.TryTakePortalSpawn(conn, out _, out _, out _), "Portal spawn reused");
+    conn.PendingPortalInstanceId = id;
+    conn.InstanceId++;
+    Check(!GameServer.TryTakePortalSpawn(conn, out _, out _, out _), "Coordinates leaked into a different layout");
+}
+
 static void DungeonQuestWaypoint()
 {
     var floor = new DungeonMazeSpawner.ProceduralDungeonSnapshot();
@@ -1898,6 +2596,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(RandomSequence), RandomSequence),
     (nameof(ChaseBeforeUpdate), ChaseBeforeUpdate),
     (nameof(ChaseMovingBoss), ChaseMovingBoss),
+    (nameof(TurningPickupApproach), TurningPickupApproach),
     (nameof(BlockedTargetApproach), BlockedTargetApproach),
     (nameof(InterruptedMonsterApproach), InterruptedMonsterApproach),
     (nameof(ActionCompletionPreservesInput), ActionCompletionPreservesInput),
@@ -1926,10 +2625,29 @@ var cases = new (string Name, Action Run)[]
     (nameof(GnomeFollowHeading), GnomeFollowHeading),
     (nameof(BlockedWaypointRetry), BlockedWaypointRetry),
     (nameof(GnomeWaypointSteering), GnomeWaypointSteering),
+    (nameof(GnomePickupRace), GnomePickupRace),
     (nameof(GnomeRetrieveTiming), GnomeRetrieveTiming),
     (nameof(TargetDeathDuringCast), TargetDeathDuringCast),
+    (nameof(PickupDuringTargetApproach), PickupDuringTargetApproach),
+    (nameof(RetreatDuringSelfCast), RetreatDuringSelfCast),
+    (nameof(ReturnWithProjectilesInFlight), ReturnWithProjectilesInFlight),
+    (nameof(ReturnAttackSequence), ReturnAttackSequence),
+    (nameof(ReturnAfterEncounterAlert), ReturnAfterEncounterAlert),
+    (nameof(ReturnAfterInterruptedSearch), ReturnAfterInterruptedSearch),
+    (nameof(ReturnBeforeMonsterCharge), ReturnBeforeMonsterCharge),
+    (nameof(PickupAfterKillingBlow), PickupAfterKillingBlow),
+    (nameof(PickupDuringWeaponRecovery), PickupDuringWeaponRecovery),
     (nameof(PickupAndConversionMovement), PickupAndConversionMovement),
     (nameof(MovementHeadings), MovementHeadings),
+    (nameof(SimulationBoundaryTests.DungeonRetention), SimulationBoundaryTests.DungeonRetention),
+    (nameof(SimulationBoundaryTests.ComponentReassignment), SimulationBoundaryTests.ComponentReassignment),
+    (nameof(SimulationBoundaryTests.DamageBoundaries), SimulationBoundaryTests.DamageBoundaries),
+    (nameof(SimulationBoundaryTests.SearchBoundaries), SimulationBoundaryTests.SearchBoundaries),
+    (nameof(SimulationBoundaryTests.MovementArrival), SimulationBoundaryTests.MovementArrival),
+    (nameof(PlayerFear), PlayerFear),
+    (nameof(DepartedSearchTarget), DepartedSearchTarget),
+    (nameof(ChargeBeforeFireBolt), ChargeBeforeFireBolt),
+    (nameof(CastEndsDuringKnockback), CastEndsDuringKnockback),
     (nameof(Knockback), Knockback),
     (nameof(ShoutBeforeDeath), ShoutBeforeDeath),
     (nameof(MonsterShoutAdmission), MonsterShoutAdmission),
@@ -1945,6 +2663,17 @@ var cases = new (string Name, Action Run)[]
     (nameof(StaleTargetAfterCharge), StaleTargetAfterCharge),
     (nameof(RetargetDuringKnockback), RetargetDuringKnockback),
     (nameof(InterruptedTargetCast), InterruptedTargetCast),
+    (nameof(WanderInterruptedByKnockdown), WanderInterruptedByKnockdown),
+    (nameof(ReturnToClearedFloor), ReturnToClearedFloor),
+    (nameof(DungeonErrorReturn), DungeonErrorReturn),
+    (nameof(DepartingActivationTarget), DepartingActivationTarget),
+    (nameof(ActivationWithUnreadMovement), ActivationWithUnreadMovement),
+    (nameof(MonsterSkillTests.Selection), MonsterSkillTests.Selection),
+    (nameof(MonsterSkillTests.ResourceChecks), MonsterSkillTests.ResourceChecks),
+    (nameof(MonsterSkillTests.Targets), MonsterSkillTests.Targets),
+    (nameof(RepeatedActivationWithViewer), RepeatedActivationWithViewer),
+    (nameof(PortalWithPeerMovement), PortalWithPeerMovement),
+    (nameof(StunBeforeProjectileRelease), StunBeforeProjectileRelease),
     (nameof(StunDuringAttack), StunDuringAttack),
     (nameof(InterruptedSelfCast), InterruptedSelfCast),
     (nameof(InterruptedSelfModifier), InterruptedSelfModifier),
@@ -1956,6 +2685,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(ComponentWriter), ComponentWriter),
     (nameof(PoisonArea), PoisonArea),
     (nameof(GroundedArea), GroundedArea),
+    (nameof(SoloPortalReturn), SoloPortalReturn),
     (nameof(DungeonQuestWaypoint), DungeonQuestWaypoint),
     (nameof(Dispatch), Dispatch),
     (nameof(Listener), Listener),
@@ -1979,8 +2709,38 @@ public class ApproachContext : DispatchProxy
         "get_IsUseTargetClear" or "get_HasQueuedUseTargetMoverUpdates" or "IsCurrentActionBusy" => false,
         "get_MonsterEntityId" or "get_SimulationTick" => 1u,
         "get_TargetEntityId" => 2u,
+        "get_DamageReactionActionActiveAtTickEntry" or "IsPrimaryTargetValid" or "ConsumeWanderActionTermination" => true,
+        "get_DamageReactionActionActiveNow" or "get_AttackTargetActionActive" => false,
+        "MarkEncounterActive" => null,
+        "ResolveAttackAction" => MonsterBehavior2.ActionSlot.AttackTarget2,
         "CaptureSkillAction" => new MonsterBehavior2.SkillActionBinding(1, 2),
         "MoveToUseTarget" or "ClearUseTargetAction" => null,
         _ => throw new InvalidOperationException(method.Name)
     };
+}
+
+public class LostSearchContext : DispatchProxy
+{
+    public uint Target = 1079;
+    public bool Stopped;
+    public int Draws;
+    protected override object Invoke(MethodInfo method, object[] args)
+    {
+        switch (method.Name)
+        {
+            case "get_TargetEntityId": return Target;
+            case "get_HasTarget": return Target != 0;
+            case "get_OwnerActionValid": return true;
+            case "get_MonsterEntityId": return 33222u;
+            case "get_SimulationTick": return 10912u;
+            case "CaptureSearchDistances": return default(MonsterBehavior2.SearchDistances);
+            case "CaptureSkillAction": return new MonsterBehavior2.SkillActionBinding(1, Target);
+            case "IsCurrentActionBusy": return false;
+            case "StopAttackSearchMove": Stopped = true; return null;
+            case "FaceSearchTarget": return null;
+            case "ScoreCurrentAttackLocation": return 0;
+            case "RoomDraw": Draws++; return 0u;
+            default: throw new InvalidOperationException(method.Name);
+        }
+    }
 }

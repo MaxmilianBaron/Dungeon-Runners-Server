@@ -190,6 +190,9 @@ namespace DungeonRunners.Combat
         public int MoveSpeedF32;
         public int WalkSpeedF32;
         public int SpeedMod = 100;
+        // UnitMover::CacheSpeedPerFrame applies the lower bound after speed modifiers.
+        internal int EffectiveSpeedMod => Math.Max(SpeedMod + GetActiveAttributeModifierValue("SPEEDMOD"),
+            GetActiveAttributeModifierValue("MIN_SPEED_MOD"));
         public int BaseSpeedMod = 100;
         public int WanderRangeF32;
         public uint LastStateCounter;
@@ -312,7 +315,7 @@ namespace DungeonRunners.Combat
         public ushort ActiveSkillBusyTicksRemaining;
         public ushort ActiveSkillAnimationTicks;
         public ushort ActiveSkillTriggerTicks;
-        public object ActiveSkillEffectPlan;
+        internal IMonsterSkillPlan ActiveSkillEffectPlan;
         public string ActiveSkillCastModifierKey;
         public bool ActiveSkillCastModifierApplied;
         public string CowardiceModifierKey;
@@ -388,6 +391,29 @@ namespace DungeonRunners.Combat
         public bool EncounterScanEnabled = true;
         public int HP => (int)(CurrentHPWire / 256);
         public int MaxHP => (int)(MaxHPWire / 256);
+        internal void SelectSkill(MonsterActiveSkillRuntime skill)
+        {
+            if (skill == null) return;
+            SelectedActiveSkill = skill;
+            PrimaryActiveSkillPath = skill.Path;
+            PrimaryActiveSkillId = skill.Id;
+            PrimaryActiveSkillRangeF32 = skill.RangeF32;
+            PrimaryActiveSkillSpellUseRangeF32 = skill.SpellUseRangeF32;
+            PrimaryActiveSkillMinimumRangeF32 = skill.SpellUseMinimumRangeF32;
+            PrimaryActiveSkillTargetType = skill.TargetType;
+            PrimaryActiveSkillSpellUse = skill.SpellUse;
+            PrimaryActiveSkillHasSelfHealthPct = skill.HasSelfHealthPct;
+            PrimaryActiveSkillSelfHealthPctF32 = skill.SelfHealthPctF32;
+            PrimaryActiveSkillHasTargetHealthPct = skill.HasTargetHealthPct;
+            PrimaryActiveSkillTargetHealthPctF32 = skill.TargetHealthPctF32;
+            PrimaryActiveSkillCooldownTicks = skill.CooldownTicks;
+            PrimaryActiveSkillCooldownRemainingTicks = skill.CooldownRemainingTicks;
+            PrimaryActiveSkillCooldownLastTick = skill.CooldownLastTick;
+            PrimaryActiveSkillAnimationId = skill.AnimationId;
+            PrimaryActiveSkillEffect = skill.Effect;
+            PrimaryActiveSkillCastModifier = skill.CastModifier;
+        }
+
         public int GetActiveAttributeModifierValue(string attribute)
         {
             if (AttributeModifiers == null || AttributeModifiers.Count == 0 || string.IsNullOrWhiteSpace(attribute))
@@ -472,52 +498,6 @@ namespace DungeonRunners.Combat
         Dead
     }
 
-    public class MonsterActiveSkillRuntime
-    {
-        public string Path;
-        public byte Id = 10;
-        public int RangeF32;
-        public int SpellUseRangeF32;
-        public int InitUseRangeF32 = 64000;
-        public int SpellUseMinimumRangeF32 = -1;
-        public string TargetType;
-        public GCNode[] TargetUnitTypes = Array.Empty<GCNode>();
-        public string SpellUse;
-        public bool HasSelfHealthPct;
-        public int SelfHealthPctF32;
-        public bool HasTargetHealthPct;
-        public int TargetHealthPctF32;
-        public ushort CooldownTicks;
-        public ushort CooldownRemainingTicks;
-        public uint CooldownLastTick;
-
-        // Only the child update owns the tick stamp. Starting a cast during the
-        // preceding behavior update must not consume this frame's decrement.
-        internal void StartCooldown() => CooldownRemainingTicks = CooldownTicks;
-
-        internal bool AdvanceCooldown(uint tick)
-        {
-            if (CooldownLastTick == tick) return false;
-            CooldownLastTick = tick;
-            if (CooldownRemainingTicks == 0) return false;
-            CooldownRemainingTicks--;
-            return true;
-        }
-
-        public ushort DelayBeforeUseTicks;
-        public uint ManaCostWire;
-        public byte SkillLevel = 1;
-        public byte RepeatCount = 1;
-        public int AnimationId;
-        public int ProfessionTypeMask;
-        public string Effect;
-        public string CastModifier;
-        public bool InstantUse;
-        public bool AddModifierWhileClosing;
-        public bool InitUseResetsCooldown;
-        public bool IsPrimaryAttack;
-    }
-
     public enum MonsterProcEventKind : byte
     {
         Hit,
@@ -537,6 +517,7 @@ namespace DungeonRunners.Combat
         public MonsterProcEventKind EventKind;
         public string AttackType = "ANY";
         public int DamageTypeId = -1;
+        public string SourceObjectType;
         public string ProjectileObjectType;
     }
 

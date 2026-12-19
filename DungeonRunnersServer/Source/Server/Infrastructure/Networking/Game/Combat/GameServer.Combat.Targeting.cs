@@ -473,7 +473,7 @@ public partial class GameServer
             byte sessionId = conn.UsePositionActionSessionId;
             byte manipulatorId = conn.UsePositionManipulatorId;
             bool weaponAction = conn.UsePositionWeaponAction;
-            bool actionStoppedRemarry = conn.UsePositionActionMirrored;
+            bool actionStoppedRemarry = !conn.Knockback.BlocksActions;
             bool stoppedFollowClient = conn.UsePositionActionStoppedFollowClient;
             if (weaponAction)
             {
@@ -492,6 +492,7 @@ public partial class GameServer
             conn.UsePositionActionComponentId = 0;
             conn.UsePositionManipulatorId = 0;
             conn.UsePositionActionSessionId = 0;
+            conn.UsePositionSpellSequence = 0;
             conn.UsePositionActionTargetFixedX = 0;
             conn.UsePositionActionTargetFixedY = 0;
             conn.UsePositionActionTargetFixedZ = 0;
@@ -499,13 +500,17 @@ public partial class GameServer
             conn.UsePositionActionBusyUntilTick = 0;
             conn.UsePositionWeaponAction = false;
             conn.UsePositionActionAdmissionFollowClientRecords = 0;
-            conn.OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode;
-            conn.ReflectedAvatarUnitMoverMode = UnitMover.FollowClientMode;
-            SyncOwnerAckFollowClientCurrentState(conn);
-            SyncUnitFollowClientCurrentState(conn);
-            SyncReflectedAvatarCombatPosition(conn);
+            // A cast can finish while an interrupt still owns movement. Only the
+            // interrupt's terminal update can release the mover during recovery.
             if (actionStoppedRemarry)
+            {
+                conn.OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode;
+                conn.ReflectedAvatarUnitMoverMode = UnitMover.FollowClientMode;
+                SyncOwnerAckFollowClientCurrentState(conn);
+                SyncUnitFollowClientCurrentState(conn);
+                SyncReflectedAvatarCombatPosition(conn);
                 RemarryClientToLogicalMovement(conn, "Behavior::terminate@0x00515CC0->UnitBehavior::onActionStopped@0x005205E0");
+            }
             Debug.LogError($"[PLAYER-ACTION-TERMINATE] action=UsePosition conn={conn.ConnId} session={sessionId} manipulatorId={manipulatorId} weapon={weaponAction} cancelled={cancelWeapon} tick={simulationTick} stoppedFollowClient={stoppedFollowClient} remarry={actionStoppedRemarry} source={source ?? "unknown"} sourceFunction=Behavior::terminate@0x00515CC0");
         }
 
@@ -612,9 +617,33 @@ public partial class GameServer
 
         private void CompleteImmediateActivation(RRConnection conn, byte[] message)
         {
-            // Activate stops FollowClient even when the item was already in reach.
+            _pickupPositions.TryGetValue(message, out var item);
+            // The item is already collected, but Activate cannot take the mover
+            // until the weapon finishes. Keep only the admitted facing target.
+            if (item != null && conn.HasActiveUseTarget && conn.ActiveUseTargetStartedWeaponUse
+                && item.Generation == conn.MovementGeneration && !conn.Knockback.BlocksActions)
+            {
+                conn.PickupAfterWeapon = (item.X, item.Y, item.Generation);
+                return;
+            }
+            if (item != null && item.Target != 0 && conn.HasActiveUseTarget
+                && conn.ActiveUseTargetId == item.Target && conn.ActiveUseTargetResponseId == item.Response
+                && conn.MovementGeneration == item.Generation && !conn.ActiveUseTargetStartedWeaponUse
+                && conn.UseTargetMovingActive && conn.UseTargetMovingMoverStarted)
+            {
+                ClearUseTargetAndReleaseControl(conn, "Activate::replace-approach",
+                    conn.ActiveUseTargetComponentId, sendClientControlReset: false);
+                RestoreMovementAfterActivation(conn);
+            }
+            CompletePickupMovement(conn, item?.X, item?.Y);
+        }
+
+        private void CompletePickupMovement(RRConnection conn, int? targetX, int? targetY)
+        {
+            // Activate stops FollowClient only when no movement samples remain.
             // Its response may contain the item removal in the same message.
             if (conn.OwnerUnitBehaviorMoverMode != UnitMover.FollowClientMode
+                || conn.OwnerAckFollowClientMovementSamples.Count != 0
                 || !conn.UnitFollowClientClientControlEnabled || conn.UseTargetMovingActive)
                 return;
             int x = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientPosFixedX : conn.PlayerPosFixedX;
@@ -622,8 +651,8 @@ public partial class GameServer
             int z = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientPosFixedZ : conn.PlayerPosFixedZ;
             int heading = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientHeadingFixed : conn.PlayerHeadingFixed;
             // Activate::States calls FaceTarget immediately after stopping the mover.
-            if (_pickupPositions.TryGetValue(message, out var item) && (item.X != x || item.Y != y))
-                heading = UnitMover.GetDestHeadingFixed(item.X - x, item.Y - y);
+            if (targetX is int tx && targetY is int ty && (tx != x || ty != y))
+                heading = UnitMover.GetDestHeadingFixed(tx - x, ty - y);
             StopFollowingClientAtCurrentPosition(conn, x, y, z, heading, "Activate::States/StopMoving");
             RemarryAvatarMovementLanes(conn, "Activate::States", ResolveCanonicalUnitFollowClientViewer(conn) == null);
         }
@@ -632,7 +661,8 @@ public partial class GameServer
         {
             // Activate::States enters state 3 even when no path was needed. StopMoving
             // ends FollowClient once. A preceding MoveToPoint already did this on approach.
-            if (conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode)
+            if (conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode
+                && conn.OwnerAckFollowClientMovementSamples.Count == 0)
                 StopFollowingClientAtCurrentPosition(conn, conn.UseTargetMovingFixedX,
                     conn.UseTargetMovingFixedY, conn.UseTargetMovingFixedZ,
                     conn.UseTargetMovingHeadingFixed, "Activate::States/StopMoving");
@@ -640,8 +670,18 @@ public partial class GameServer
             PrimeUseTargetMovingHeading(conn, targetFixedX, targetFixedY);
             SendUseTargetMovingTerminal(conn);
             CancelUseTargetMoving(conn, "activate-range", false);
-            if (conn.UnitFollowClientClientControlEnabled)
-                RemarryAvatarMovementLanes(conn, "Activate::States", ResolveCanonicalUnitFollowClientViewer(conn) == null);
+            RestoreMovementAfterActivation(conn);
+        }
+
+        private void RestoreMovementAfterActivation(RRConnection conn)
+        {
+            // The observer can still be processing the previous NPC activation.
+            // Its control flag must not keep the owner's mover stopped.
+            bool updateObservedMover = ResolveCanonicalUnitFollowClientViewer(conn) == null;
+            if (updateObservedMover)
+                conn.SetViewerClientControl(null);
+            if (!updateObservedMover || conn.UnitFollowClientClientControlEnabled)
+                RemarryAvatarMovementLanes(conn, "Activate::States", updateObservedMover);
         }
 
         private void StopFollowingClientForActionMoveToPoint(RRConnection conn)
@@ -716,7 +756,6 @@ public partial class GameServer
             conn.UseTargetMovingMoverActive = false;
             conn.UseTargetMovingMoverStarted = false;
             conn.UseTargetMovingMoverMovingThisFrame = false;
-            conn.UseTargetMovingMoverInitialUpdatePending = false;
             conn.UseTargetMovingInitUseInitialized = false;
             int unitFollowClientQueuedBeforeAction = includeQueuedUnitFollowClientRecords && conn.UnitBehaviorId <= ushort.MaxValue
                 ? conn.MessageQueue.CountPendingUnitMoverRecords((ushort)conn.UnitBehaviorId)
@@ -861,7 +900,7 @@ public partial class GameServer
             {
                 ClearPendingWorldEntityChestActivation(conn);
                 Debug.LogError($"[CHEST-ACTIVATE] state=3 target=0x{targetEntityId:X4} gc='{chest.GCType}' targetRadius={targetRadiusFixed} distanceSq={distanceSqFixed} range={rangeFixed} sourceFunction=Activate::isWithinActivationRange@0x005228A0");
-                HandleWorldEntityChestActivation(conn, componentId, targetEntityId, responseId, sessionId, chest);
+                HandleWorldEntityChestActivation(conn, componentId, targetEntityId, responseId, sessionId, chest, acknowledged: false);
                 return true;
             }
 
@@ -982,14 +1021,14 @@ public partial class GameServer
             ushort targetEntityId,
             byte responseId,
             byte sessionId,
-            WorldEntityData chest)
+            WorldEntityData chest, bool acknowledged)
         {
             if (conn == null
                 || chest == null
                 || !(chest.IsChest || string.Equals(chest.EntityType, "boss_chest", StringComparison.OrdinalIgnoreCase))
                 || !string.Equals(chest.Zone ?? "", conn.CurrentZoneName ?? "", StringComparison.OrdinalIgnoreCase))
                 return;
-            ExecuteWorldEntityChestActivationTransaction(conn, componentId, targetEntityId, responseId, sessionId, chest);
+            ExecuteWorldEntityChestActivationTransaction(conn, componentId, targetEntityId, responseId, sessionId, chest, acknowledged);
         }
 
         private static void ClearUseTargetMovingBatch(RRConnection conn)
@@ -1235,7 +1274,7 @@ public partial class GameServer
         }
 
         private bool AdvanceActionMirroredMoveToPoint(RRConnection conn, PathMap pathMap, int speedPerFrameFixed,
-            int steeringArrivalDistanceFixed, bool sendMovement, bool initialHeadingOnly)
+            int steeringArrivalDistanceFixed, bool sendMovement)
         {
             bool ownerMoverPosition = ActionMirroredMoveToPointOwnsUnitMover(conn);
             bool canonicalMoverPosition = CanonicalActionMirroredMoveToPointOwnsUnitMover(conn);
@@ -1252,7 +1291,8 @@ public partial class GameServer
             int nextY = prevY;
             int nextHeading = UnitMover.InterpolateHeading(prevHeading, desiredHeading, USE_TARGET_AVATAR_TURN_RATE_FIXED);
             bool movingThisFrame = false;
-            if (conn.UseTargetMovingMoverActive && !initialHeadingOnly)
+            // The first update with a resolved path turns and translates in the same frame.
+            if (conn.UseTargetMovingMoverActive)
                 UnitMover.StepInDirectionFixedHeading(prevX, prevY, prevHeading, desiredHeading, speedPerFrameFixed,
                     USE_TARGET_AVATAR_TURN_RATE_FIXED, true, !nearWaypoint && conn.UseTargetMovingMoverMovingThisFrame,
                     out nextX, out nextY, out nextHeading, out movingThisFrame);
@@ -1369,7 +1409,6 @@ public partial class GameServer
             conn.UseTargetMovingMoverActive = false;
             conn.UseTargetMovingMoverStarted = false;
             conn.UseTargetMovingMoverMovingThisFrame = false;
-            conn.UseTargetMovingMoverInitialUpdatePending = false;
             conn.UseTargetMovingInitUseInitialized = false;
             conn.UseTargetMovingUnitFollowClientWaitActive = false;
             conn.UseTargetMovingUnitFollowClientWaitThroughOrdinal = 0;
@@ -1729,7 +1768,6 @@ public partial class GameServer
             conn.UseTargetMovingClientDriven = false;
             conn.UseTargetMovingMoverActive = false;
             conn.UseTargetMovingMoverStarted = true;
-            conn.UseTargetMovingMoverInitialUpdatePending = false;
             conn.UseTargetMovingUnitFollowClientWaitActive = false;
             conn.UseTargetMovingUnitFollowClientWaitThroughOrdinal = 0;
             conn.UseTargetMovingUsing = true;
@@ -1819,7 +1857,6 @@ public partial class GameServer
             StopFollowingClientForActionMoveToPoint(conn);
             conn.UseTargetMovingMoverActive = BuildUseTargetMovingPath(conn, ResolveUseTargetMovingPathMap(conn), targetFixedX, targetFixedY);
             conn.UseTargetMovingMoverStarted = true;
-            conn.UseTargetMovingMoverInitialUpdatePending = false;
             conn.UseTargetMovingRetargetCountdown = 15;
             if (!conn.UseTargetMovingMoverActive)
             {
@@ -1928,7 +1965,7 @@ public partial class GameServer
             int avatarStepFixed = player.OwnerAckFollowClientSpeedPerFrameF32;
             int effectiveSpeedF32 = player.OwnerAckFollowClientEffectiveSpeedF32;
             int steeringArrivalDistanceFixed = UnitMover.CacheSteeringArrivalDistance(effectiveSpeedF32, USE_TARGET_AVATAR_TURN_RATE_PER_SECOND_FIXED);
-            if (!AdvanceActionMirroredMoveToPoint(conn, pathMap, avatarStepFixed, steeringArrivalDistanceFixed, false, false))
+            if (!AdvanceActionMirroredMoveToPoint(conn, pathMap, avatarStepFixed, steeringArrivalDistanceFixed, false))
                 EndFailedTargetApproach(conn, "state2-path-retry");
         }
 
@@ -1973,11 +2010,8 @@ public partial class GameServer
                 return;
             }
             if (!conn.UseTargetMovingMoverStarted)
-            {
-                if (AwaitActionMirroredUnitFollowClient(conn, tickIndex, "Activate::States@0x00522300 state=0x1D"))
-                    return;
                 SyncUseTargetMovingFixedState(conn);
-            }
+
             int rangeFixed = conn.UseTargetMovingActivateRangeFixed;
             if (EvaluateActivationRangeFixed(conn.UseTargetMovingFixedX, conn.UseTargetMovingFixedY, targetFixedX, targetFixedY,
                 rangeFixed, out long distanceSqFixed, out long rangeSqFixed))
@@ -2010,13 +2044,18 @@ public partial class GameServer
                 if (completeDroppedItem)
                     HandleItemRightClickPickup(conn, droppedItemComponentId, targetId, droppedItemResponseId, droppedItemSessionId, false);
                 else if (completeWorldEntityChest)
-                    HandleWorldEntityChestActivation(conn, chestComponentId, targetId, chestResponseId, chestSessionId, worldEntityChest);
+                    HandleWorldEntityChestActivation(conn, chestComponentId, targetId, chestResponseId, chestSessionId, worldEntityChest, acknowledged: true);
                 else if (completeCheckpoint)
                     HandleCheckpointActivation(conn, checkpointComponentId, targetId, checkpointResponseId, checkpointSessionId, checkpoint, false);
                 else if (completePortal)
                     HandlePortalActivation(conn, portalComponentId, targetId, portalResponseId, portalSessionId, portal);
                 return;
             }
+            // Activate checks reach before waiting for movement needed to approach.
+            if (!conn.UseTargetMovingMoverStarted
+                && AwaitActionMirroredUnitFollowClient(conn, tickIndex, "Activate::States@0x00522300 state=0x1D"))
+                return;
+
             if (!conn.UseTargetMovingHasFixedState)
                 SyncUseTargetMovingFixedState(conn);
             PathMap pathMap = ResolveUseTargetMovingPathMap(conn);
@@ -2025,7 +2064,6 @@ public partial class GameServer
                 StopFollowingClientForActionMoveToPoint(conn);
                 conn.UseTargetMovingMoverActive = BuildUseTargetMovingPath(conn, pathMap, targetFixedX, targetFixedY);
                 conn.UseTargetMovingMoverStarted = true;
-                conn.UseTargetMovingMoverInitialUpdatePending = true;
                 if (!conn.UseTargetMovingMoverActive)
                 {
                     CancelUseTargetMoving(conn, "activate-path-request", false);
@@ -2047,9 +2085,7 @@ public partial class GameServer
             int avatarStepFixed = player.OwnerAckFollowClientSpeedPerFrameF32;
             int effectiveSpeedF32 = player.OwnerAckFollowClientEffectiveSpeedF32;
             int steeringArrivalDistanceFixed = UnitMover.CacheSteeringArrivalDistance(effectiveSpeedF32, USE_TARGET_AVATAR_TURN_RATE_PER_SECOND_FIXED);
-            bool initialHeadingOnly = conn.UseTargetMovingMoverInitialUpdatePending;
-            conn.UseTargetMovingMoverInitialUpdatePending = false;
-            if (!AdvanceActionMirroredMoveToPoint(conn, pathMap, avatarStepFixed, steeringArrivalDistanceFixed, true, initialHeadingOnly))
+            if (!AdvanceActionMirroredMoveToPoint(conn, pathMap, avatarStepFixed, steeringArrivalDistanceFixed, true))
                 CancelUseTargetMoving(conn, "activate-path-retry", false);
         }
 
@@ -2094,6 +2130,15 @@ public partial class GameServer
                         ?? CombatRuntime.Instance.GetMonsterByComponent(conn.ActiveUseTargetId);
                     if (Combat.WeaponUseRuntime.Instance.IsWeaponBusyOnKilledTarget(conn, killedTarget))
                         return;
+                }
+                // Activate::States ends when its target disappears. Unlike UseTarget,
+                // Activate has no weapon slot to restore control on termination.
+                if (conn.UseTargetMovingActivate && conn.UseTargetMovingFollowConnId != 0
+                    && !conn.HasActiveUseTarget)
+                {
+                    CancelUseTargetMoving(conn, $"Activate::States-{lostReason}");
+                    RestoreMovementAfterActivation(conn);
+                    return;
                 }
                 StopPlayerUseTargetActionSlot(conn, $"UseTarget::States-{lostReason ?? "target-lost"}");
                 return;
@@ -2677,7 +2722,7 @@ public partial class GameServer
                     {
                         bool enable = message[offset + 4] != 0;
                         bool changed = source.UnitFollowClientClientControlEnabled != enable;
-                        source.UnitFollowClientClientControlEnabled = enable;
+                        source.SetViewerClientControl(enable);
                         if (controlReset != null && !enable && (changed || controlReset.AdvanceMover))
                         {
                             if (controlReset.AdvanceMover)
@@ -2724,7 +2769,7 @@ public partial class GameServer
             }
             source.UnitFollowClientActionActive = false;
             source.UnitFollowClientMovingThisFrame = false;
-            source.UnitFollowClientClientControlEnabled = warp.ClientControlAtAdmission;
+            source.SetViewerClientControl(warp.ClientControlAtAdmission);
             source.UnitFollowClientFollowingClient = warp.ClientControlAtAdmission;
             source.UnitFollowClientMoverMode = warp.ClientControlAtAdmission ? UnitMover.FollowClientMode : UnitMover.StoppedMode;
             PendingGroupGotoWarpInput input = warp.OwnerInput;

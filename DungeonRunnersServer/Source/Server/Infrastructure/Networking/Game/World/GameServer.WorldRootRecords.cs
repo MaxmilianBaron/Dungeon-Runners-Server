@@ -31,7 +31,7 @@ namespace DungeonRunners.Networking
                 description.GetFixed32("Difficulty", 0x100), description.GetFixed32("MaxHealth", 0x100));
         }
 
-        private static ClientEntityRootRecord BuildNpcRootRecord(
+        internal static ClientEntityRootRecord BuildNpcRootRecord(
             ZoneNPC npc, ushort skillsId, ushort manipulatorsId, ushort modifiersId)
         {
             var root = new ClientEntityRootRecord((ushort)npc.Id);

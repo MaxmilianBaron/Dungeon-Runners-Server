@@ -27,13 +27,14 @@ namespace DungeonRunners.Combat
             this = new KnockbackMotion(heading, strength) { _generation = next };
         }
 
-        internal bool TryStartStun()
+        // Stun starts immediately and its two phases overlap by one update.
+        internal bool TryStartStun() => TryStartInterrupt(5 + 10 - 1 - 1);
+
+        internal bool TryStartInterrupt(int ticks)
         {
-            if (BlocksActions) return false;
-            // Stun::start runs the first update immediately. The 5 and 10
-            // update phases overlap by one, leaving 13 behavior updates.
+            if (ticks <= 0 || BlocksActions) return false;
             _generation = unchecked((byte)(_generation + 1));
-            _recovery = 5 + 10 - 1 - 1;
+            _recovery = ticks;
             return true;
         }
 

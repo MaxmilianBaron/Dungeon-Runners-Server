@@ -721,7 +721,9 @@ namespace DungeonRunners.Networking
             if (touchingMonsters)
                 speedModF32 = UnitMover.ApplyPercentModifierF32(speedModF32, touchingMonstersSpeedModF32);
             speedModF32 = Math.Max(speedModF32, GetActiveAttributeModifierValue("MIN_SPEED_MOD") << 8);
-            return UnitMover.CacheSpeedPerFrameF32(SpeedF32, speedModF32, out effectiveSpeedF32);
+            // UnitMover::OnUnitAttributesChanged clears base speed before applying any speed floor.
+            int movementSpeed = GetActiveAttributeModifierValue("IMMOBILE") != 0 ? 0 : SpeedF32;
+            return UnitMover.CacheSpeedPerFrameF32(movementSpeed, speedModF32, out effectiveSpeedF32);
         }
 
         public void AddArmorDefenseRating(int defenseRating)

@@ -1,4 +1,4 @@
-using System.IO.Compression;
+using System.Runtime.CompilerServices;
 using DungeonRunners.Combat;
 using DungeonRunners.Combat.Behavior;
 using DungeonRunners.Data;
@@ -164,6 +164,48 @@ internal static class PlayerSkillCatalog
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field,
         Name = "_pendingMonsterProjectiles")]
     private static extern ref List<PendingMonsterProjectileImpact> Shots(CombatRuntime runtime);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "TryExecuteMonsterTargetActiveSkillEffect")]
+    private static extern bool CastAt(CombatRuntime runtime, Monster monster, CombatTarget target, int distance,
+        string marker, string source, out bool handled, out bool hpShifted, out bool deferred);
+
+    private static void VerifyBansheeBolt()
+    {
+        const string key = "banshee-bolt";
+        var runtime = new CombatRuntime();
+        runtime.GetRoomRuntime(key).Initialize(0xBB26BA63);
+        var state = new PlayerState();
+        state.InitializeStats("Fighter", 7, "avatar.classes.FighterMale");
+        var target = runtime.RegisterPlayer(999, "demo", state, 56687, 50868, -2559, key);
+        var boss = runtime.SpawnMonsterFixed("creatures.fade.banshee.Divine.Boss", 56687, 40628, -2559,
+            zoneName: "dungeon01_level01", encounterDifficultyF32: 0, instanceKey: key);
+        boss.TargetId = target.EntityId;
+        boss.SelectSkill(boss.ActiveSkillInstances.Values.Single(s => s.Path.EndsWith(".CreatureBolt", StringComparison.OrdinalIgnoreCase)));
+        if (!runtime.TryPrepareSelectedSkill(boss, out string reason))
+            throw new InvalidOperationException($"Banshee failed to prepare bolt: {reason}");
+        int fears = 0;
+        runtime.OnPlayerFearResolved += (player, ticks, avoid, bravery) =>
+        {
+            if (player != target || ticks != 151 || !avoid || !bravery)
+                throw new InvalidOperationException($"Unexpected fear target or settings: {player.EntityId}, {ticks}, {avoid}, {bravery}");
+            fears++;
+        };
+        for (int i = 0; i < 32; i++)
+        {
+            state.SetCurrentHPDeferClamp(state.MaxHPWire);
+            if (!CastAt(runtime, boss, target, 10240, "bolt", "test", out bool handled, out _, out bool deferred)
+                || !handled || !deferred)
+                throw new InvalidOperationException("Banshee did not launch a bolt");
+            var shot = Shots(runtime).Single();
+            for (int j = 0; j < 300 && Shots(runtime).Count != 0; j++)
+                runtime.TickMonsterProjectileSubEntity(shot.Sequence, key, (uint)shot.LastUpdateTick + 1);
+            if (Shots(runtime).Count != 0) throw new InvalidOperationException("Bolt exceeded lifetime");
+        }
+        if (fears == 0 || fears == 32)
+            throw new InvalidOperationException($"Expected conditional fear on bolt impact, got {fears} of 32");
+        Console.WriteLine($"PASS BansheeBolt ({fears} fears in 32 impacts)");
+    }
 
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
         Name = "BindMonsterSkillAction")]
@@ -441,6 +483,34 @@ internal static class PlayerSkillCatalog
         Name = "TryApplyMonsterSelfActiveSkillEffect")]
     private static extern bool ApplySelfSkill(CombatRuntime runtime, Monster source, Monster target);
 
+    private static void VerifyCloseFireBolt()
+    {
+        const string room = "dungeon01_level01", key = "dungeon01_level01_inst905";
+        var scene = DungeonMazeSpawner.GenerateSnapshot(room, 0xA140F093, 0xE1AF56ED, key, generatorLevel: 7);
+        var maps = DungeonRunners.Core.PathMapCatalog.Instance;
+        maps.RegisterInstancePathMap(key, scene.PathMap ?? throw new InvalidOperationException("Missing bolt room"));
+        try
+        {
+            var conn = new RRConnection(1, null, null) { RuntimeInstanceKey = key, CurrentZoneName = room };
+            var spell = SpellDatabase.GetSpell("skills.generic.FireBolt");
+            // The mage stands exactly on a tile edge. The casting hand extends beyond it.
+            if (!GameServer.TryResolveSpellProjectileGeometryFixed(conn, key, spell,
+                40960, 152110, 39604, 153726, 43008, 147712, 1706, out var geometry))
+                throw new InvalidOperationException("The tile edge discarded Fire Bolt geometry");
+
+            int x = geometry.ProjectileSourceFixedX + geometry.ProjectileVelocityFixedX;
+            int y = geometry.ProjectileSourceFixedY + geometry.ProjectileVelocityFixedY;
+            int bladeRadius = WeaponUseRuntime.ProjectileCollisionRadiusF32(1792, spell.ProjectileSizeF32);
+            int broodRadius = WeaponUseRuntime.ProjectileCollisionRadiusF32(1280, spell.ProjectileSizeF32);
+            if (!WeaponUseRuntime.TestProjectilePointUnitCollisionFixed(x, y, 43455, 151567, bladeRadius, out long blade)
+                || (WeaponUseRuntime.TestProjectilePointUnitCollisionFixed(x, y, 42312, 152826, broodRadius, out long brood)
+                    && brood <= blade))
+                throw new InvalidOperationException($"Expected Fire Bolt to hit the Blademaster at the first step ({x}, {y})");
+            Console.WriteLine("PASS CloseFireBolt");
+        }
+        finally { maps.UnregisterInstancePathMap(key); }
+    }
+
     private static void VerifyLookoutFear()
     {
         const string room = "dungeon01_level01", key = "dungeon01_level01_inst10029";
@@ -531,6 +601,55 @@ internal static class PlayerSkillCatalog
             maps.UnregisterInstancePathMap(key);
         }
         Console.WriteLine("PASS LookoutFear");
+    }
+
+    private static void VerifyPortalAtWall()
+    {
+        const string key = "dungeon01_level01_inst10012";
+        var scene = DungeonMazeSpawner.GenerateSnapshot("dungeon01_level01", 0x3C81943B, 0, key, generatorLevel: 7);
+        var map = scene.PathMap ?? throw new InvalidOperationException("Missing portal map");
+        if (map.IsWalkableFixed(32219, 203433)
+            || !GameServer.TryPlaceTownPortal(map, 31999, 205983, 44800, out int x, out int y)
+            || !map.IsWalkableFixed(x, y))
+            throw new InvalidOperationException("The saved scroll destination lies outside the walkable passage");
+        if (!GameServer.TryPlaceTownPortal(map, 52568, 226620, 70656, out x, out y)
+            || (x, y) != (50028, 226880))
+            throw new InvalidOperationException($"Unexpected clear passage offset ({x},{y})");
+        Console.WriteLine("PASS PortalAtWall");
+    }
+
+    private static void VerifyBlockedFleeTurn()
+    {
+        const string room = "dungeon01_level01", key = "dungeon01_level01_inst10011";
+        var maps = DungeonRunners.Core.PathMapCatalog.Instance;
+        var scene = DungeonMazeSpawner.GenerateSnapshot(room, 0x94735EF2, 0, key, generatorLevel: 7);
+        maps.RegisterInstancePathMap(key, scene.PathMap ?? throw new InvalidOperationException("Missing passage"));
+        try
+        {
+            var runtime = new CombatRuntime();
+            var unit = new Monster
+            {
+                EntityId = 32923, ZoneName = room, InstanceKey = key, IsAlive = true,
+                PosFixedX = 51199, PosFixedY = 81920, PosFixedZ = 2560, HeadingFixed = 58112,
+                MoveSpeedF32 = 85 << 8, SpeedMod = 100, TurnRateDegrees = 360, TurnBeforeMoving = true,
+                FleeActionActive = true, UnitMoverMovingThisFrame = true,
+                MoveInDirectionHeadingInit = true, MoveInDirectionHeadingFixed = 64768
+            };
+            if (!MoveFleeingMonster(runtime, unit, false) || !unit.FleeTouchingCorner || unit.HeadingFixed != 61184)
+                throw new InvalidOperationException($"Expected blocked step at passage corner, got ({unit.PosFixedX},{unit.PosFixedY}), heading {unit.HeadingFixed}");
+
+            // Flee reverses the heading and selects a new direction on the next update.
+            unit.ChaseHeadingFixed = unit.HeadingFixed = 15104;
+            unit.MoveInDirectionHeadingFixed = 26368;
+            if (!MoveFleeingMonster(runtime, unit, false) || unit.PosFixedX != 50513 || unit.PosFixedY != 82152
+                || unit.HeadingFixed != 18176 || unit.FleeTouchingCorner)
+                throw new InvalidOperationException($"Lost first step after reversal, got ({unit.PosFixedX},{unit.PosFixedY})");
+            Console.WriteLine("PASS BlockedFleeTurn");
+        }
+        finally
+        {
+            maps.UnregisterInstancePathMap(key);
+        }
     }
 
     private static void VerifyFleeMovement()
@@ -979,7 +1098,11 @@ internal static class PlayerSkillCatalog
         Name = "ApplyPendingClientActionInputBatches")]
     private static extern void AdmitActions(GameServer server, uint tick);
 
-    private static void VerifyFireBoltOnSlotRelease()
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "HandleLocalPlayerDeathFromMonster")]
+    private static extern void PlayerDeath(GameServer server, RRConnection conn, Monster monster, CombatPlayer target, uint hpWire);
+
+    private static (GameServer, RRConnection, PlayerState, Action<byte, uint>) CreateFireBoltScenario()
     {
         const string room = "dungeon01_level01_inst1";
         var server = new GameServer();
@@ -1008,6 +1131,43 @@ internal static class PlayerSkillCatalog
             });
             QueueInput(server, conn, [[0x35, 0x03, 0x04, 0x51, session]], tick, session);
         }
+        return (server, conn, state, QueueBolt);
+    }
+
+    private static void VerifyFireBoltAtDeath()
+    {
+        var (server, conn, state, QueueBolt) = CreateFireBoltScenario();
+
+        conn.UsePositionActionMirrored = false;
+        QueueBolt(3, 51341);
+        AdmitActions(server, 51341);
+        if (!Spells(server).TryPeek(out var released) || released.Sequence != 3)
+            throw new InvalidOperationException("Expected a Fire Bolt in preparation");
+        released.Sequence = 2;
+        released.ProjectileSubEntityRegistered = true;
+        Spells(server).Enqueue(released);
+        QueueBolt(4, 51342);
+        AdmitActions(server, 51342);
+        state.TakeQueriedDamage(state.CurrentHPWire);
+        conn.UnitBehaviorId = 0;
+        PlayerDeath(server, conn, null, null, 0);
+        if (!Spells(server).TryDequeue(out var flight) || flight.Sequence != 2 || !Spells(server).IsEmpty
+            || conn.UsePositionActionMirrored || CancelPendingCast(server, conn, 0, "test") != 0)
+            throw new InvalidOperationException("Death must cancel waiting and winding-up casts but preserve projectiles in flight");
+
+        conn.UnitBehaviorId = 1027;
+        uint mana = state.CurrentManaWire;
+        QueueBolt(5, 51348);
+        AdmitActions(server, 51351);
+        if (!Spells(server).IsEmpty || conn.UsePositionActionMirrored || state.CurrentManaWire != mana
+            || CancelPendingCast(server, conn, 0, "test") != 0)
+            throw new InvalidOperationException("A late Fire Bolt after death must not claim a slot, spend mana or launch");
+        Console.WriteLine("PASS FireBoltAtDeath");
+    }
+
+    private static void VerifyFireBoltOnSlotRelease()
+    {
+        var (server, conn, state, QueueBolt) = CreateFireBoltScenario();
 
         QueueBolt(3, 2840);
         AdmitActions(server, 2840);
@@ -1709,43 +1869,6 @@ internal static class PlayerSkillCatalog
         Console.WriteLine("PASS GeneratedStaffSale");
     }
 
-    // Run independently with --catalog <server directory> after extracting Database/data.zip.
-    internal static void Verify(string root)
-    {
-        // Resolving item modifiers may rebuild the cache. Never attach the running world's databases.
-        string source = Path.Combine(Path.GetFullPath(root), "Database");
-        var fixture = Directory.CreateTempSubdirectory("dr-catalog-");
-        try
-        {
-            string database = fixture.CreateSubdirectory("Database").FullName;
-            File.Copy(Path.Combine(source, "authored.db"), Path.Combine(database, "authored.db"));
-            string archive = Path.Combine(source, "data.zip");
-            string cache = Path.Combine(database, "cache.db");
-            if (File.Exists(archive))
-            {
-                using var package = ZipFile.OpenRead(archive);
-                var entry = package.GetEntry("cache.db") ?? throw new InvalidDataException("Missing cache.db");
-                entry.ExtractToFile(cache);
-            }
-            else
-                File.Copy(Path.Combine(source, "cache.db"), cache);
-
-            EngineRuntime.DataPath = fixture.FullName;
-            GameDatabase.Initialize();
-            if (!string.Equals(GameDatabase.RuntimeDbPath, Path.Combine(database, "runtime.db"), StringComparison.OrdinalIgnoreCase)
-                || !string.Equals(GameDatabase.CacheDbPath, cache, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Catalog database must be isolated in the temporary directory");
-            VerifyCatalog();
-        }
-        finally
-        {
-            // The SQLite provider can retain native file handles until finalization on Windows.
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            fixture.Delete(recursive: true);
-        }
-    }
-
     private static void VerifyStaticWorldBlockers()
     {
         var map = DungeonRunners.Utilities.PathMapBuilder.BuildAuthoredStaticWorld("dungeon00_level03_boss")
@@ -1857,12 +1980,39 @@ internal static class PlayerSkillCatalog
         Console.WriteLine("PASS CharacterWrites");
     }
 
-    private static void VerifyCatalog()
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "QueueCommittedWorldChestActivationPackets")]
+    private static extern void CommitChestPackets(GameServer server, RRConnection conn, ushort component, ushort target,
+        byte response, byte session, WorldEntityData chest, bool acknowledged);
+
+    private static void ChestActivationOnce()
     {
-        GCDatabase.Instance.Load();
-        AuthoredGameplayCatalog.LoadAll();
-        SpellDatabase.Initialize();
-        ItemStatDatabase.Instance.Load();
+        var server = new GameServer();
+        foreach (string type in new[] { "terrain.misc.interactives.chest", "terrain.interactives.loot.chest_boss" })
+        foreach (bool approached in new[] { false, true })
+        {
+            var owner = new RRConnection(1, null, null)
+            {
+                IsConnected = true, IsSpawned = true, LoginName = "demo", RuntimeInstanceKey = "forest",
+                Avatar = new DungeonRunners.Data.GCObject { Id = 1201 }, UnitBehaviorId = 1229
+            };
+            CommitChestPackets(server, owner, 1229, 1232, 1, 42, new WorldEntityData { GCType = type }, approached);
+            if (owner.MessageQueue.Count != (approached ? 1 : 2))
+                throw new InvalidOperationException(
+                $"Chest {type} must send one interaction and only acknowledge a new activation");
+        }
+    }
+
+    internal static void Verify()
+    {
+        ChestActivationOnce();
+        Console.WriteLine("PASS ChestActivationOnce");
+        VerifyCloseFireBolt();
+        VerifyBansheeBolt();
+        MonsterCatalog.VerifyMonsterTriggers();
+        MonsterCatalog.VerifyGuardianBurst();
+        MonsterSkillTests.SpeedModifiers();
+        Console.WriteLine("PASS SpeedModifiers");
+        MonsterCatalog.VerifyDarkAngelBolts();
         VerifyCharacterWrites();
         VerifyEquipmentPrice();
         VerifyGuardMelee();
@@ -1874,6 +2024,8 @@ internal static class PlayerSkillCatalog
         VerifyOrokPoisonImpact();
         VerifySearchDuringResize();
         VerifyGeneratedLootCollision();
+        VerifyPortalAtWall();
+        VerifyBlockedFleeTurn();
         VerifyFleeMovement();
         VerifyLookoutFear();
         VerifySuccessiveCharges();
@@ -1892,6 +2044,7 @@ internal static class PlayerSkillCatalog
         VerifyWanderPathRetry();
         VerifyWanderCornering();
         VerifyQueuedPositionCast();
+        VerifyFireBoltAtDeath();
         VerifyFireBoltOnSlotRelease();
         VerifyMeleeDisplacement();
         VerifyBlademasterCharge();

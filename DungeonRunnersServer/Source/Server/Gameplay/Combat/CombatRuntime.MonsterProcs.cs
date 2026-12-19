@@ -152,7 +152,10 @@ namespace DungeonRunners.Combat
 
             if (hasDeath)
             {
-                if (runtime.TargetKind != MonsterProcTargetKind.Self)
+                // An object-targeted death event is anchored to the dying unit
+                // only when the condition explicitly identifies the source.
+                if (runtime.TargetKind != MonsterProcTargetKind.Self &&
+                    !runtime.Conditions.TrueForAll(c => !string.IsNullOrWhiteSpace(c.SourceObjectType)))
                 {
                     reason = "death-proc-target-must-be-self";
                     return false;
@@ -190,7 +193,6 @@ namespace DungeonRunners.Combat
             string sourceObjectType = resolved.GetString("SourceObjectType", null)?.Trim();
             string targetObjectType = resolved.GetString("TargetObjectType", null)?.Trim();
             if (!string.IsNullOrWhiteSpace(effectObjectType)
-                || !string.IsNullOrWhiteSpace(sourceObjectType)
                 || !string.IsNullOrWhiteSpace(targetObjectType))
             {
                 reason = "proc-condition-object-type-filter-unimplemented";
@@ -200,6 +202,12 @@ namespace DungeonRunners.Combat
             if (!TryParseMonsterProcEvent(eventType, out MonsterProcEventKind eventKind))
             {
                 reason = $"unsupported-proc-event:{eventType}";
+                return false;
+            }
+            if (!string.IsNullOrWhiteSpace(sourceObjectType) &&
+                (eventKind != MonsterProcEventKind.Death || GCDatabase.Instance.Resolve(sourceObjectType) == null))
+            {
+                reason = "unsupported-proc-source-object";
                 return false;
             }
             string attackType = resolved.GetString("AttackType", "ANY").Trim().ToUpperInvariant();
@@ -242,6 +250,7 @@ namespace DungeonRunners.Combat
             condition = new MonsterProcConditionRuntime
             {
                 EventKind = eventKind,
+                SourceObjectType = sourceObjectType,
                 AttackType = attackType,
                 DamageTypeId = damageTypeId,
                 ProjectileObjectType = projectileObjectType
@@ -503,7 +512,10 @@ namespace DungeonRunners.Combat
                 if (!PassesMonsterProcChance(monster, proc, source))
                     return false;
                 foreach (MonsterProcConditionRuntime condition in proc.Conditions)
-                    if (condition.EventKind == MonsterProcEventKind.Death && proc.EffectPlan is MonsterTargetEffectNode plan)
+                    if (condition.EventKind == MonsterProcEventKind.Death && proc.EffectPlan is MonsterTargetEffectNode plan
+                        && (string.IsNullOrWhiteSpace(condition.SourceObjectType)
+                            || string.Equals(condition.SourceObjectType, monster.GCType, StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(condition.SourceObjectType, monster.SpawnGCType, StringComparison.OrdinalIgnoreCase)))
                         return ExecuteMonsterDeathProcEffectNode(plan, monster, source ?? "ProcModifier::DoDeathProc");
                 return false;
             }
@@ -616,19 +628,7 @@ namespace DungeonRunners.Combat
             {
                 if (!PassesMonsterTargetEffectChance(sourceMonster, null, plan.EffectPath, plan.ChanceWire))
                     return true;
-                SpawnMonsterFixed(
-                    plan.SpawnUnitPath,
-                    sourceMonster.PosFixedX,
-                    sourceMonster.PosFixedY,
-                    sourceMonster.PosFixedZ,
-                    sourceMonster.HeadingFixed,
-                    sourceMonster.ZoneName,
-                    null,
-                    sourceMonster.DifficultyF32,
-                    null,
-                    sourceMonster.InstanceKey);
-                Debug.LogError($"[MON-SKILL-SPAWN] source={sourceMonster.Name}#{sourceMonster.EntityId} target=self unit={plan.SpawnUnitPath} position=({sourceMonster.PosFixedX},{sourceMonster.PosFixedY},{sourceMonster.PosFixedZ}) sourceFunction=ProcModifier::DoDeathProc@0x0056E460->SpellSpawnEffect::doEffect");
-                return true;
+                return SpawnEffectUnits(plan, sourceMonster, sourceMonster.PosFixedX, sourceMonster.PosFixedY, sourceMonster.PosFixedZ);
             }
             if (!PassesMonsterTargetEffectChance(sourceMonster, null, plan.EffectPath, plan.ChanceWire))
                 return true;

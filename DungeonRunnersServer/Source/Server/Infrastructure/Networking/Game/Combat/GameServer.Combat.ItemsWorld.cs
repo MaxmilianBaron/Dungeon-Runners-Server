@@ -76,24 +76,30 @@ public partial class GameServer
             return gold.ToArray();
         }
 
-        private sealed record PickupPosition(int X, int Y);
+        private sealed record PickupPosition(int X, int Y, ushort Target, byte Response, byte Generation);
+
+        private static PickupPosition CapturePickup(RRConnection conn, int x, int y) =>
+            new(x, y, conn.HasActiveUseTarget && conn.UseTargetMovingActive && conn.UseTargetMovingMoverStarted
+                && !conn.ActiveUseTargetStartedWeaponUse ? conn.ActiveUseTargetId : (ushort)0,
+                conn.ActiveUseTargetResponseId, conn.MovementGeneration);
         private readonly ConditionalWeakTable<byte[], PickupPosition> _pickupPositions = new();
 
         // Activate faces the selected drop even if there is no room in the bag.
         // Capture the position with this response so ID reuse cannot turn the player.
-        private byte[] TrackPickupFacing(byte[] message, int dropX, int dropY)
+        private byte[] TrackPickupFacing(byte[] message, PickupPosition pickup)
         {
             if (message.Length != 0)
-                _pickupPositions.Add(message, new PickupPosition(dropX, dropY));
+                _pickupPositions.Add(message, pickup);
             return message;
         }
 
         internal bool QueueFullInventoryActivation(RRConnection conn, ushort behaviorId, ushort dropId,
             byte responseId, byte sessionId, int dropX, int dropY, Func<RRConnection, LEWriter, bool> writeSynch)
         {
+            var pickup = CapturePickup(conn, dropX, dropY);
             return QueueSimulationComponentUpdate(conn, behaviorId, () =>
                 TrackPickupFacing(BuildActivationResponse(conn, behaviorId, dropId, responseId, sessionId, writeSynch),
-                    dropX, dropY));
+                    pickup));
         }
 
         // Item state belongs to the committed pickup. Each component's HP belongs
@@ -102,6 +108,7 @@ public partial class GameServer
             byte responseId, byte sessionId, bool includeActivation, ushort containerId,
             int dropX, int dropY, byte[] containerUpdate, Func<RRConnection, LEWriter, bool> writeSynch)
         {
+            var pickup = includeActivation ? CapturePickup(conn, dropX, dropY) : null;
             ushort componentId = includeActivation || containerId == 0 ? behaviorId : containerId;
             return QueueSimulationComponentUpdate(conn, componentId, () =>
             {
@@ -131,7 +138,7 @@ public partial class GameServer
                 }
 
                 byte[] message = writer.ToArray();
-                return includeActivation ? TrackPickupFacing(message, dropX, dropY) : message;
+                return includeActivation ? TrackPickupFacing(message, pickup) : message;
             });
         }
 

@@ -229,6 +229,12 @@ namespace DungeonRunners.Networking
 
             IReadOnlyList<uint> committedEntityIds = BlingGnomeRuntime.Instance.CommitPendingSpawns(this, simulationTick, instanceKey, replicateFreshLifecycle: false);
             var sameEpochEntityIds = new HashSet<uint>(committedEntityIds);
+            if (!hadActiveParticipant && successfulPendingCount == 1 && pendingParticipants.Count == 1
+                && pendingParticipants[0] is { IsConnected: true, Avatar: { } avatar } returning
+                && !failedParticipants.Contains(returning)
+                && _soloDungeons.TryGet(GetSoloDungeonInstanceOwnerKey(returning, returning.CurrentZoneName), out uint roomId)
+                && roomId == returning.InstanceId)
+                CombatRuntime.Instance.PrepareSoloRoomSnapshot((uint)avatar.Id, instanceKey);
             QueueRoomEntitySnapshots(pendingParticipants, sameEpochEntityIds);
             QueueRoomEntitySnapshots(activeParticipants, sameEpochEntityIds, includeMonsters: false);
             foreach (RRConnection participant in participants)

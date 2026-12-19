@@ -1132,7 +1132,7 @@ public partial class CombatRuntime
         {
             int speedF32 = monster.MoveSpeedF32 > 0 ? monster.MoveSpeedF32 : Math.Max(0, monster.WalkSpeedF32);
             speedF32 += monster.GetActiveAttributeModifierValue("SPEED") << 8;
-            int modifier = monster.SpeedMod + monster.GetActiveAttributeModifierValue("SPEEDMOD");
+            int modifier = monster.EffectiveSpeedMod;
             return UnitMover.CacheSpeedPerFrame(speedF32, modifier, out effectiveSpeedF32);
         }
 
@@ -1162,7 +1162,7 @@ public partial class CombatRuntime
             AdvanceMonsterSkillCooldown(monster, skill);
             if (!ReferenceEquals(monster.SelectedActiveSkill, skill))
                 return;
-            ApplyMonsterActiveSkillSelection(monster, skill);
+            monster.SelectSkill(skill);
             ProcessMonsterActiveSkillEffect(monster);
             if (IsMonsterActiveSkillOnlyCycle(monster)
                 && (int)_combatTick >= monster.ActiveSkillEffectEndTick)
@@ -1228,27 +1228,17 @@ public partial class CombatRuntime
                     return Behavior.MonsterBehavior2.ActionSlot.None;
             }
 
-            int selfHealthRatioF32 = ResolveHealthRatioF32(monster.CurrentHPWire, monster.MaxHPWire);
+            int selfHealthRatioF32 = MonsterSkillRules.HealthRatio(monster.CurrentHPWire, monster.MaxHPWire);
             for (int skillIndex = 0; skillIndex < monster.ActiveSkills.Count; skillIndex++)
             {
                 MonsterActiveSkillRuntime skill = monster.ActiveSkills[skillIndex];
                 if (skill == null || ReferenceEquals(skill, monster.PrimaryAttackSkill))
                     continue;
-                if (skill.CooldownRemainingTicks != 0 || monster.CurrentManaWire < skill.ManaCostWire)
-                    continue;
-                int spellUse = ResolveMonsterSpellUse(skill.SpellUse);
-                if ((spellUse == 1 && !idleState) || (spellUse == 2 && idleState))
-                    continue;
-                if (skill.DelayBeforeUseTicks != 0)
-                {
-                    skill.DelayBeforeUseTicks--;
-                    continue;
-                }
-                if (selfHealthRatioF32 > skill.SelfHealthPctF32)
+                if (!skill.AdvanceSelection(idleState, monster.CurrentManaWire, selfHealthRatioF32))
                     continue;
 
-                int targetType = ResolveMonsterTargetType(skill.TargetType);
-                if (targetType == 0)
+                var targetType = skill.Target;
+                if (targetType == MonsterSkillTarget.Self)
                 {
                     if (selfHealthRatioF32 > skill.TargetHealthPctF32)
                         continue;
@@ -1256,7 +1246,7 @@ public partial class CombatRuntime
                     skillAction = new Behavior.MonsterBehavior2.SkillActionBinding(skill.Id, monster.EntityId);
                     return Behavior.MonsterBehavior2.ActionSlot.Use;
                 }
-                if (targetType == 1)
+                if (targetType == MonsterSkillTarget.Friend)
                 {
                     List<(Monster Monster, long DistanceSquaredFixed8)> friendCandidates = CollectMonsterActiveSkillFriendCandidates(monster, skill);
                     if (friendCandidates.Count == 0)
@@ -1268,7 +1258,7 @@ public partial class CombatRuntime
                     Debug.LogError($"[MON-SKILL] select {monster.Name}#{monster.EntityId}->{selectedFriend.Name}#{selectedFriend.EntityId} skill={skill.Path} skillIndex={skillIndex} targetIndex={friendSelectedIndex}/{friendCandidates.Count} targetRaw=0x{friendTargetRaw:X8} targetType=FRIEND scanRangeF32={skill.SpellUseRangeF32} useRangeF32={skill.RangeF32} minRangeF32={skill.SpellUseMinimumRangeF32} cooldown={skill.CooldownRemainingTicks}/{skill.CooldownTicks} mana={monster.CurrentManaWire}/{skill.ManaCostWire} sourceFunction=MonsterBehavior2::UpdateSkills@0x0051CDE0->UseTarget::UseTarget@0x00547E00");
                     return Behavior.MonsterBehavior2.ActionSlot.UseTarget;
                 }
-                if (targetType == 6)
+                if (targetType == MonsterSkillTarget.FriendCorpse)
                 {
                     List<(Monster Monster, long DistanceSquaredFixed8)> corpseCandidates = CollectMonsterActiveSkillFriendCorpseCandidates(monster, skill);
                     if (corpseCandidates.Count == 0)
@@ -1277,10 +1267,10 @@ public partial class CombatRuntime
                     int corpseSelectedIndex = (int)(corpseTargetRaw % (uint)corpseCandidates.Count);
                     Monster selectedCorpse = corpseCandidates[corpseSelectedIndex].Monster;
                     skillAction = new Behavior.MonsterBehavior2.SkillActionBinding(skill.Id, selectedCorpse.EntityId);
-                    SkillEffectTracker.RecordMonsterSelection(monster, selectedCorpse, skill, targetType, corpseSelectedIndex, corpseCandidates.Count, corpseTargetRaw, _combatTick);
+                    SkillEffectTracker.RecordMonsterSelection(monster, selectedCorpse, skill, (int)targetType, corpseSelectedIndex, corpseCandidates.Count, corpseTargetRaw, _combatTick);
                     return Behavior.MonsterBehavior2.ActionSlot.UseTarget;
                 }
-                if (targetType != 2)
+                if (targetType != MonsterSkillTarget.Enemy)
                     continue;
 
                 List<(CombatTarget Player, long DistanceSquaredFixed8)> candidates = CollectMonsterActiveSkillEnemyCandidates(monster, skill);

@@ -122,12 +122,13 @@ namespace DungeonRunners.Combat
                 Debug.LogError($"[MON-COWARDICE] target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} result=rejected power={powerLevelF32}/{target.CowardicePowerLevelF32} duration={durationTicks}/{target.CowardiceRemainingTicks} modifier={modifierPath ?? "none"} sourceFunction=Modifiers::addModifierLocal@0x00501770");
                 return true;
             }
-            if (target.FearResist > 0)
+            int fearResist = target.FearResist + target.GetActiveAttributeModifierValue("FEAR_RESIST");
+            if (fearResist > 0)
             {
                 MersenneTwister rng = GetRoomRngForMonster(target);
                 if (rng == null)
                     return false;
-                if (FearEffect.IsResisted(rng, target.EntityId, target.InstanceKey, target.FearResist))
+                if (FearEffect.IsResisted(rng, target.EntityId, target.InstanceKey, fearResist))
                     return true;
             }
             bool continueExistingFlee = target.FleeActionActive;
@@ -248,7 +249,9 @@ namespace DungeonRunners.Combat
                 : ResolveTerrainHeightFixedValue(monster, nextFixedX, nextFixedY, nextFixedZ);
             monster.ChaseHeadingFixed = nextHeadingFixed;
             monster.HeadingFixed = nextHeadingFixed;
-            monster.UnitMoverMovingThisFrame = movingThisFrame && (nextFixedX != curFixedX || nextFixedY != curFixedY);
+            // A wall blocks displacement, but the mover keeps turning in stride.
+            // FleeTouchingCorner selects a new heading on the following tick.
+            monster.UnitMoverMovingThisFrame = movingThisFrame;
             if (emitPositionChanged)
                 OnMonsterPositionChanged?.Invoke(monster);
             Debug.LogError($"[MON-FLEE-MOVE] entity={monster.EntityId} tick={_combatTick} position=({curFixedX},{curFixedY})->({nextFixedX},{nextFixedY}) heading={nextHeadingFixed} desired={monster.MoveInDirectionHeadingFixed} touchingCorner={monster.FleeTouchingCorner} speedF32={speedFixed} sourceFunction=Flee::updateState@0x00526930->UnitMover::MoveInDirection@0x00536080");

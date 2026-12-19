@@ -136,22 +136,14 @@ public partial class CombatRuntime
                 ResolveTargetCombatRadiusFixed(TryGetCombatTarget(ResolveMonsterActionTargetEntityId(monster), out CombatTarget target) ? target : null));
         }
 
-        // SearchForAttack shifts the signed difference, skips only zero and then uses unsigned
-        // division. A Lookout can have a flee range greater than its maximum attack distance.
-        private static uint SearchDistanceSpan(int minimum, int maximum)
-            => unchecked((uint)((maximum - minimum) >> 8));
-
-        private static int SampleSearchDistance(int minimum, int maximum, uint raw)
-        {
-            uint span = SearchDistanceSpan(minimum, maximum);
-            return span == 0 ? minimum : unchecked(minimum + ((int)(raw % span) << 8));
-        }
+        private SearchRange AttackSearchRange(Monster monster) =>
+            new(ResolveMonsterSearchAttackMinFixed(monster), ResolveMonsterSearchAttackMaxFixed(monster));
 
         private uint ResolveMonsterSearchAttackDistanceSpanFixed(Monster monster)
-            => SearchDistanceSpan(ResolveMonsterSearchAttackMinFixed(monster), ResolveMonsterSearchAttackMaxFixed(monster));
+            => AttackSearchRange(monster).Span;
 
         private int ResolveMonsterSearchAttackDistanceFixed(Monster monster, uint raw)
-            => SampleSearchDistance(ResolveMonsterSearchAttackMinFixed(monster), ResolveMonsterSearchAttackMaxFixed(monster), raw);
+            => AttackSearchRange(monster).Sample(raw);
 
         private int ResolveMonsterSearchRetreatMinFixed(Monster monster)
             => monster?.Behavior?.CurrentSearchDistances?.RetreatMin ?? ComputeMonsterSearchRetreatMinFixed(monster);
@@ -179,11 +171,14 @@ public partial class CombatRuntime
                 0x4b00);
         }
 
+        private SearchRange RetreatSearchRange(Monster monster) =>
+            new(ResolveMonsterSearchRetreatMinFixed(monster), ResolveMonsterSearchRetreatMaxFixed(monster));
+
         private uint ResolveMonsterSearchRetreatDistanceSpanFixed(Monster monster)
-            => SearchDistanceSpan(ResolveMonsterSearchRetreatMinFixed(monster), ResolveMonsterSearchRetreatMaxFixed(monster));
+            => RetreatSearchRange(monster).Span;
 
         private int ResolveMonsterSearchRetreatDistanceFixed(Monster monster, uint raw)
-            => SampleSearchDistance(ResolveMonsterSearchRetreatMinFixed(monster), ResolveMonsterSearchRetreatMaxFixed(monster), raw);
+            => RetreatSearchRange(monster).Sample(raw);
 
         private bool TryGetAttackSearchTarget(Monster monster, out CombatTarget target)
         {
@@ -265,16 +260,9 @@ public partial class CombatRuntime
                 TraceMonsterAttackLocationScore(monster, target, candidateFixedX, candidateFixedY, fixedX, fixedY, 0, "endpoint-collision");
                 return 0;
             }
-            int spanFixed = maxFixed - minFixed;
-            int distanceScoreFixed = spanFixed > 0
-                ? (int)(((long)castDistanceFixed << 8) / spanFixed)
-                : 0x100;
             TryPeekMonsterClientVisiblePositionFixed(monster, target.EntityId, out int actorFixedX, out int actorFixedY, out _);
-            long manhattanLong = Math.Abs((long)candidateFixedX - actorFixedX) + Math.Abs((long)candidateFixedY - actorFixedY);
-            int manhattanFixed = manhattanLong > int.MaxValue ? int.MaxValue : (int)manhattanLong;
-            int proximityWeightFixed = 0x1f400 - Math.Min(manhattanFixed, 0x1f300);
-            long scoreFixed = ((long)distanceScoreFixed * proximityWeightFixed) >> 8;
-            int score = scoreFixed > int.MaxValue ? int.MaxValue : (int)Math.Max(0, scoreFixed);
+            int score = new SearchRange(minFixed, maxFixed).Score(castDistanceFixed,
+                candidateFixedX, candidateFixedY, actorFixedX, actorFixedY);
             TraceMonsterAttackLocationScore(monster, target, candidateFixedX, candidateFixedY, fixedX, fixedY, score, "scored");
             return score;
         }
@@ -328,16 +316,9 @@ public partial class CombatRuntime
                 TraceMonsterRetreatLocationScore(monster, target, candidateFixedX, candidateFixedY, fixedX, fixedY, 0, "above-max");
                 return 0;
             }
-            int spanFixed = maxFixed - minFixed;
-            int distanceScoreFixed = spanFixed > 0
-                ? (int)(((long)castDistanceFixed << 8) / spanFixed)
-                : 0x100;
             TryPeekMonsterClientVisiblePositionFixed(monster, target.EntityId, out int actorFixedX, out int actorFixedY, out _);
-            long manhattanLong = Math.Abs((long)candidateFixedX - actorFixedX) + Math.Abs((long)candidateFixedY - actorFixedY);
-            int manhattanFixed = manhattanLong > int.MaxValue ? int.MaxValue : (int)manhattanLong;
-            int proximityWeightFixed = 0x1f400 - Math.Min(manhattanFixed, 0x1f300);
-            long scoreFixed = ((long)distanceScoreFixed * proximityWeightFixed) >> 8;
-            int score = scoreFixed > int.MaxValue ? int.MaxValue : (int)Math.Max(0, scoreFixed);
+            int score = new SearchRange(minFixed, maxFixed).Score(castDistanceFixed,
+                candidateFixedX, candidateFixedY, actorFixedX, actorFixedY);
             if (FindAnyCollidingUnitFixed(monster, target, fixedX, fixedY, false))
                 score = (int)(((long)score << 8) / 0x200);
             TraceMonsterRetreatLocationScore(monster, target, candidateFixedX, candidateFixedY, fixedX, fixedY, score, "scored");
@@ -1039,7 +1020,7 @@ public partial class CombatRuntime
             MonsterActiveSkillRuntime skill = FindMonsterActiveSkillManipulator(monster, binding.ManipulatorId);
             if (skill == null)
                 return false;
-            ApplyMonsterActiveSkillSelection(monster, skill);
+            monster.SelectSkill(skill);
             monster.SelectedActiveSkillTargetEntityId = binding.TargetEntityId;
             monster.UsePrimaryActiveSkillThisAttack = true;
             monster.ActiveSkillUseCommittedThisAttack = false;
@@ -1062,12 +1043,10 @@ public partial class CombatRuntime
                 return false;
             if (!MatchesInstance(monster, target.InstanceKey))
                 return false;
-            if (monster.SilenceAttributeValue > 0
-                || (skill.CooldownRemainingTicks != 0 && !(initialized && skill.InitUseResetsCooldown))
-                || monster.CurrentManaWire < skill.ManaCostWire)
+            if (!skill.CanPayCost(monster, initialized))
                 return false;
-            int targetType = ResolveMonsterTargetType(skill.TargetType);
-            return targetType == 2
+            var targetType = skill.Target;
+            return targetType == MonsterSkillTarget.Enemy
                 && IsMonsterTargetEnemy(monster, target)
                 && (target.Monster == null || (target.Monster.UnitFlags & 0x800u) == 0)
                 && IsMonsterSkillTargetUnitTypeAllowed(skill, target);
@@ -1090,13 +1069,13 @@ public partial class CombatRuntime
                 && target.HasUnitState && MatchesInstance(monster, target.InstanceKey);
         }
 
-        private bool IsMonsterUseTargetEligible(Monster monster, CombatTarget target, int targetType)
+        private bool IsMonsterUseTargetEligible(Monster monster, CombatTarget target, MonsterSkillTarget targetType)
         {
             return targetType switch
             {
-                1 => target.Monster is { IsAlive: true, CurrentHPWire: > 0 } && !IsMonsterTargetEnemy(monster, target),
-                2 => target.IsAlive,
-                6 => IsMonsterFriendCorpseTarget(monster, target.Monster),
+                MonsterSkillTarget.Friend => target.Monster is { IsAlive: true, CurrentHPWire: > 0 } && !IsMonsterTargetEnemy(monster, target),
+                MonsterSkillTarget.Enemy => target.IsAlive,
+                MonsterSkillTarget.FriendCorpse => IsMonsterFriendCorpseTarget(monster, target.Monster),
                 _ => false
             };
         }
@@ -1106,10 +1085,10 @@ public partial class CombatRuntime
             if (!TryGetBoundMonsterUseTarget(monster, out CombatTarget target))
                 return false;
             MonsterActiveSkillRuntime skill = monster.SelectedActiveSkill;
-            return ResolveMonsterTargetType(skill.TargetType) switch
+            return skill.Target switch
             {
-                2 => EvaluateMonsterActiveSkillTargetClearFixed(monster, target, ResolveMonsterSkillTargetClearRangeF32(monster, skill, target)),
-                1 or 6 => IsMonsterFriendActiveSkillTargetClear(monster, target.Monster, skill),
+                MonsterSkillTarget.Enemy => EvaluateMonsterActiveSkillTargetClearFixed(monster, target, ResolveMonsterSkillTargetClearRangeF32(monster, skill, target)),
+                MonsterSkillTarget.Friend or MonsterSkillTarget.FriendCorpse => IsMonsterFriendActiveSkillTargetClear(monster, target.Monster, skill),
                 _ => false,
             };
         }
@@ -1127,13 +1106,12 @@ public partial class CombatRuntime
                     skill.InitUseRangeF32, 0, false, out _, out _, out _))
                     return true;
             }
-            int targetType = ResolveMonsterTargetType(skill.TargetType);
-            bool valid = targetType == 2
+            var targetType = skill.Target;
+            bool valid = targetType == MonsterSkillTarget.Enemy
                 ? TryValidateMonsterActiveSkillTarget(monster, skill, target, initialized)
-                : monster.SilenceAttributeValue <= 0 && monster.CurrentManaWire >= skill.ManaCostWire
-                    && (skill.CooldownRemainingTicks == 0 || (initialized && skill.InitUseResetsCooldown))
+                : skill.CanPayCost(monster, initialized)
                     && IsMonsterUseTargetEligible(monster, target, targetType)
-                    && (targetType != 1 || (target.Monster.UnitFlags & 0x800u) == 0)
+                    && (targetType != MonsterSkillTarget.Friend || (target.Monster.UnitFlags & 0x800u) == 0)
                     && IsMonsterSkillTargetUnitTypeAllowed(skill, target);
             if (!valid)
                 return false;
@@ -1147,14 +1125,7 @@ public partial class CombatRuntime
             }
             if (skill.AddModifierWhileClosing)
             {
-                bool prepared = ResolveMonsterTargetType(skill.TargetType) switch
-                {
-                    1 => CanExecuteMonsterSelfActiveSkillEffect(monster, out _),
-                    2 => CanExecuteMonsterTargetActiveSkillEffect(monster, out _),
-                    6 => CanExecuteMonsterCorpseActiveSkillEffect(monster, out _),
-                    _ => false
-                };
-                if (prepared)
+                if (targetType != MonsterSkillTarget.Self && TryPrepareSelectedSkill(monster, out _))
                     ApplyMonsterActiveSkillCastModifier(monster, true);
             }
             initialized = true;
@@ -1190,7 +1161,7 @@ public partial class CombatRuntime
         {
             if (!TryGetBoundMonsterUseTarget(monster, out CombatTarget target))
                 return;
-            if (ResolveMonsterTargetType(monster.SelectedActiveSkill.TargetType) == 2)
+            if (monster.SelectedActiveSkill.Target == MonsterSkillTarget.Enemy)
                 FaceMonsterAttackTarget(monster, target);
             else
                 FaceMonsterFriendActiveSkillTarget(monster, target.Monster);
@@ -1220,13 +1191,11 @@ public partial class CombatRuntime
             if (monster == null || !monster.IsAlive || monster.SelectedActiveSkill == null)
                 return false;
             MonsterActiveSkillRuntime skill = monster.SelectedActiveSkill;
-            if (ResolveMonsterTargetType(skill.TargetType) != 0
+            if (skill.Target != MonsterSkillTarget.Self
                 || monster.SelectedActiveSkillTargetEntityId != monster.EntityId
-                || skill.CooldownRemainingTicks != 0
-                || monster.CurrentManaWire < skill.ManaCostWire
-                || monster.SilenceAttributeValue > 0)
+                || !skill.CanPayCost(monster, initialized: false))
                 return false;
-            if (!CanExecuteMonsterSelfActiveSkillEffect(monster, out string reason))
+            if (!TryPrepareSelectedSkill(monster, out string reason))
             {
                 Debug.LogError($"[MON-SKILL-USE] {monster.Name}#{monster.EntityId} blocked skill={skill.Path ?? "none"} reason={reason ?? "unsupported-self-effect"} sourceFunction=Use::States@0x005467D0->ActiveSkill::validateUse@0x00538710");
                 return false;
@@ -1246,12 +1215,12 @@ public partial class CombatRuntime
         {
             if (!TryGetBoundMonsterUseTarget(monster, out CombatTarget target))
                 return false;
-            int selectedTargetType = ResolveMonsterTargetType(monster.SelectedActiveSkill.TargetType);
+            var selectedTargetType = monster.SelectedActiveSkill.Target;
             if (!IsMonsterUseTargetEligible(monster, target, selectedTargetType))
                 return false;
-            if (selectedTargetType == 1)
+            if (selectedTargetType == MonsterSkillTarget.Friend)
                 return DoMonsterUseFriendTargetAction(monster, initialized);
-            if (selectedTargetType == 6)
+            if (selectedTargetType == MonsterSkillTarget.FriendCorpse)
                 return DoMonsterUseFriendCorpseTargetAction(monster, initialized);
             if (monster.AttackPending)
             {
@@ -1283,14 +1252,12 @@ public partial class CombatRuntime
                 return false;
             if (monster.ActiveSkillSelfCycle)
                 return monster.ActiveSkillBusyTicksRemaining != 0;
-            if (ResolveMonsterTargetType(skill.TargetType) != 1
-                || monster.SilenceAttributeValue > 0
-                || (skill.CooldownRemainingTicks != 0 && !(initialized && skill.InitUseResetsCooldown))
-                || monster.CurrentManaWire < skill.ManaCostWire
+            if (skill.Target != MonsterSkillTarget.Friend
+                || !skill.CanPayCost(monster, initialized)
                 || !IsMonsterSkillTargetUnitTypeAllowed(skill, target)
                 || !IsMonsterFriendActiveSkillTargetClear(monster, target, skill))
                 return false;
-            if (!CanExecuteMonsterSelfActiveSkillEffect(monster, out string reason))
+            if (!TryPrepareSelectedSkill(monster, out string reason))
             {
                 Debug.LogError($"[MON-SKILL-USE] {monster.Name}#{monster.EntityId} blocked skill={skill.Path ?? "none"} target={target.Name}#{target.EntityId} reason={reason ?? "unsupported-friend-effect"} sourceFunction=UseTarget::States@0x00548370->ActiveSkill::validateUse@0x00538710");
                 return false;
@@ -1315,10 +1282,8 @@ public partial class CombatRuntime
                 return false;
             if (monster.ActiveSkillSelfCycle)
                 return monster.ActiveSkillBusyTicksRemaining != 0;
-            if (ResolveMonsterTargetType(skill.TargetType) != 6
-                || monster.SilenceAttributeValue > 0
-                || (skill.CooldownRemainingTicks != 0 && !(initialized && skill.InitUseResetsCooldown))
-                || monster.CurrentManaWire < skill.ManaCostWire
+            if (skill.Target != MonsterSkillTarget.FriendCorpse
+                || !skill.CanPayCost(monster, initialized)
                 || !IsMonsterSkillTargetUnitTypeAllowed(skill, target)
                 || !IsMonsterFriendActiveSkillTargetClear(monster, target, skill))
                 return false;
@@ -1327,7 +1292,7 @@ public partial class CombatRuntime
                 SkillEffectTracker.RecordRejected("monster", monster.EntityId, skill.Path, target.EntityId, "target-behavior-context-unavailable", _combatTick);
                 return false;
             }
-            if (!CanExecuteMonsterCorpseActiveSkillEffect(monster, out string reason))
+            if (!TryPrepareSelectedSkill(monster, out string reason))
             {
                 SkillEffectTracker.RecordRejected("monster", monster.EntityId, skill.Path, target.EntityId, reason ?? "unsupported-corpse-effect", _combatTick);
                 Debug.LogError($"[MON-SKILL-USE] {monster.Name}#{monster.EntityId} blocked skill={skill.Path ?? "none"} target={target.Name}#{target.EntityId} reason={reason ?? "unsupported-corpse-effect"} sourceFunction=UseTarget::States@0x00548370->ActiveSkill::validateUse@0x00538710");
@@ -1514,7 +1479,7 @@ public partial class CombatRuntime
             int activeSkillTriggerFrames = 0;
             int activeSkillSpeed = 0;
             if (useActiveSkill
-                && (!CanExecuteMonsterTargetActiveSkillEffect(monster, out string activeSkillReason)
+                && (!TryPrepareSelectedSkill(monster, out string activeSkillReason)
                     || !TryResolveMonsterActiveSkillAnimation(monster, monster.SelectedActiveSkill, out activeSkillAnimationFrames, out activeSkillTriggerFrames, out activeSkillSpeed)
                     || !TryResolveMonsterActiveSkillCycle(monster.SelectedActiveSkill, activeSkillAnimationFrames, activeSkillTriggerFrames, activeSkillSpeed, out activeSkillBusyTicks, out activeSkillAnimationTicks, out activeSkillTriggerTicks)))
             {
@@ -1679,6 +1644,12 @@ public partial class CombatRuntime
                 bool pendingWander = monster.Behavior.WanderActionPending;
                 Debug.LogError($"[MON-SPAWN-ACTION] {monster.Name}#{monster.EntityId} tick={_combatTick} phase={monster.Behavior.SpawnPhase} counter={monster.Behavior.SpawnCounter} registerWander={registerWander} pendingWander={pendingWander} sourceFunction=Spawn::update@0x0052F140->Spawn::terminate@0x0052C1C0->Behavior::update@0x005154B0");
             }
+            RegisterPendingWander(monster);
+            UpdateMonsterWorldEntityAnimationSnapshot(monster);
+        }
+
+        private static void RegisterPendingWander(Monster monster)
+        {
             bool promoteWander = monster.Behavior.TryPromotePendingWanderAction();
             if (promoteWander && ShouldRegisterWander(monster.IdleAction, monster.WanderRangeF32) && !WanderSimulator.Instance.IsRegisteredEntity(monster.EntityId))
             {
@@ -1686,7 +1657,6 @@ public partial class CombatRuntime
                 Debug.LogError($"[WANDER-LEASH] {monster.Name}#{monster.EntityId} canWander={canWander} encGroup='{monster.EncounterGroupKey}' source=Unit+0x30c-EncounterObject");
                 WanderSimulator.Instance.RegisterMonster(monster, canWander, false);
             }
-            UpdateMonsterWorldEntityAnimationSnapshot(monster);
         }
 
     }
