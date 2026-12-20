@@ -61,7 +61,7 @@ namespace DungeonRunners.Networking
         private readonly Dictionary<int, List<ushort>> _worldEntityRuntimeOrderByConn = new Dictionary<int, List<ushort>>();
         private readonly Dictionary<int, List<ushort>> _portalEntitiesByConn = new Dictionary<int, List<ushort>>();
         private readonly Dictionary<int, List<ushort>> _checkpointEntitiesByConn = new Dictionary<int, List<ushort>>();
-        private Dictionary<int, List<ZoneNPC>> _adminShopNPCs = new Dictionary<int, List<ZoneNPC>>();
+        private readonly Dictionary<int, (uint ZoneId, List<ZoneNPC> Npcs)> _adminShopNPCs = new();
         private const uint ITEM_OBJECT_LIFETIME_TICKS = 27000;
         private const uint DROPPED_ITEM_DELETE_RETRY_TICKS = 150;
         private readonly Dictionary<ushort, uint> _droppedItemLifetimeTicks = new Dictionary<ushort, uint>();
@@ -1513,31 +1513,41 @@ namespace DungeonRunners.Networking
         private void ClearConnZoneEntities(RRConnection conn)
         {
             if (conn == null) return;
-            if (_portalEntitiesByConn.TryGetValue(conn.ConnId, out var portalIds))
+            if (_portalEntitiesByConn.Remove(conn.ConnId, out var portalIds))
             {
                 foreach (var id in portalIds)
                 {
                     _portalEntities.Remove(id);
                     ReleasePortalEntityId(id);
                 }
-                portalIds.Clear();
             }
-            if (_checkpointEntitiesByConn.TryGetValue(conn.ConnId, out var checkpointIds))
+            if (_checkpointEntitiesByConn.Remove(conn.ConnId, out var checkpointIds))
             {
                 foreach (var id in checkpointIds)
                     _checkpointEntities.Remove(id);
-                checkpointIds.Clear();
             }
-            if (_worldEntityIdsByConn.TryGetValue(conn.ConnId, out Dictionary<int, ushort> worldEntityIds))
+            _worldEntityIdsByConn.Remove(conn.ConnId);
+            if (_worldEntityRuntimeOrderByConn.Remove(conn.ConnId, out List<ushort> worldEntityRuntimeOrder))
             {
-                if (_worldEntityRuntimeOrderByConn.TryGetValue(conn.ConnId, out List<ushort> worldEntityRuntimeOrder))
-                {
-                    foreach (ushort id in worldEntityRuntimeOrder)
-                        WorldEntitySpawner.Instance.RemoveEntity(id);
-                    worldEntityRuntimeOrder.Clear();
-                }
-                worldEntityIds.Clear();
+                foreach (ushort id in worldEntityRuntimeOrder)
+                    WorldEntitySpawner.Instance.RemoveEntity(id);
             }
+            if (_chestsByConnection.Remove(conn.ConnId, out var chests))
+                foreach (ushort id in chests)
+                    _chestEntities.Remove(id);
+            RemoveAdminShopFromZone(conn);
+            lock (_generalEntityIdGate)
+            {
+                ReleaseSnapshotNpcs(conn);
+                conn.ZoneIds.Advance();
+            }
+        }
+
+        private void CloseConnectionEntityIds(RRConnection conn)
+        {
+            ClearConnZoneEntities(conn);
+            lock (_generalEntityIdGate)
+                conn.ZoneIds.Close();
         }
 
         private void SendZoneCheckpoints(RRConnection conn, uint zoneId)
@@ -1563,7 +1573,7 @@ namespace DungeonRunners.Networking
 
             foreach (var checkpoint in checkpoints)
             {
-                ushort checkpointId = (ushort)AllocateGeneralEntityId();
+                ushort checkpointId = (ushort)AllocateZoneEntityId(conn);
                 _checkpointEntities[checkpointId] = checkpoint;
                 if (!_checkpointEntitiesByConn.TryGetValue(conn.ConnId, out var connCheckpointIds))
                 {
@@ -1598,8 +1608,8 @@ namespace DungeonRunners.Networking
 
             foreach (var chest in chests)
             {
-                ushort chestId = (ushort)AllocateGeneralEntityId();
-                ushort behaviorId = (ushort)AllocateGeneralEntityId();
+                ushort chestId = (ushort)AllocateZoneEntityId(conn);
+                ushort behaviorId = (ushort)AllocateZoneEntityId(conn);
 
                 var chestPathMap = DungeonRunners.Core.PathMapCatalog.Instance.GetPathMap(zoneName);
                 int chestFixedX = chest.PosFixedX;
@@ -1611,6 +1621,9 @@ namespace DungeonRunners.Networking
                 }
 
                 _chestEntities[chestId] = chest;
+                if (!_chestsByConnection.TryGetValue(conn.ConnId, out var ids))
+                    _chestsByConnection.Add(conn.ConnId, ids = new List<ushort>());
+                ids.Add(chestId);
 
                 writer.WriteByte(0x01);
                 writer.WriteUInt16(chestId);
@@ -1772,8 +1785,8 @@ namespace DungeonRunners.Networking
                     continue;
                 if (IsWorldEntityActivationConsumed(conn, data))
                     continue;
-                ushort entId = (ushort)AllocateGeneralEntityId();
-                ushort behaviorId = (ushort)AllocateGeneralEntityId();
+                ushort entId = (ushort)AllocateZoneEntityId(conn);
+                ushort behaviorId = (ushort)AllocateZoneEntityId(conn);
                 ent.EntityId = entId;
 
                 WorldEntitySpawner.WriteEntitySpawn(writer, entId, behaviorId, data);
@@ -2116,7 +2129,7 @@ namespace DungeonRunners.Networking
         {
             if (conn == null) return;
             var match = Gameplay.PVPMatchmaking.Instance.GetMatchForPlayer(conn.LoginName);
-            ushort controllerId = (ushort)AllocateGeneralEntityId();
+            ushort controllerId = (ushort)AllocateZoneEntityId(conn);
             var w = new LEWriter();
             w.WriteByte(0x07);
             ClientEntityRootRecord.WriteSnapshot(w, new[] { BuildPvpControllerRootRecord(controllerId, match) });
@@ -3143,16 +3156,16 @@ namespace DungeonRunners.Networking
                     playerObject.Id = character.Id;
 
                     var avatar = GCObjectFactory.LoadCharacterSelectionAvatar(savedChar);
-                    avatar.Id = AllocateGeneralEntityId();
+                    avatar.Id = AllocateZoneEntityId(conn);
 
                     foreach (var child in avatar.Children)
                     {
-                        child.Id = AllocateGeneralEntityId();
+                        child.Id = AllocateZoneEntityId(conn);
                         if (child.Children != null)
                         {
                             foreach (var grandchild in child.Children)
                             {
-                                grandchild.Id = AllocateGeneralEntityId();
+                                grandchild.Id = AllocateZoneEntityId(conn);
                             }
                         }
                     }
@@ -3186,7 +3199,7 @@ namespace DungeonRunners.Networking
                     }
 
                     var procModifierObject = GCObjectFactory.NewProcModifier();
-                    procModifierObject.Id = AllocateGeneralEntityId();
+                    procModifierObject.Id = AllocateZoneEntityId(conn);
                     playerObject.AddChild(procModifierObject);
 
                     playerObject.WriteFullGCObject(writer);
@@ -3859,11 +3872,11 @@ namespace DungeonRunners.Networking
         {
             if (sourceConn == null || sourceConn.ReplicaBehaviorId != 0)
                 return;
-            sourceConn.ReplicaAvatarId = (ushort)AllocateGeneralEntityId();
-            sourceConn.ReplicaBehaviorId = (ushort)AllocateGeneralEntityId();
-            sourceConn.ReplicaManipId = (ushort)AllocateGeneralEntityId();
-            sourceConn.ReplicaModId = (ushort)AllocateGeneralEntityId();
-            sourceConn.ReplicaPlayerId = (ushort)AllocateGeneralEntityId();
+            sourceConn.ReplicaAvatarId = (ushort)AllocateZoneEntityId(sourceConn);
+            sourceConn.ReplicaBehaviorId = (ushort)AllocateZoneEntityId(sourceConn);
+            sourceConn.ReplicaManipId = (ushort)AllocateZoneEntityId(sourceConn);
+            sourceConn.ReplicaModId = (ushort)AllocateZoneEntityId(sourceConn);
+            sourceConn.ReplicaPlayerId = (ushort)AllocateZoneEntityId(sourceConn);
         }
 
         private static string RemoteAvatarResourceKey(string viewerLogin, string sourceLogin)
@@ -4936,6 +4949,9 @@ namespace DungeonRunners.Networking
                     }
                 }
 
+                // Progress above is durable. A return or exception before spawn completes
+                // must never serialize a partially restored backpack or equipment set.
+                conn.IsRestoringCharacter = true;
                 bool isFreshPlayerState = (playerState.Experience == 0 && playerState.Level <= 1);
                 bool useFullHPBaseline = isZoneTransition && (conn.FullHPBaselineOnNextSpawn || conn.RespawnFullHPPending);
                 bool includeSavedCharacterHP = isZoneTransition || (savedChar != null && savedChar.currentHP > 0);
@@ -5112,8 +5128,8 @@ namespace DungeonRunners.Networking
 
                     SetPreferredGeneralEntityId(checked((uint)(conn.ConnId * 500 + 10)));
 
-                    avatar.Id = AllocateGeneralEntityId();
-                    player.Id = AllocateGeneralEntityId();
+                    avatar.Id = AllocateZoneEntityId(conn);
+                    player.Id = AllocateZoneEntityId(conn);
 
                     var freshChar = savedChar;
 
@@ -5169,16 +5185,16 @@ namespace DungeonRunners.Networking
                         foreach (var eqItem in freshEquipItems)
                             ztManipulators.Children.Add(eqItem);
 
-                        ztManipulators.Id = AllocateGeneralEntityId();
+                        ztManipulators.Id = AllocateZoneEntityId(conn);
                         foreach (var child in ztManipulators.Children)
-                            child.Id = AllocateGeneralEntityId();
+                            child.Id = AllocateZoneEntityId(conn);
                         conn.ManipulatorsComponentId = (ushort)ztManipulators.Id;
                         TrackManipulatorsId(spawnConnIdKey, (ushort)ztManipulators.Id);
                     }
                     GCObject ztEquipment = avatar.Children.FirstOrDefault(c => c.GCClass == "avatar.base.Equipment");
                     if (ztEquipment != null)
                     {
-                        ztEquipment.Id = AllocateGeneralEntityId();
+                        ztEquipment.Id = AllocateZoneEntityId(conn);
                         ztEquipment.Children.Clear();
                         foreach (var eqItem in freshEquipItems)
                             ztEquipment.Children.Add(eqItem);
@@ -5187,35 +5203,35 @@ namespace DungeonRunners.Networking
                     GCObject zoneTransitionQuestManager = player.Children.FirstOrDefault(c => c.GCClass == "QuestManager");
                     if (zoneTransitionQuestManager != null)
                     {
-                        zoneTransitionQuestManager.Id = AllocateGeneralEntityId();
+                        zoneTransitionQuestManager.Id = AllocateZoneEntityId(conn);
                         conn.QuestManagerId = (ushort)zoneTransitionQuestManager.Id;
                     }
                     GCObject zoneTransitionDialogManager = player.Children.FirstOrDefault(c => c.GCClass == "DialogManager");
                     if (zoneTransitionDialogManager != null)
                     {
-                        zoneTransitionDialogManager.Id = AllocateGeneralEntityId();
+                        zoneTransitionDialogManager.Id = AllocateZoneEntityId(conn);
                         conn.DialogManagerId = (ushort)zoneTransitionDialogManager.Id;
                     }
                     GCObject zoneTransitionUnitContainer = avatar.Children.FirstOrDefault(c => c.GCClass == "UnitContainer");
                     if (zoneTransitionUnitContainer != null)
                     {
-                        zoneTransitionUnitContainer.Id = AllocateGeneralEntityId();
+                        zoneTransitionUnitContainer.Id = AllocateZoneEntityId(conn);
                         foreach (var child in zoneTransitionUnitContainer.Children)
-                            child.Id = AllocateGeneralEntityId();
+                            child.Id = AllocateZoneEntityId(conn);
                         conn.UnitContainerId = (ushort)zoneTransitionUnitContainer.Id;
                         TrackComponent(spawnConnIdKey, (ushort)zoneTransitionUnitContainer.Id, "UnitContainer");
                     }
                     GCObject ztMod = avatar.Children.FirstOrDefault(c => c.GCClass == "Modifiers");
                     if (ztMod != null)
                     {
-                        ztMod.Id = AllocateGeneralEntityId();
+                        ztMod.Id = AllocateZoneEntityId(conn);
                         conn.ModifiersId = (ushort)ztMod.Id;
                         conn.SentPassiveModifierIds.Clear();
                     }
                     GCObject ztSkills = avatar.Children.FirstOrDefault(c => c.GCClass == "avatar.base.skills");
-                    if (ztSkills != null) ztSkills.Id = AllocateGeneralEntityId();
+                    if (ztSkills != null) ztSkills.Id = AllocateZoneEntityId(conn);
                     GCObject ztUB = avatar.Children.FirstOrDefault(c => c.GCClass == "avatar.base.UnitBehavior");
-                    if (ztUB != null) ztUB.Id = AllocateGeneralEntityId();
+                    if (ztUB != null) ztUB.Id = AllocateZoneEntityId(conn);
 
                     Debug.LogError($"[ZONE-TRANSITION] avatarId={avatar.Id} playerId={player.Id} nextId={PeekGeneralEntityIdCursor()}");
 
@@ -5271,10 +5287,10 @@ namespace DungeonRunners.Networking
 
                     Debug.LogError("[SPAWN-ID] scope=entity state=start");
 
-                    avatar.Id = AllocateGeneralEntityId();
+                    avatar.Id = AllocateZoneEntityId(conn);
                     Debug.LogError($"[OP1] avatarId={avatar.Id}");
 
-                    player.Id = AllocateGeneralEntityId();
+                    player.Id = AllocateZoneEntityId(conn);
                     Debug.LogError($"[OP2] playerId={player.Id}");
 
                     Debug.LogError("[SPAWN-ID] scope=avatar-components state=start");
@@ -5282,11 +5298,11 @@ namespace DungeonRunners.Networking
                     GCObject manipulatorsObject = avatar.Children.FirstOrDefault(c => c.GCClass == "Manipulators");
                     if (manipulatorsObject != null)
                     {
-                        manipulatorsObject.Id = AllocateGeneralEntityId();
+                        manipulatorsObject.Id = AllocateZoneEntityId(conn);
                         Debug.LogError($"[OP4] manipulatorsId={manipulatorsObject.Id}");
                         foreach (var child in manipulatorsObject.Children)
                         {
-                            child.Id = AllocateGeneralEntityId();
+                            child.Id = AllocateZoneEntityId(conn);
                             Debug.LogError($"[OP4] childGcClass='{child.GCClass}' id={child.Id}");
                         }
                     }
@@ -5294,11 +5310,11 @@ namespace DungeonRunners.Networking
                     GCObject equipmentObject = avatar.Children.FirstOrDefault(c => c.GCClass == "avatar.base.Equipment");
                     if (equipmentObject != null)
                     {
-                        equipmentObject.Id = AllocateGeneralEntityId();
+                        equipmentObject.Id = AllocateZoneEntityId(conn);
                         Debug.LogError($"[OP5] equipmentId={equipmentObject.Id}");
                         foreach (var child in equipmentObject.Children)
                         {
-                            child.Id = AllocateGeneralEntityId();
+                            child.Id = AllocateZoneEntityId(conn);
                             Debug.LogError($"[OP5] childGcClass='{child.GCClass}' id={child.Id}");
                         }
                     }
@@ -5317,7 +5333,7 @@ namespace DungeonRunners.Networking
                         };
                         player.AddChild(questManagerObject);
                     }
-                    questManagerObject.Id = AllocateGeneralEntityId();
+                    questManagerObject.Id = AllocateZoneEntityId(conn);
                     Debug.LogError($"[OP6] questManagerId={questManagerObject.Id}");
 
                     GCObject dialogManagerObject = player.Children.FirstOrDefault(c => c.GCClass == "DialogManager");
@@ -5332,17 +5348,17 @@ namespace DungeonRunners.Networking
                         };
                         player.AddChild(dialogManagerObject);
                     }
-                    dialogManagerObject.Id = AllocateGeneralEntityId();
+                    dialogManagerObject.Id = AllocateZoneEntityId(conn);
                     Debug.LogError($"[OP7] dialogManagerId={dialogManagerObject.Id}");
 
                     GCObject unitContainerObject = avatar.Children.FirstOrDefault(c => c.GCClass == "UnitContainer");
                     if (unitContainerObject != null)
                     {
-                        unitContainerObject.Id = AllocateGeneralEntityId();
+                        unitContainerObject.Id = AllocateZoneEntityId(conn);
                         Debug.LogError($"[OP8] unitContainerId={unitContainerObject.Id}");
                         foreach (var child in unitContainerObject.Children)
                         {
-                            child.Id = AllocateGeneralEntityId();
+                            child.Id = AllocateZoneEntityId(conn);
                             Debug.LogError($"[OP8] inventoryGcClass='{child.GCClass}' id={child.Id}");
                         }
                     }
@@ -5350,7 +5366,7 @@ namespace DungeonRunners.Networking
                     GCObject modifiersObject = avatar.Children.FirstOrDefault(c => c.GCClass == "Modifiers");
                     if (modifiersObject != null)
                     {
-                        modifiersObject.Id = AllocateGeneralEntityId();
+                        modifiersObject.Id = AllocateZoneEntityId(conn);
                         conn.ModifiersId = (ushort)modifiersObject.Id;
                         conn.SentPassiveModifierIds.Clear();
                         Debug.LogError($"[OP9] modifiersId={modifiersObject.Id}");
@@ -5369,13 +5385,13 @@ namespace DungeonRunners.Networking
                         };
                         avatar.AddChild(skillsObject);
                     }
-                    skillsObject.Id = AllocateGeneralEntityId();
+                    skillsObject.Id = AllocateZoneEntityId(conn);
                     Debug.LogError($"[OP10] skillsId={skillsObject.Id}");
 
                     GCObject unitBehaviorObject = avatar.Children.FirstOrDefault(c => c.GCClass == "avatar.base.UnitBehavior");
                     if (unitBehaviorObject != null)
                     {
-                        unitBehaviorObject.Id = AllocateGeneralEntityId();
+                        unitBehaviorObject.Id = AllocateZoneEntityId(conn);
                         Debug.LogError($"[OP11] unitBehaviorId={unitBehaviorObject.Id}");
                     }
 
@@ -5846,7 +5862,7 @@ namespace DungeonRunners.Networking
                         GCClass = "QuestManager",
                         DFCClass = "QuestManager",
                         Name = "QuestManager",
-                        Id = AllocateGeneralEntityId()
+                        Id = AllocateZoneEntityId(conn)
                     };
                     player.AddChild(questManager);
                     Debug.LogError("[OP6] component=QuestManager state=created");
@@ -5907,7 +5923,7 @@ namespace DungeonRunners.Networking
                     dialogManager.GCClass = "DialogManager";
                     dialogManager.DFCClass = "DialogManager";
                     dialogManager.Name = "DialogManager";
-                    dialogManager.Id = AllocateGeneralEntityId();
+                    dialogManager.Id = AllocateZoneEntityId(conn);
                     player.AddChild(dialogManager);
                     Debug.LogError("[OP7] component=DialogManager state=created");
                 }
@@ -6202,7 +6218,7 @@ namespace DungeonRunners.Networking
                     skills.GCClass = "avatar.base.skills";
                     skills.DFCClass = "Skills";
                     skills.Name = "Skills";
-                    skills.Id = AllocateGeneralEntityId();
+                    skills.Id = AllocateZoneEntityId(conn);
                     avatar.AddChild(skills);
                     Debug.LogError("[OP10] component=Skills state=created");
                 }
@@ -6604,8 +6620,6 @@ namespace DungeonRunners.Networking
                 if (QuestManager.Instance != null)
                     QuestManager.Instance.SendAvailableQuestUpdateForZone(conn);
 
-                _spawnedAvatarIds[conn.LoginName] = avatar.Id;
-
                 conn.AvatarGcType = avatar.GCClass;
                 conn.ClassName = savedChar.className;
                 conn.PlayerLevel = playerState.Level;
@@ -6616,6 +6630,7 @@ namespace DungeonRunners.Networking
                 conn.ManipulatorsComponentId = (ushort)(manipulators?.Id ?? 0);
                 var modifiersComponent = avatar.Children?.FirstOrDefault(c => c.GCClass == "Modifiers");
                 conn.ModifiersComponentId = (ushort)(modifiersComponent?.Id ?? 0);
+                conn.IsRestoringCharacter = false;
                 conn.IsSpawned = true;
                 conn.LastOutboundHPWire = 0;
                 conn.LastOutboundHPSource = null;
@@ -6891,24 +6906,6 @@ namespace DungeonRunners.Networking
         }
 
 
-
-        private void ReassignEntityIDs(GCObject player)
-        {
-            player.Id = AllocateGeneralEntityId();
-
-            foreach (var child in player.Children)
-            {
-                child.Id = AllocateGeneralEntityId();
-
-                if (child.Children != null)
-                {
-                    foreach (var grandchild in child.Children)
-                    {
-                        grandchild.Id = AllocateGeneralEntityId();
-                    }
-                }
-            }
-        }
 
         private uint GetClientId24(int connId)
         {
@@ -7315,7 +7312,7 @@ namespace DungeonRunners.Networking
                         GCClass = skillGcClass,
                         DFCClass = "ActiveSkill",
                         Name = skillGcClass,
-                        Id = AllocateGeneralEntityId()
+                        Id = AllocateZoneEntityId(conn)
                     };
                     manip.AddChild(newSkill);
                     if (_playerSkillSlots.TryGetValue(connKey, out var slotMap))

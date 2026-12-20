@@ -79,50 +79,6 @@ namespace DungeonRunners.Networking
             }
         }
 
-        private enum PendingMonsterBehaviorKind
-        {
-            AttackStop,
-            Attack,
-            Follow
-        }
-
-        private struct PendingMonsterBehaviorUpdate
-        {
-            public PendingMonsterBehaviorKind Kind;
-            public uint EntityId;
-            public uint BehaviorId;
-            public string InstanceKey;
-            public int ConnId;
-            public uint TargetEntityId;
-            public byte UseFlags;
-            public byte SessionId;
-            public bool UseTargetAction;
-            public uint AdmissionTick;
-            public bool PacketSent;
-            public bool SimulationApplied;
-            public uint SimulationApplyTick;
-            public uint WireSimulationApplyTick;
-            public uint WireOrder;
-            public int WireConnId;
-            public uint WireMessageOrder;
-            public byte BehaviorGenerationAtWire;
-            public DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot BehaviorCurrentAtWire;
-            public DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot BehaviorAlternateAtWire;
-            public DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot BehaviorPendingAtWire;
-            public bool BehaviorInterruptLockedAtWire;
-            public byte BehaviorGenerationAfterApply;
-            public DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot BehaviorCurrentAfterApply;
-            public DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot BehaviorAlternateAfterApply;
-            public DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot BehaviorPendingAfterApply;
-            public bool BehaviorInterruptLockedAfterApply;
-            public uint DirectPlayerWeaponHitTick;
-            public uint DirectPlayerWeaponHitPreviousHPWire;
-            public uint DirectPlayerWeaponHitNewHPWire;
-            public uint PlayerDamageTick;
-            public bool ProximityAttackInput;
-            public uint QueuedTick;
-        }
-
         private struct PendingPlayerUseTargetActionInput
         {
             public int ConnId;
@@ -1997,9 +1953,7 @@ namespace DungeonRunners.Networking
             _pendingPlayerCancelActionInputs.RemoveAll(input => input.ConnId == conn.ConnId);
             lock (_pendingHotbarPassiveAdmissionLock)
                 _pendingHotbarPassiveAdmissions.RemoveAll(admission => admission.ConnId == conn.ConnId);
-            _pendingMonsterBehaviorUpdates.RemoveAll(update =>
-                update.ConnId == conn.ConnId
-                || (avatarEntityId != 0 && update.TargetEntityId == avatarEntityId));
+            _monsterBehaviorSchedule.CancelConnection(conn.ConnId, avatarEntityId);
             conn.UsePositionActionMirrored = false;
             conn.UsePositionActionStoppedFollowClient = false;
             conn.UsePositionActionComponentId = 0;

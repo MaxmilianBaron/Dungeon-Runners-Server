@@ -249,11 +249,9 @@ namespace DungeonRunners.Combat
             target.OnDeadTicksRemaining = 0;
             target.OnDeadDispatched = false;
             _pendingMonsterFinalRemovals.Remove(target.EntityId);
-            _entityUpdateRemovalTicks.Remove(target.EntityId);
-            _entityUpdateRemovalOrder.Remove(target.EntityId);
+            _entityUpdates.CancelRemoval(target.EntityId);
             SetRuntimeMonsterHPWire(target, target.MaxHPWire, false, "SpellRessurectEffect::doEffect");
-            _monsterHPRegenLastTick[target.EntityId] = _combatTick;
-            _monsterManaRegenLastTick[target.EntityId] = _combatTick;
+            target.ResetRegeneration(_combatTick);
             if (target.Ai != null)
             {
                 target.Ai.TargetEntityId = 0;

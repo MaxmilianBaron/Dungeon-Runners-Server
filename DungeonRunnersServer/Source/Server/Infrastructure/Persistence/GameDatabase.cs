@@ -616,7 +616,9 @@ namespace DungeonRunners.Database
 
         private static void CreatePlayerTables()
         {
-            using (var connection = OpenConnection())
+            // SQLite reserves every attached database at BEGIN IMMEDIATE. Migrations
+            // only write runtime.db, even while another process reads the catalogs.
+            using (var connection = OpenConnection(attachCatalogs: false))
             {
                 ExecuteNonQuery(connection, @"CREATE TABLE IF NOT EXISTS accounts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE,

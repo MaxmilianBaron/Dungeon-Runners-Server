@@ -60,7 +60,7 @@ namespace DungeonRunners.Core
             public bool HeightOnly;
             public bool EntityBounds;
             public bool BossGate;
-            public bool BossChest;
+            public bool Chest;
             public int MinFixedX;
             public int MinFixedY;
             public int MinFixedZ;
@@ -83,6 +83,9 @@ namespace DungeonRunners.Core
             public int NativeMaxCellY;
             public int NativeMaxCellZ;
             public readonly List<NativeCollisionCellKey> NativeCellKeys = new List<NativeCollisionCellKey>();
+
+            private string _terrainSource;
+            public string TerrainSource => _terrainSource ??= $"{ObjectPath}@{TileType}[{GridX},{GridY}]";
         }
 
         internal sealed class CollisionCache
@@ -91,8 +94,7 @@ namespace DungeonRunners.Core
             public string InstanceKey;
             public readonly List<CollisionBox> Boxes = new List<CollisionBox>();
             public readonly List<CollisionBox> HeightSurfaces = new List<CollisionBox>();
-            public readonly Dictionary<NativeCollisionCellKey, List<CollisionBox>> NativeHeightCells = new Dictionary<NativeCollisionCellKey, List<CollisionBox>>();
-            public readonly Dictionary<(int X, int Y), (int MinZ, int MaxZ)> NativeHeightColumnRanges = new Dictionary<(int X, int Y), (int MinZ, int MaxZ)>();
+            public readonly Dictionary<(int X, int Y), List<CollisionBox>> HeightColumns = [];
             public readonly Dictionary<NativeCollisionCellKey, List<CollisionBox>> NativeCells = new Dictionary<NativeCollisionCellKey, List<CollisionBox>>();
             public readonly List<CollisionBox> NativeUnbucketedBoxes = new List<CollisionBox>();
             public int NextBoxSourceOrder;
@@ -170,7 +172,7 @@ namespace DungeonRunners.Core
         private const int SpawnPushOutStepFixed = 8 * 0x100;
         private const int SpawnPushOutMaxFixed = 200 * 0x100;
         private const int SpawnPushOutAngleStep = 30;
-        private const int NativeCollisionCellSizeXYFixed = 0x50 * 0x100;
+        internal const int NativeCollisionCellSizeXYFixed = 0x50 * 0x100;
         private const int NativeCollisionCellSizeZFixed = 0x500 * 0x100;
         private const int NativeCollisionSectorCellsXY = 8;
         private const int NativeCollisionSectorSizeXYFixed = NativeCollisionCellSizeXYFixed * NativeCollisionSectorCellsXY;
@@ -455,14 +457,11 @@ namespace DungeonRunners.Core
         {
             heightFixed = referenceFixedZ;
             source = null;
-            if (cache == null || cache.HeightSurfaces.Count == 0)
-                return false;
-
             if (!TryGetTerrainHeightDirectFixed(cache, worldFixedX, worldFixedY, out CollisionBox best, out int bestHeight))
                 return false;
 
             heightFixed = bestHeight;
-            source = $"{best.ObjectPath}@{best.TileType}[{best.GridX},{best.GridY}]";
+            source = best.TerrainSource;
             return true;
         }
 
@@ -473,10 +472,11 @@ namespace DungeonRunners.Core
             if (cache == null || cache.HeightSurfaces.Count == 0)
                 return false;
 
-            List<CollisionBox> queryOrder = BuildNativeHeightSurfaceQueryOrder(cache, worldFixedX, worldFixedY);
-            for (int surfaceIndex = 0; surfaceIndex < queryOrder.Count; surfaceIndex++)
+            int columnX = NativeCollisionPointGlobalCellForFixed(worldFixedX, 0x280, 0x50, NativeCollisionSectorCellsXY);
+            int columnY = NativeCollisionPointGlobalCellForFixed(worldFixedY, 0x280, 0x50, NativeCollisionSectorCellsXY);
+            if (!cache.HeightColumns.TryGetValue((columnX, columnY), out var surfaces)) return false;
+            foreach (var surface in surfaces)
             {
-                CollisionBox surface = queryOrder[surfaceIndex];
                 if (!TryGetSurfaceHeightFixed(surface, worldFixedX, worldFixedY, out int candidateHeight))
                     continue;
 
@@ -492,18 +492,8 @@ namespace DungeonRunners.Core
 
         public bool TryGetTerrainHeightHighestFixed(string zoneName, string instanceKey, int worldFixedX, int worldFixedY, out int heightFixed, out string source)
         {
-            heightFixed = NativeNoHeightFixed;
-            source = null;
-            var cache = GetOrBuildCache(zoneName, instanceKey);
-            if (cache == null || cache.HeightSurfaces.Count == 0)
-                return false;
-
-            if (!TryGetTerrainHeightDirectFixed(cache, worldFixedX, worldFixedY, out CollisionBox best, out int bestHeight))
-                return false;
-
-            heightFixed = bestHeight;
-            source = $"{best.ObjectPath}@{best.TileType}[{best.GridX},{best.GridY}]";
-            return true;
+            return TryGetTerrainHeightFixed(zoneName, instanceKey, worldFixedX, worldFixedY, NativeNoHeightFixed,
+                out heightFixed, out source);
         }
 
         public bool TryGetTerrainHeightWithinToleranceFixed(string zoneName, string instanceKey, int worldFixedX, int worldFixedY, int referenceFixedZ, int toleranceFixed, out int heightFixed, out string source)
@@ -722,7 +712,7 @@ namespace DungeonRunners.Core
                     HeightOnly = authoredHeightOnly,
                     EntityBounds = entityBounds != null,
                     BossGate = entityBounds != null && Gameplay.AuthoredWorldLayout.IsBossGate(placement),
-                    BossChest = entityBounds != null && Gameplay.AuthoredWorldLayout.IsBossChest(placement),
+                    Chest = entityBounds != null && (entityBounds.IsChest || Gameplay.AuthoredWorldLayout.IsBossChest(placement)),
                     MinFixedX = bounds.MinFixedX,
                     MinFixedY = bounds.MinFixedY,
                     MinFixedZ = bounds.MinFixedZ,
@@ -749,7 +739,7 @@ namespace DungeonRunners.Core
 
         private static bool IsRemovedObstacle(CollisionBox box) =>
             (box.BossGate && PathMapCatalog.Instance.HasOpenBossGate(box.InstanceKey))
-            || (box.BossChest && PathMapCatalog.Instance.HasRemovedBossChest(
+            || (box.Chest && PathMapCatalog.Instance.HasRemovedChest(
                 box.InstanceKey, box.PositionFixedX, box.PositionFixedY, box.PositionFixedZ));
 
         private static List<CollisionBox> BuildNativeCollisionQueryOrder(
@@ -818,59 +808,19 @@ namespace DungeonRunners.Core
             return ordered;
         }
 
-        private static List<CollisionBox> BuildNativeHeightSurfaceQueryOrder(CollisionCache cache, int worldFixedX, int worldFixedY)
+        // A box spans the same Z interval in every column. Keep one entry at
+        // its first Z, in source order for ties, exactly as the vertical scan did.
+        internal static void RegisterNativeHeightSurface(CollisionCache cache, CollisionBox surface)
         {
-            var ordered = new List<CollisionBox>();
-            if (cache == null || cache.HeightSurfaces.Count == 0)
-                return ordered;
-
-            int pointCellX = NativeCollisionPointGlobalCellForFixed(worldFixedX, 0x280, 0x50, NativeCollisionSectorCellsXY);
-            int pointCellY = NativeCollisionPointGlobalCellForFixed(worldFixedY, 0x280, 0x50, NativeCollisionSectorCellsXY);
-            if (!TryGetNativeHeightSurfaceZRange(cache, pointCellX, pointCellY, out int minCellZ, out int maxCellZ))
-                return ordered;
-
-            var markedSourceOrders = new HashSet<int>();
-            for (int cellZ = minCellZ; cellZ <= maxCellZ; cellZ++)
+            foreach (var key in surface.NativeCellKeys)
             {
-                var key = new NativeCollisionCellKey(pointCellX, pointCellY, cellZ);
-                if (!cache.NativeHeightCells.TryGetValue(key, out List<CollisionBox> surfaces)) continue;
-                for (int surfaceIndex = 0; surfaceIndex < surfaces.Count; surfaceIndex++)
-                {
-                    CollisionBox surface = surfaces[surfaceIndex];
-                    if (surface == null || markedSourceOrders.Contains(surface.SourceOrder))
-                        continue;
-                    markedSourceOrders.Add(surface.SourceOrder);
-                    ordered.Add(surface);
-                }
-            }
-            return ordered;
-        }
-
-        private static bool TryGetNativeHeightSurfaceZRange(CollisionCache cache, int pointCellX, int pointCellY, out int minCellZ, out int maxCellZ)
-        {
-            minCellZ = int.MaxValue;
-            maxCellZ = int.MinValue;
-            if (cache == null)
-                return false;
-
-            if (!cache.NativeHeightColumnRanges.TryGetValue((pointCellX, pointCellY), out var range)) return false;
-            minCellZ = range.MinZ;
-            maxCellZ = range.MaxZ;
-
-            return minCellZ <= maxCellZ;
-        }
-
-        private static void RegisterNativeHeightSurface(CollisionCache cache, CollisionBox surface)
-        {
-            foreach (NativeCollisionCellKey key in surface.NativeCellKeys)
-            {
-                if (!cache.NativeHeightCells.TryGetValue(key, out List<CollisionBox> surfaces))
-                    cache.NativeHeightCells.Add(key, surfaces = new List<CollisionBox>());
-                surfaces.Add(surface);
+                if (key.Z != surface.NativeMinCellZ) continue;
                 var column = (key.X, key.Y);
-                if (cache.NativeHeightColumnRanges.TryGetValue(column, out var range))
-                    cache.NativeHeightColumnRanges[column] = (Math.Min(range.MinZ, key.Z), Math.Max(range.MaxZ, key.Z));
-                else cache.NativeHeightColumnRanges.Add(column, (key.Z, key.Z));
+                if (!cache.HeightColumns.TryGetValue(column, out var surfaces))
+                    cache.HeightColumns.Add(column, surfaces = []);
+                int index = surfaces.Count;
+                while (index > 0 && surfaces[index - 1].NativeMinCellZ > key.Z) index--;
+                surfaces.Insert(index, surface);
             }
         }
 
@@ -1525,7 +1475,8 @@ namespace DungeonRunners.Core
             return value < 0 ? -value : value;
         }
 
-        private bool TryGetSurfaceHeightFixed(CollisionBox box, int worldFixedX, int worldFixedY, out int heightFixed)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        internal bool TryGetSurfaceHeightFixed(CollisionBox box, int worldFixedX, int worldFixedY, out int heightFixed)
         {
             heightFixed = 0;
             if (box == null)

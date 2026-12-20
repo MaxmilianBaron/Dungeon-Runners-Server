@@ -67,7 +67,7 @@ namespace DungeonRunners.Core
             return true;
         }
 
-        internal bool HasRemovedBossChest(string instanceKey, int x, int y, int z) =>
+        internal bool HasRemovedChest(string instanceKey, int x, int y, int z) =>
             !string.IsNullOrWhiteSpace(instanceKey)
             && _pathMaps.TryGetValue(instanceKey.ToLowerInvariant(), out var map)
             && map.RemovedChests?.Contains((x, y, z)) == true;

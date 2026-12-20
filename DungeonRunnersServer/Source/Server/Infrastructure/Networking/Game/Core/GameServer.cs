@@ -79,12 +79,11 @@ namespace DungeonRunners.Networking
         private readonly Dictionary<string, (ushort AvatarId, uint HPWire, uint ManaWire)> _remoteAvatarResourceState = new Dictionary<string, (ushort, uint, uint)>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<uint, byte> _groupMemberHealthManaState = new Dictionary<uint, byte>();
         private Dictionary<ushort, ChestSpawnData> _chestEntities = new Dictionary<ushort, ChestSpawnData>();
+        private readonly Dictionary<int, List<ushort>> _chestsByConnection = new();
 
         private AdminCommands _adminCommands;
         private const int CLIENT_CONTACT_RANGE_EPSILON_FIXED = 0x10;
         private const int StatPointsPerLevel = 5;
-        private Dictionary<uint, uint> _monsterBehaviorIds = new Dictionary<uint, uint>();
-        private List<PendingMonsterBehaviorUpdate> _pendingMonsterBehaviorUpdates = new List<PendingMonsterBehaviorUpdate>();
         private readonly List<PendingPlayerUseTargetActionInput> _pendingPlayerUseTargetActionInputs = new List<PendingPlayerUseTargetActionInput>();
         private readonly List<PendingPlayerCancelActionInput> _pendingPlayerCancelActionInputs = new List<PendingPlayerCancelActionInput>();
         private readonly List<PendingPlayerUsePositionWeaponActionInput> _pendingPlayerUsePositionWeaponActionInputs = new List<PendingPlayerUsePositionWeaponActionInput>();
@@ -533,7 +532,7 @@ namespace DungeonRunners.Networking
         private bool TryCaptureCharacterSnapshot(RRConnection conn, string reason, SavedCharacter sourceCharacter, SavedCharacter baselineCharacter, out SavedCharacter savedChar, int? positionFixedX = null, int? positionFixedY = null, int? positionFixedZ = null)
         {
             savedChar = null;
-            if (conn == null || _persistenceSaveSuppressedConnections.Contains(conn.ConnId)
+            if (conn == null || conn.IsRestoringCharacter || _persistenceSaveSuppressedConnections.Contains(conn.ConnId)
                 || sourceCharacter == null || baselineCharacter == null || sourceCharacter.id != baselineCharacter.id)
                 return false;
             if (HasPendingDisconnectedCharacterSaveForCharacter(sourceCharacter.id))
@@ -725,7 +724,7 @@ namespace DungeonRunners.Networking
 
         private bool TryCommitCharacterSnapshotForConn(RRConnection conn, SavedCharacter savedChar, string reason)
         {
-            if (conn == null || savedChar == null || string.IsNullOrEmpty(conn.LoginName))
+            if (conn == null || conn.IsRestoringCharacter || savedChar == null || string.IsNullOrEmpty(conn.LoginName))
                 return false;
             if (HasPendingDisconnectedCharacterSaveForCharacter(savedChar.id))
                 return false;
@@ -1114,9 +1113,7 @@ namespace DungeonRunners.Networking
             {
                 if (conn == null || !conn.LoginAdmitted)
                     continue;
-                bool hasSelectedCharacter = conn.CharSqlId != 0
-                    || (!string.IsNullOrWhiteSpace(conn.LoginName) && _activeCharacter.ContainsKey(conn.LoginName));
-                if (!hasSelectedCharacter || HasPendingDisconnectedCharacterSaveForLogin(conn.LoginName))
+                if (!ShouldCaptureDisconnectCharacter(conn) || HasPendingDisconnectedCharacterSaveForLogin(conn.LoginName))
                     continue;
                 if (!TryCaptureDisconnectCharacterSnapshot(conn, out PendingDisconnectedCharacterSave pendingSave)
                     || !EnqueuePendingDisconnectedCharacterSave(pendingSave))
@@ -1935,6 +1932,7 @@ namespace DungeonRunners.Networking
             int baseFixedY = conn.PlayerPosFixedY;
             int baseFixedZ = conn.PlayerPosFixedZ;
             var shopNPCs = new List<ZoneNPC>();
+            _adminShopNPCs[conn.ConnId] = (conn.CurrentZoneId, shopNPCs);
             var roots = new List<ClientEntityRootRecord>();
             var placements = new List<(ZoneNPC Npc, uint HitPoints)>();
             var writer = new LEWriter();
@@ -1945,12 +1943,12 @@ namespace DungeonRunners.Networking
                 string name = gcClass.Split('.')[gcClass.Split('.').Length - 1];
                 int npcFixedX = baseFixedX + n * 40 * UnitMover.Fixed;
                 int npcFixedY = baseFixedY;
-                ushort npcId = (ushort)AllocateGeneralEntityId();
-                ushort behaviorId = (ushort)AllocateGeneralEntityId();
-                ushort skillsId = (ushort)AllocateGeneralEntityId();
-                ushort manipulatorsId = (ushort)AllocateGeneralEntityId();
-                ushort modifiersId = (ushort)AllocateGeneralEntityId();
-                ushort merchantId = (ushort)AllocateGeneralEntityId();
+                ushort npcId = (ushort)AllocateZoneEntityId(conn);
+                ushort behaviorId = (ushort)AllocateZoneEntityId(conn);
+                ushort skillsId = (ushort)AllocateZoneEntityId(conn);
+                ushort manipulatorsId = (ushort)AllocateZoneEntityId(conn);
+                ushort modifiersId = (ushort)AllocateZoneEntityId(conn);
+                ushort merchantId = (ushort)AllocateZoneEntityId(conn);
                 uint npcHPWire = ResolveNpcMaxHealthWire(displayTypes[n]);
                 var npc = new ZoneNPC
                 {
@@ -1984,27 +1982,33 @@ namespace DungeonRunners.Networking
             byte[] adminPacket = writer.ToArray();
             Debug.LogError($"[ADMIN-SHOP] packetBytes={adminPacket.Length}");
             SendToClient(conn, adminPacket);
-            _adminShopNPCs[conn.ConnId] = shopNPCs;
             sendMessage(conn, "[SHOP] vendors=3 state=spawned action=@shop close");
         }
 
         public void DespawnAdminShop(RRConnection conn, Action<RRConnection, string> sendMessage)
         {
-            if (!_adminShopNPCs.TryGetValue(conn.ConnId, out var npcs) || npcs.Count == 0)
+            if (!_adminShopNPCs.TryGetValue(conn.ConnId, out var shop))
                 return;
             var writer = new LEWriter();
             writer.WriteByte(0x07);
-            foreach (var npc in npcs)
+            foreach (var npc in shop.Npcs)
             {
                 writer.WriteByte(0x05);
                 writer.WriteUInt16((ushort)npc.Id);
-                if (TryGetZoneNpcsForConnection(conn, out var zoneList))
-                    zoneList.Remove(npc);
             }
             writer.WriteByte(0x06);
             SendToClient(conn, writer.ToArray());
-            _adminShopNPCs.Remove(conn.ConnId);
+            RemoveAdminShopFromZone(conn);
             sendMessage(conn, "[SHOP] state=despawned");
+        }
+
+        private void RemoveAdminShopFromZone(RRConnection conn)
+        {
+            if (!_adminShopNPCs.Remove(conn.ConnId, out var shop)) return;
+            // The connection may already have the destination zone's identity.
+            if (_zoneNPCs.TryGetValue(shop.ZoneId, out var zone))
+                foreach (var npc in shop.Npcs)
+                    zone.Remove(npc);
         }
         private void SendGroupRemoveUser(RRConnection conn)
         {

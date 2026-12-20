@@ -19,7 +19,10 @@ namespace DungeonRunners.Core
 
         public static bool TryReserve(NetworkEntityIdDomain domain, ushort entityId)
         {
-            return TryReserveBatch(domain, new[] { entityId });
+            if (entityId == 0)
+                return false;
+            lock (Gate)
+                return Reservations.TryAdd(entityId, domain);
         }
 
         public static bool TryReserveBatch(NetworkEntityIdDomain domain, IReadOnlyList<ushort> entityIds)

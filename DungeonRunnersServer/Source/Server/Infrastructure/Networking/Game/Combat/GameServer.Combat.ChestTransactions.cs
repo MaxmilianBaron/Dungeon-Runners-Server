@@ -427,7 +427,8 @@ namespace DungeonRunners.Networking
         {
             // A walking interaction already sent Activate to start the approach.
             if (!acknowledged)
-                QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "CHEST");
+                QueueFacingActivation(conn, componentId, targetEntityId, responseId, sessionId,
+                    chest.PosFixedX, chest.PosFixedY, WritePlayerEntitySynch);
 
             QueueInteractiveActivation(conn, targetEntityId, chest.GCType);
         }

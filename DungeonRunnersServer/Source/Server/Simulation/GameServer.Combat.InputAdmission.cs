@@ -1,124 +1,78 @@
 using System;
 using System.Collections.Generic;
+using DungeonRunners.Combat;
 
 namespace DungeonRunners.Networking
 {
     public partial class GameServer
     {
-        private readonly struct PendingClientActionInputBatch
-        {
-            public readonly RRConnection Connection;
-            public readonly IReadOnlyList<byte[]> Messages;
-            public readonly uint PacketWriterTick;
-            public readonly uint ClientEntityUpdateSerial;
-            public readonly uint AvatarId;
-            public readonly string InstanceKey;
-            public readonly List<(int MessageIndex, ushort ComponentId)> OwnerStuns;
-            public readonly List<(int MessageIndex, ushort ComponentId, byte Generation)> BehaviorCancels;
-            public readonly List<(int MessageIndex, ushort ComponentId, byte[] Message)> OwnerMovement;
-            public readonly List<(int MessageIndex, PendingGroupGotoWarpInput Input)> OwnerWarps;
-            public readonly List<(int MessageIndex, ushort TargetId, bool Approach)> OwnerActivations;
-
-            public int ConnId => Connection.ConnId;
-            public int MessageCount => Messages.Count;
-
-            public PendingClientActionInputBatch(
-                RRConnection conn, IReadOnlyList<byte[]> messages, uint packetWriterTick, uint clientEntityUpdateSerial,
-                List<(int MessageIndex, ushort ComponentId, byte Generation)> behaviorCancels,
-                List<(int MessageIndex, ushort ComponentId, byte[] Message)> ownerMovement,
-                List<(int MessageIndex, PendingGroupGotoWarpInput Input)> ownerWarps,
-                List<(int MessageIndex, ushort TargetId, bool Approach)> ownerActivations,
-                List<(int MessageIndex, ushort ComponentId)> ownerStuns)
-            {
-                Connection = conn;
-                Messages = messages;
-                PacketWriterTick = packetWriterTick;
-                ClientEntityUpdateSerial = clientEntityUpdateSerial;
-                AvatarId = conn.Avatar?.Id ?? 0;
-                InstanceKey = ownerStuns != null || behaviorCancels != null || ownerMovement != null || ownerWarps != null || ownerActivations != null
-                    ? ResolveConnectionInstanceKey(conn)
-                    : null;
-                OwnerStuns = ownerStuns;
-                BehaviorCancels = behaviorCancels;
-                OwnerMovement = ownerMovement;
-                OwnerWarps = ownerWarps;
-                OwnerActivations = ownerActivations;
-            }
-        }
-
-        private readonly Queue<PendingClientActionInputBatch> _pendingClientActionInputBatches = new Queue<PendingClientActionInputBatch>();
-        private PendingClientActionInputBatch? _currentClientActionInputBatch;
-        private int _currentClientActionMessageIndex;
-        private readonly Dictionary<(int ConnId, uint Tick, int Index), uint> _pendingSummonInputMessages = new();
-        private readonly HashSet<uint> _scheduledSummonInputEntities = new();
-
-        private void MarkPendingSummonInitializationsFlushed(RRConnection conn, IReadOnlyList<byte[]> messages, uint tick)
-        {
-            for (int index = 0; index < messages.Count; index++)
-            {
-                byte[] message = messages[index];
-                if (message == null || message.Length < 3 || message[0] != 0x08)
-                    continue;
-                uint entityId = (uint)(message[1] | message[2] << 8);
-                if (Combat.CombatRuntime.Instance.IsSummonInitializationPending(entityId) && _scheduledSummonInputEntities.Add(entityId))
-                    _pendingSummonInputMessages.Add((conn.ConnId, tick, index), entityId);
-            }
-        }
+        private readonly ClientActionInputQueue _clientActionInputs = new();
+        private Action<PendingClientActionInputBatch, uint> _applyClientActionBatch;
 
         private void QueuePendingClientActionInputBatch(RRConnection conn, IReadOnlyList<byte[]> messages, uint packetWriterTick, uint clientEntityUpdateSerial)
         {
             if (conn == null || messages == null || messages.Count == 0)
                 return;
 
-            List<(int MessageIndex, ushort ComponentId)> ownerStuns = null;
-            List<(int MessageIndex, ushort ComponentId, byte Generation)> behaviorCancels = null;
-            List<(int MessageIndex, ushort ComponentId, byte[] Message)> ownerMovement = null;
-            List<(int MessageIndex, PendingGroupGotoWarpInput Input)> ownerWarps = null;
-            List<(int MessageIndex, ushort TargetId, bool Approach)> ownerActivations = null;
+            List<ClientActionInput> actions = null;
+            bool hasOwnerAction = false;
             for (int index = 0; index < messages.Count; index++)
             {
-                byte[] message = messages[index];
-                if (message == null || message.Length < 5 || message[0] != 0x35)
+                if (ReadClientActionInput(conn, messages[index], index) is not { } input)
                     continue;
-                ushort componentId = (ushort)(message[1] | (message[2] << 8));
-                if (componentId == 0 || componentId != conn.UnitBehaviorId)
-                    continue;
-                if (message[3] == 0x03)
-                {
-                    behaviorCancels ??= new List<(int, ushort, byte)>();
-                    behaviorCancels.Add((index, componentId, message[4]));
-                }
-                else if (message[3] == 0x65 && MessageQueue.CountUnitMoverRecords(message, componentId) > 0)
-                {
-                    ownerMovement ??= new List<(int, ushort, byte[])>();
-                    ownerMovement.Add((index, componentId, message));
-                }
-                else if (message[3] == 0x04 && message[4] == 0x0C && message.Length >= 7 && message[5] == 0)
-                {
-                    ownerStuns ??= new List<(int, ushort)>();
-                    ownerStuns.Add((index, componentId));
-                }
-                else if (message[3] == 0x04 && message[4] == 0x11
-                    && _groupGotoWarpMessages.TryGetValue(message, out PendingGroupGotoWarpInput input))
-                {
-                    ownerWarps ??= new List<(int, PendingGroupGotoWarpInput)>();
-                    ownerWarps.Add((index, input));
-                    _groupGotoWarpMessages.Remove(message);
-                }
-                else if (message.Length >= 9 && message[3] == 0x01 && message[5] == 0x06)
-                {
-                    ushort targetId = (ushort)(message[7] | (message[8] << 8));
+
+                (actions ??= new List<ClientActionInput>()).Add(input);
+                hasOwnerAction |= input.Kind != ClientActionInputKind.Summon;
+            }
+
+            _clientActionInputs.Enqueue(new PendingClientActionInputBatch(
+                conn, messages, packetWriterTick, clientEntityUpdateSerial, conn.Avatar?.Id ?? 0,
+                hasOwnerAction ? ResolveConnectionInstanceKey(conn) : null, actions));
+        }
+
+        private ClientActionInput? ReadClientActionInput(RRConnection conn, byte[] message, int index)
+        {
+            if (message == null || message.Length < 3)
+                return null;
+
+            if (message[0] == 0x08)
+            {
+                // Capture the summon in the batch that actually carried its spawn message.
+                uint entityId = (uint)(message[1] | message[2] << 8);
+                if (CombatRuntime.Instance.IsSummonInitializationPending(entityId)
+                    && _clientActionInputs.ScheduleSummon(entityId) is { } summon)
+                    return new ClientActionInput(index, ClientActionInputKind.Summon, Summon: summon);
+
+                return null;
+            }
+
+            if (message.Length < 5 || message[0] != 0x35)
+                return null;
+
+            ushort componentId = (ushort)(message[1] | message[2] << 8);
+            if (componentId == 0 || componentId != conn.UnitBehaviorId)
+                return null;
+
+            switch (message[3])
+            {
+                case 0x03:
+                    return new ClientActionInput(index, ClientActionInputKind.BehaviorCancel, componentId, message[4]);
+                case 0x65 when MessageQueue.CountUnitMoverRecords(message, componentId) > 0:
+                    return new ClientActionInput(index, ClientActionInputKind.Movement, componentId);
+                case 0x04 when message[4] == 0x0C && message.Length >= 7 && message[5] == 0:
+                    return new ClientActionInput(index, ClientActionInputKind.Stun, componentId);
+                case 0x04 when message[4] == 0x11 && _groupGotoWarpMessages.Remove(message, out var warp):
+                    return new ClientActionInput(index, ClientActionInputKind.GroupWarp, Warp: warp);
+                case 0x01 when message.Length >= 9 && message[5] == 0x06:
+                    ushort targetId = (ushort)(message[7] | message[8] << 8);
                     bool approach = conn.UseTargetMovingActive && conn.UseTargetMovingActivate
                         && conn.UseTargetMovingActivateTargetId == targetId;
-                    if (targetId == 0 || (approach && ResolveCanonicalUnitFollowClientViewer(conn) != null))
-                        continue;
-                    ownerActivations ??= new List<(int, ushort, bool)>();
-                    ownerActivations.Add((index, targetId, approach));
-                }
+                    if (targetId != 0 && (!approach || ResolveCanonicalUnitFollowClientViewer(conn) == null))
+                        return new ClientActionInput(index, ClientActionInputKind.Activation, TargetId: targetId, Approach: approach);
+                    break;
             }
-            _pendingClientActionInputBatches.Enqueue(new PendingClientActionInputBatch(
-                conn, messages, packetWriterTick, clientEntityUpdateSerial, behaviorCancels, ownerMovement,
-                ownerWarps, ownerActivations, ownerStuns));
+
+            return null;
         }
 
         private bool IsPendingOwnerInputCurrent(PendingClientActionInputBatch batch)
@@ -149,106 +103,81 @@ namespace DungeonRunners.Networking
 
         private bool IsPendingClientActionMessageSelected(int connId, uint packetWriterTick, int messageIndex)
         {
-            if (!_currentClientActionInputBatch.HasValue)
-                return true;
-            PendingClientActionInputBatch batch = _currentClientActionInputBatch.Value;
-            return batch.ConnId == connId
-                && batch.PacketWriterTick == packetWriterTick
-                && _currentClientActionMessageIndex == messageIndex;
+            return _clientActionInputs.IsSelected(connId, packetWriterTick, messageIndex);
         }
 
         private void ApplyPendingClientActionInputBatches(uint simulationTick)
         {
-            if (_currentClientActionInputBatch.HasValue)
-                throw new InvalidOperationException("Client action input admission cannot be reentered");
-            while (_pendingClientActionInputBatches.TryPeek(out PendingClientActionInputBatch batch)
-                && batch.PacketWriterTick <= simulationTick)
-            {
-                _pendingClientActionInputBatches.Dequeue();
-                _currentClientActionInputBatch = batch;
-                try
-                {
-                    int cancelIndex = 0;
-                    int stunIndex = 0;
-                    int movementIndex = 0;
-                    int warpIndex = 0;
-                    int activationIndex = 0;
-                    for (_currentClientActionMessageIndex = 0; _currentClientActionMessageIndex < batch.MessageCount; _currentClientActionMessageIndex++)
-                    {
-                        if (_pendingSummonInputMessages.Remove((batch.ConnId, batch.PacketWriterTick, _currentClientActionMessageIndex), out uint summonEntityId))
-                        {
-                            _scheduledSummonInputEntities.Remove(summonEntityId);
-                            Combat.CombatRuntime.Instance.AdmitSummonInitialization(summonEntityId, simulationTick);
-                        }
-                        ApplyPendingHeroStatInput(batch.ConnId, batch.PacketWriterTick, _currentClientActionMessageIndex);
-                        byte[] message = batch.Messages[_currentClientActionMessageIndex];
-                        _unitContainer?.ApplyPendingConsumableModifierAdmission(batch.Connection, message, simulationTick, _currentClientActionMessageIndex);
-                        ApplyPendingHotbarPassiveAdmission(batch.Connection, message, simulationTick, _currentClientActionMessageIndex);
-                        _equipment?.ApplyPendingAdmission(batch.Connection, message);
-                        ApplyPendingPlayerUseTargetActionInputs(simulationTick);
-                        ApplyPendingPlayerUsePositionActionInputs(simulationTick);
-                        ApplyPendingSelfCastActionInputs(simulationTick);
-                        ApplyPendingOwnerClientControlInputs(simulationTick);
-                        ApplyPendingPlayerCancelActionInputs(simulationTick);
-                        // Respect the order of the writer batch. A stun can interrupt
-                        // the attack admitted by the preceding message on this tick.
-                        if (batch.OwnerStuns != null && stunIndex < batch.OwnerStuns.Count
-                            && batch.OwnerStuns[stunIndex].MessageIndex == _currentClientActionMessageIndex)
-                        {
-                            var stun = batch.OwnerStuns[stunIndex++];
-                            if (stun.ComponentId == batch.Connection.UnitBehaviorId && IsPendingOwnerInputCurrent(batch))
-                                StartPlayerStun(batch.Connection, simulationTick);
-                        }
-                        if (batch.OwnerWarps != null && warpIndex < batch.OwnerWarps.Count
-                            && batch.OwnerWarps[warpIndex].MessageIndex == _currentClientActionMessageIndex)
-                            AdmitOwnerGroupGotoWarp(batch, batch.OwnerWarps[warpIndex++].Input, simulationTick);
-                        if (batch.BehaviorCancels != null && cancelIndex < batch.BehaviorCancels.Count
-                            && batch.BehaviorCancels[cancelIndex].MessageIndex == _currentClientActionMessageIndex)
-                        {
-                            var cancel = batch.BehaviorCancels[cancelIndex++];
-                            ApplyPendingSelfCastBehaviorCancel(batch, cancel.ComponentId, cancel.Generation);
-                        }
-                        if (batch.OwnerMovement != null && movementIndex < batch.OwnerMovement.Count
-                            && batch.OwnerMovement[movementIndex].MessageIndex == _currentClientActionMessageIndex)
-                        {
-                            var movement = batch.OwnerMovement[movementIndex++];
-                            RRConnection conn = batch.Connection;
-                            if (conn.UnitBehaviorId == movement.ComponentId && IsPendingOwnerInputCurrent(batch))
-                            {
-                                AdmitOwnerAckFollowClientRecords(conn, movement.Message, simulationTick, batch.ClientEntityUpdateSerial);
-                            }
-                        }
-                        if (batch.OwnerActivations != null && activationIndex < batch.OwnerActivations.Count
-                            && batch.OwnerActivations[activationIndex].MessageIndex == _currentClientActionMessageIndex)
-                        {
-                            var activation = batch.OwnerActivations[activationIndex++];
-                            if (!IsPendingOwnerInputCurrent(batch))
-                                continue;
-                            RRConnection conn = batch.Connection;
-                            if (_companionActivations.TryGetValue(message, out var owner))
-                            {
-                                _companionActivations.Remove(message);
-                                if (ReferenceEquals(owner, conn))
-                                    QueuePendingGnomeAction(conn, (ushort)conn.UnitBehaviorId, message[4], message[6], 0, activation.TargetId, activate: true);
-                            }
-                            else if (!activation.Approach)
-                                CompleteImmediateActivation(conn, message);
-                            else if (conn.UseTargetMovingActive && conn.UseTargetMovingActivate
-                                && conn.UseTargetMovingActivateTargetId == activation.TargetId)
-                                AdmitPlayerActivateAction(conn, batch.PacketWriterTick, _currentClientActionMessageIndex, conn.UnitFollowClientReceivedOrdinal);
-                        }
-                    }
-                }
-                finally
-                {
-                    _currentClientActionInputBatch = null;
-                    _currentClientActionMessageIndex = 0;
-                }
-            }
+            _clientActionInputs.Drain(simulationTick, _applyClientActionBatch ??= ApplyPendingClientActionInputBatch);
 
             // A new local action replaces the waiting action before Behavior::update
             // can promote it, even on the first tick with a free action slot.
             PromotePendingPlayerUsePositionBehaviorActions(simulationTick);
+        }
+
+        private void ApplyPendingClientActionInputBatch(PendingClientActionInputBatch batch, uint simulationTick)
+        {
+            RRConnection conn = batch.Connection;
+            int nextActionIndex = 0;
+            int actionCount = batch.Actions?.Count ?? 0;
+            for (int messageIndex = 0; messageIndex < batch.Messages.Count; messageIndex++)
+            {
+                _clientActionInputs.SelectMessage(messageIndex);
+                ClientActionInput action = nextActionIndex < actionCount && batch.Actions[nextActionIndex].MessageIndex == messageIndex
+                    ? batch.Actions[nextActionIndex++]
+                    : default;
+                if (action.Kind == ClientActionInputKind.Summon && _clientActionInputs.TryConsumeSummon(action.Summon))
+                    CombatRuntime.Instance.AdmitSummonInitialization(action.Summon.EntityId, simulationTick);
+
+                ApplyPendingHeroStatInput(batch.ConnId, batch.PacketWriterTick, messageIndex);
+                byte[] message = batch.Messages[messageIndex];
+                _unitContainer?.ApplyPendingConsumableModifierAdmission(conn, message, simulationTick, messageIndex);
+                ApplyPendingHotbarPassiveAdmission(conn, message, simulationTick, messageIndex);
+                _equipment?.ApplyPendingAdmission(conn, message);
+                ApplyPendingPlayerUseTargetActionInputs(simulationTick);
+                ApplyPendingPlayerUsePositionActionInputs(simulationTick);
+                ApplyPendingSelfCastActionInputs(simulationTick);
+                ApplyPendingOwnerClientControlInputs(simulationTick);
+                ApplyPendingPlayerCancelActionInputs(simulationTick);
+
+                // Apply the owner action at its wire position. A later stun can interrupt the preceding attack.
+                switch (action.Kind)
+                {
+                    case ClientActionInputKind.Stun:
+                        if (action.ComponentId == conn.UnitBehaviorId && IsPendingOwnerInputCurrent(batch))
+                            StartPlayerStun(conn, simulationTick);
+                        break;
+                    case ClientActionInputKind.GroupWarp:
+                        AdmitOwnerGroupGotoWarp(batch, action.Warp, simulationTick);
+                        break;
+                    case ClientActionInputKind.BehaviorCancel:
+                        ApplyPendingSelfCastBehaviorCancel(batch, action.ComponentId, action.Generation);
+                        break;
+                    case ClientActionInputKind.Movement:
+                        if (action.ComponentId == conn.UnitBehaviorId && IsPendingOwnerInputCurrent(batch))
+                            AdmitOwnerAckFollowClientRecords(conn, message, simulationTick, batch.ClientEntityUpdateSerial);
+                        break;
+                    case ClientActionInputKind.Activation:
+                        if (IsPendingOwnerInputCurrent(batch))
+                            ApplyOwnerActivation(batch, action, message);
+                        break;
+                }
+            }
+        }
+
+        private void ApplyOwnerActivation(PendingClientActionInputBatch batch, ClientActionInput action, byte[] message)
+        {
+            RRConnection conn = batch.Connection;
+            if (_companionActivations.Remove(message, out var owner))
+            {
+                if (ReferenceEquals(owner, conn))
+                    QueuePendingGnomeAction(conn, (ushort)conn.UnitBehaviorId, message[4], message[6], 0, action.TargetId, activate: true);
+            }
+            else if (!action.Approach)
+                CompleteImmediateActivation(conn, message);
+            else if (conn.UseTargetMovingActive && conn.UseTargetMovingActivate
+                && conn.UseTargetMovingActivateTargetId == action.TargetId)
+                AdmitPlayerActivateAction(conn, batch.PacketWriterTick, action.MessageIndex, conn.UnitFollowClientReceivedOrdinal);
         }
     }
 }

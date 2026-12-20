@@ -615,48 +615,6 @@ public partial class GameServer
             return discardedRecords;
         }
 
-        private void CompleteImmediateActivation(RRConnection conn, byte[] message)
-        {
-            _pickupPositions.TryGetValue(message, out var item);
-            // The item is already collected, but Activate cannot take the mover
-            // until the weapon finishes. Keep only the admitted facing target.
-            if (item != null && conn.HasActiveUseTarget && conn.ActiveUseTargetStartedWeaponUse
-                && item.Generation == conn.MovementGeneration && !conn.Knockback.BlocksActions)
-            {
-                conn.PickupAfterWeapon = (item.X, item.Y, item.Generation);
-                return;
-            }
-            if (item != null && item.Target != 0 && conn.HasActiveUseTarget
-                && conn.ActiveUseTargetId == item.Target && conn.ActiveUseTargetResponseId == item.Response
-                && conn.MovementGeneration == item.Generation && !conn.ActiveUseTargetStartedWeaponUse
-                && conn.UseTargetMovingActive && conn.UseTargetMovingMoverStarted)
-            {
-                ClearUseTargetAndReleaseControl(conn, "Activate::replace-approach",
-                    conn.ActiveUseTargetComponentId, sendClientControlReset: false);
-                RestoreMovementAfterActivation(conn);
-            }
-            CompletePickupMovement(conn, item?.X, item?.Y);
-        }
-
-        private void CompletePickupMovement(RRConnection conn, int? targetX, int? targetY)
-        {
-            // Activate stops FollowClient only when no movement samples remain.
-            // Its response may contain the item removal in the same message.
-            if (conn.OwnerUnitBehaviorMoverMode != UnitMover.FollowClientMode
-                || conn.OwnerAckFollowClientMovementSamples.Count != 0
-                || !conn.UnitFollowClientClientControlEnabled || conn.UseTargetMovingActive)
-                return;
-            int x = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientPosFixedX : conn.PlayerPosFixedX;
-            int y = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientPosFixedY : conn.PlayerPosFixedY;
-            int z = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientPosFixedZ : conn.PlayerPosFixedZ;
-            int heading = conn.HasOwnerAckFollowClientPosition ? conn.OwnerAckFollowClientHeadingFixed : conn.PlayerHeadingFixed;
-            // Activate::States calls FaceTarget immediately after stopping the mover.
-            if (targetX is int tx && targetY is int ty && (tx != x || ty != y))
-                heading = UnitMover.GetDestHeadingFixed(tx - x, ty - y);
-            StopFollowingClientAtCurrentPosition(conn, x, y, z, heading, "Activate::States/StopMoving");
-            RemarryAvatarMovementLanes(conn, "Activate::States", ResolveCanonicalUnitFollowClientViewer(conn) == null);
-        }
-
         private void CompleteInRangeActivationMovement(RRConnection conn, int targetFixedX, int targetFixedY)
         {
             // Activate::States enters state 3 even when no path was needed. StopMoving
@@ -703,12 +661,13 @@ public partial class GameServer
             int fixedY,
             int fixedZ,
             int headingFixed,
-            string sourceFunction)
+            string sourceFunction,
+            bool? retireGeneration = null)
         {
             if (conn == null)
                 return;
             ulong discardedOwnerRecords = GetOwnerAckFollowClientPendingRecords(conn);
-            bool resetGeneration = conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode;
+            bool resetGeneration = retireGeneration ?? (conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode);
             int discardedReflectedRecords = resetGeneration
                 ? ResetOwnerFollowClientGeneration(conn)
                 : ClearReflectedAvatarFollowClientQueueForActionMoveToPoint(conn);
@@ -2331,7 +2290,6 @@ public partial class GameServer
                 "CLIENT-ENTITY-FLUSH"))
             {
                 LogClientEntityAdmissionBlock(conn, messages, _combatTick, clientEntityUpdateSerial);
-                MarkGoldPileSpawnsFlushed(conn, messages);
                 AdmitPeerPlayerActionResponses(conn, messages, _combatTick);
                 MarkPendingPlayerUseTargetActionPacketsFlushed(
                     conn,
@@ -2360,9 +2318,8 @@ public partial class GameServer
                     messages,
                     _combatTick,
                     _combatTick);
-                MarkPendingSummonInitializationsFlushed(conn, messages, _combatTick);
                 MarkPendingHeroStatInputsFlushed(conn, messages, messageRoles, _combatTick);
-                ApplyFlushedAvatarSpawnMessages(conn, messages, messageRoles, _combatTick);
+                ApplyFlushedRoomSpawns(conn, messages, messageRoles, _combatTick);
                 AdmitPeerUnitFollowClientRecords(conn, messages, clientEntityUpdateSerial);
                 QueuePendingClientActionInputBatch(conn, messages, _combatTick, clientEntityUpdateSerial);
                 BlingGnomeRuntime.Instance.MarkUnSpawnPacketsFlushed(conn, messages, _combatTick);

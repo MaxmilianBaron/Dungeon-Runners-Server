@@ -374,11 +374,11 @@ public partial class CombatRuntime
         public DamageResult ApplyDamage(uint attackerId, uint defenderId, int damageAmount)
         {
             var monster = GetMonster(defenderId);
-            uint damageWire = (uint)Math.Max(1, damageAmount) * 256u;
+            uint damageWire = (uint)Math.Min((ulong)Math.Max(1, damageAmount) * 256, uint.MaxValue);
             bool applied = ApplyPlayerDamageToMonsterWire(monster, damageWire, "ApplyDamage", out uint oldHPWire, out uint newHPWire, out bool died, sourceEntityId: attackerId);
             if (!applied)
                 return new DamageResult { Success = false };
-            int appliedDamage = (int)(((oldHPWire > newHPWire ? oldHPWire - newHPWire : 0u) + 255u) / 256u);
+            int appliedDamage = (int)((HealthWire.Lost(oldHPWire, newHPWire) + 255UL) / 256u);
 
             return new DamageResult
             {

@@ -126,7 +126,7 @@ namespace DungeonRunners.Utilities
             int blockedCellsTotal = 0;
             List<(AuthoredEntityCollision bounds, int x, int y, int z, int heading)> doors = null;
             var nativeCollisionPlacements = new List<NativeCollisionPlacement>();
-            var nativeCollisionObjects = new Dictionary<string, HybridCollisionObject>(StringComparer.OrdinalIgnoreCase);
+            var geometry = new PlacementGeometryCache();
 
             foreach (var cell in cells)
                 MarkMazeFootprintFixed(cell, inMazeFootprint, gridW, gridH, minFixedX, minFixedY);
@@ -141,14 +141,21 @@ namespace DungeonRunners.Utilities
                 {
                     if (AuthoredEntityCollision.TryResolve(placement.Definition, out var entityBounds))
                     {
+                        // ApplyGeneratedLootBlockers owns these cells. A permanent cut here
+                        // would survive the removal of the chest from the instance.
+                        if (!staticWorld && entityBounds.IsChest)
+                        {
+                            placementsProcessed++;
+                            continue;
+                        }
                         if (!staticWorld && AuthoredWorldLayout.IsKindOf(placement.Definition, "Door"))
-                    {
-                        (doors ??= new()).Add((entityBounds, cell.WorldOriginFixedX + placement.XFixed,
-                            cell.WorldOriginFixedY + placement.YFixed, placement.ZFixed, placement.HeadingFixed));
-                        placementsProcessed++;
-                        continue;
-                    }
-                    int heading = NativeZRotateTableIndex(placement.HeadingFixed);
+                        {
+                            (doors ??= new()).Add((entityBounds, cell.WorldOriginFixedX + placement.XFixed,
+                                cell.WorldOriginFixedY + placement.YFixed, placement.ZFixed, placement.HeadingFixed));
+                            placementsProcessed++;
+                            continue;
+                        }
+                        int heading = NativeZRotateTableIndex(placement.HeadingFixed);
                         nativeCollisionPlacements.Add(new NativeCollisionPlacement
                         {
                             EntityBounds = entityBounds,
@@ -162,7 +169,7 @@ namespace DungeonRunners.Utilities
                         placementsProcessed++;
                         continue;
                     }
-                    if (!TryResolvePlacementCobj(placement.ExtendsPath, out string collisionObjectName, out CobjData cobj, out bool collisionDeclared))
+                    if (!geometry.TryResolve(placement.ExtendsPath, out var shape, out bool collisionDeclared))
                     {
                         placementsSkippedNoCobj++;
                         if (collisionDeclared)
@@ -172,17 +179,12 @@ namespace DungeonRunners.Utilities
 
                     NativeCollisionPlacement nativeCollisionPlacement = null;
                     bool hasNativeCollision = !IsTerrainHeightSurfacePath(placement.ExtendsPath)
-                        && TryCreateNativeCollisionPlacement(
-                            collisionObjectName,
-                            placement,
-                            cell,
-                            nativeCollisionObjects,
-                            out nativeCollisionPlacement);
+                        && TryCreateNativeCollisionPlacement(shape.Native, placement, cell, out nativeCollisionPlacement);
 
                     placementsProcessed++;
                     if (useSampleHeights || !hasNativeCollision)
                         blockedCellsTotal += ApplyCobjToBlockedGrid(
-                            cobj, placement, cell, !hasNativeCollision, useSampleHeights,
+                            shape.Grid, placement, cell, !hasNativeCollision, useSampleHeights,
                             blocked, heightGridFixed, heightKnown,
                             gridW, gridH, minFixedX, minFixedY);
 
@@ -191,16 +193,7 @@ namespace DungeonRunners.Utilities
                 }
             }
 
-            MaterializeWorldCollisionHeights(
-                collisionCache,
-                minFixedX,
-                minFixedY,
-                seedFixedZ,
-                gridW,
-                gridH,
-                inMazeFootprint,
-                heightGridFixed,
-                heightKnown);
+            RasterizeTerrain(collisionCache, minFixedX, minFixedY, inMazeFootprint, heightGridFixed, heightKnown, true);
 
             MaterializeNativeSeedHeight(
                 seedFixedX,
@@ -397,44 +390,11 @@ namespace DungeonRunners.Utilities
             return blockedHere;
         }
 
-        private static bool TryResolvePlacementCobj(string extendsPath, out string collisionObjectName, out CobjData cobj, out bool collisionDeclared)
-        {
-            collisionObjectName = null;
-            cobj = null;
-            collisionDeclared = false;
-            if (string.IsNullOrWhiteSpace(extendsPath))
-                return false;
-
-            DungeonRunners.Data.GCNode node = DungeonRunners.Data.GCDatabase.Instance.ResolveWithInheritance(extendsPath);
-            DungeonRunners.Data.GCNode description = node?.GetChild("Description");
-            if (description == null || !description.HasProperty("CollisionObject"))
-                return false;
-            collisionDeclared = true;
-            collisionObjectName = description.GetString("CollisionObject");
-            if (string.IsNullOrWhiteSpace(collisionObjectName))
-                return false;
-            if (!DungeonRunners.Data.AuthoredSnapshotCatalog.Instance.TryLoadBinaryPayload(4, collisionObjectName, out byte[] bytes, out _))
-                return false;
-            cobj = CobjParser.Parse(bytes);
-            return true;
-        }
-
         private static bool TryCreateNativeCollisionPlacement(
-            string collisionObjectName,
-            TilePlacement placement,
-            MazeGenerator.MazeCell cell,
-            Dictionary<string, HybridCollisionObject> collisionObjects,
+            HybridCollisionObject collision, TilePlacement placement, MazeGenerator.MazeCell cell,
             out NativeCollisionPlacement nativePlacement)
         {
             nativePlacement = null;
-            if (string.IsNullOrWhiteSpace(collisionObjectName))
-                return false;
-
-            if (!collisionObjects.TryGetValue(collisionObjectName, out HybridCollisionObject collision))
-            {
-                HybridCollisionObject.TryLoadFromAuthoredData(collisionObjectName, out collision, out _);
-                collisionObjects[collisionObjectName] = collision;
-            }
             if (collision == null || collision.RangeCount == 0 || collision.BlockCellSize <= 0
                 || collision.BlockGridX <= 0 || collision.BlockGridY <= 0)
                 return false;
@@ -566,42 +526,6 @@ namespace DungeonRunners.Utilities
                 return false;
             string normalized = path.Replace('\\', '.').Replace('/', '.');
             return normalized.IndexOf(".floor.", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        private static void MaterializeWorldCollisionHeights(
-            WorldCollision.CollisionCache collisionCache,
-            int minFixedX,
-            int minFixedY,
-            int referenceFixedZ,
-            int gridW,
-            int gridH,
-            bool[,] inMazeFootprint,
-            int[,] heightGridFixed,
-            bool[,] heightKnown)
-        {
-            for (int gx = 0; gx < gridW; gx++)
-            {
-                for (int gy = 0; gy < gridH; gy++)
-                {
-                    if (!inMazeFootprint[gx, gy])
-                        continue;
-
-                    int worldFixedX = minFixedX + gx * NodeResolutionFixed + NativeNodeCenterOffsetFixed;
-                    int worldFixedY = minFixedY + gy * NodeResolutionFixed + NativeNodeCenterOffsetFixed;
-                    int reference = heightKnown[gx, gy] ? heightGridFixed[gx, gy] : referenceFixedZ;
-                    if (!WorldCollision.Instance.TryGetTerrainHeightFixed(
-                            collisionCache,
-                            worldFixedX,
-                            worldFixedY,
-                            reference,
-                            out int heightFixed,
-                            out _))
-                        continue;
-
-                    heightGridFixed[gx, gy] = heightFixed;
-                    heightKnown[gx, gy] = true;
-                }
-            }
         }
 
         private static void MaterializeNativeSeedHeight(

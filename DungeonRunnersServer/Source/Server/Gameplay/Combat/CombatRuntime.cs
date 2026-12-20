@@ -11,39 +11,6 @@ using System.IO;
 using System.Text;
 namespace DungeonRunners.Combat
 {
-    public enum ClientSubEntityKind : byte
-    {
-        PlayerWeaponProjectile = 1,
-        PlayerSpellProjectile = 2,
-        MonsterProjectile = 3,
-        PlayerSpellChainProjectile = 4,
-        MonsterSpellChainProjectile = 5,
-        PlayerPvpWeaponProjectile = 6
-    }
-
-    public readonly struct ClientSubEntityEntry
-    {
-        public readonly long Order;
-        public readonly ClientSubEntityKind Kind;
-        public readonly long LocalId;
-        public readonly string InstanceKey;
-        private readonly Action<long> _removeRuntime;
-
-        public ClientSubEntityEntry(long order, ClientSubEntityKind kind, long localId, string instanceKey, Action<long> removeRuntime)
-        {
-            Order = order;
-            Kind = kind;
-            LocalId = localId;
-            InstanceKey = instanceKey;
-            _removeRuntime = removeRuntime;
-        }
-
-        public void RemoveRuntime()
-        {
-            _removeRuntime(LocalId);
-        }
-    }
-
     public enum ProjectileUnitFinderMode
     {
         RepeatEnemies,
@@ -57,19 +24,11 @@ namespace DungeonRunners.Combat
 
         private Dictionary<uint, Monster> _activeMonsters = new Dictionary<uint, Monster>();
         private Dictionary<uint, CombatPlayer> _players = new Dictionary<uint, CombatPlayer>();
-        private readonly List<uint> _entityOrder = new List<uint>();
-        private readonly HashSet<uint> _entityOrderSet = new HashSet<uint>();
-        private readonly Dictionary<uint, uint> _entityUpdateAdmissionTicks = new Dictionary<uint, uint>();
-        private readonly Dictionary<uint, uint> _entityUpdateRemovalTicks = new Dictionary<uint, uint>();
-        private readonly List<uint> _entityUpdateRemovalOrder = new List<uint>();
+        private readonly EntityUpdateOrder _entityUpdates = new EntityUpdateOrder();
         private readonly HashSet<uint> _pendingMonsterFinalRemovals = new HashSet<uint>();
         private readonly Dictionary<uint, string> _itemObjectInstanceKeys = new Dictionary<uint, string>();
         private readonly Dictionary<uint, string> _encounterObjectInstanceKeys = new Dictionary<uint, string>();
         private HashSet<uint> _monsterRuntimeDamageCommitted = new HashSet<uint>();
-        private Dictionary<uint, uint> _monsterHPRegenLastTick = new Dictionary<uint, uint>();
-        private Dictionary<uint, ushort> _monsterHPRegenCooldownTicks = new Dictionary<uint, ushort>();
-        private Dictionary<uint, uint> _monsterManaRegenLastTick = new Dictionary<uint, uint>();
-        private Dictionary<uint, ushort> _monsterManaRegenCooldownTicks = new Dictionary<uint, ushort>();
         private Dictionary<uint, string> _monsterStateTraceSignatures = new Dictionary<uint, string>();
         private readonly Dictionary<string, EncounterRuntime> _encounterRuntimes = new Dictionary<string, EncounterRuntime>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _encounterRuntimeOrder = new List<string>();
@@ -88,8 +47,7 @@ namespace DungeonRunners.Combat
         private Dictionary<uint, uint> _monsterFarTargetActionLogTick = new Dictionary<uint, uint>();
         private readonly List<PendingMonsterProjectileImpact> _pendingMonsterProjectiles = new List<PendingMonsterProjectileImpact>();
         private long _nextMonsterProjectileSequence;
-        private long _nextClientSubEntityOrder;
-        private readonly List<ClientSubEntityEntry> _clientSubEntityOrder = new List<ClientSubEntityEntry>();
+        private readonly ClientSubEntityOrder _clientSubEntities = new ClientSubEntityOrder();
         private readonly List<MoveToPointPathQueue> _moveToPointPathQueues = new List<MoveToPointPathQueue>();
         private bool _advancingMonsterModifiers;
         private uint _combatTick => SimulationClock.SimulationTick;
@@ -100,8 +58,6 @@ namespace DungeonRunners.Combat
         private uint _lastCompletedSubEntityUpdateTick;
         private const int KNOCKDOWN_STATE_MESSAGE_TICKS = 11;
         private const ushort CLIENT_DAMAGE_REGEN_COOLDOWN_TICKS = 300;
-        private const int CLIENT_UNIT_REGEN_DIVISOR = 3000;
-        private const int CLIENT_PERCENT_SCALE = 100;
         private const int CLIENT_TICKS_PER_SECOND = 30;
         private const int CLIENT_CONTACT_RANGE_EPSILON_FIXED = 0x10;
         private const int CLIENT_DEFAULT_UNIT_COLLISION_BAND = 1;
@@ -385,65 +341,24 @@ namespace DungeonRunners.Combat
 
         public void GetMonsterRegenCooldownTicks(uint entityId, out ushort health, out ushort mana)
         {
-            _monsterHPRegenCooldownTicks.TryGetValue(entityId, out health);
-            _monsterManaRegenCooldownTicks.TryGetValue(entityId, out mana);
+            _activeMonsters.TryGetValue(entityId, out var monster);
+            health = monster?.HealthCooldown ?? 0;
+            mana = monster?.ManaCooldown ?? 0;
         }
 
         public long RegisterClientSubEntity(ClientSubEntityKind kind, long localId, string instanceKey, Action<long> removeRuntime)
         {
-            if (localId <= 0) return 0;
-            if (removeRuntime == null) throw new ArgumentNullException(nameof(removeRuntime));
-            string normalizedInstanceKey = RoomRuntime.NormalizeInstanceKey(instanceKey);
-            int existingIndex = _clientSubEntityOrder.FindIndex(entry =>
-                entry.Kind == kind
-                && entry.LocalId == localId
-                && string.Equals(entry.InstanceKey, normalizedInstanceKey, StringComparison.OrdinalIgnoreCase));
-            if (existingIndex >= 0)
-                return _clientSubEntityOrder[existingIndex].Order;
-            long order = ++_nextClientSubEntityOrder;
-            _clientSubEntityOrder.Insert(0, new ClientSubEntityEntry(order, kind, localId, normalizedInstanceKey, removeRuntime));
-            return order;
+            return _clientSubEntities.Register(kind, localId, instanceKey, removeRuntime);
         }
 
         public void RemoveClientSubEntity(ClientSubEntityKind kind, long localId, string instanceKey)
         {
-            string normalizedInstanceKey = RoomRuntime.NormalizeInstanceKey(instanceKey);
-            _clientSubEntityOrder.RemoveAll(entry =>
-                entry.Kind == kind
-                && entry.LocalId == localId
-                && string.Equals(entry.InstanceKey, normalizedInstanceKey, StringComparison.OrdinalIgnoreCase));
+            _clientSubEntities.Remove(kind, localId, instanceKey);
         }
 
         public List<ClientSubEntityEntry> GetClientSubEntityOrderSnapshot()
         {
-            return new List<ClientSubEntityEntry>(_clientSubEntityOrder);
-        }
-
-        private int ClearClientSubEntitiesForInstance(string instanceKey)
-        {
-            string normalizedInstanceKey = RoomRuntime.NormalizeInstanceKey(instanceKey);
-            int removed = 0;
-            foreach (ClientSubEntityEntry entry in GetClientSubEntityOrderSnapshot())
-            {
-                if (!string.Equals(entry.InstanceKey, normalizedInstanceKey, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                entry.RemoveRuntime();
-                RemoveClientSubEntity(entry.Kind, entry.LocalId, entry.InstanceKey);
-                removed++;
-            }
-            return removed;
-        }
-
-        private int ClearAllClientSubEntities()
-        {
-            int removed = 0;
-            foreach (ClientSubEntityEntry entry in GetClientSubEntityOrderSnapshot())
-            {
-                entry.RemoveRuntime();
-                RemoveClientSubEntity(entry.Kind, entry.LocalId, entry.InstanceKey);
-                removed++;
-            }
-            return removed;
+            return _clientSubEntities.Snapshot();
         }
 
         private uint PreviousSimulationTick()
@@ -713,27 +628,12 @@ namespace DungeonRunners.Combat
 
         private void RegisterEntityOrder(uint entityId, uint admissionTick = 0)
         {
-            if (entityId == 0)
-                return;
-            if (_entityOrderSet.Contains(entityId))
-            {
-                if (_entityUpdateAdmissionTicks.TryGetValue(entityId, out uint existingAdmissionTick) && admissionTick < existingAdmissionTick)
-                    _entityUpdateAdmissionTicks[entityId] = admissionTick;
-                return;
-            }
-            _entityOrderSet.Add(entityId);
-            _entityOrder.Add(entityId);
-            _entityUpdateAdmissionTicks[entityId] = admissionTick;
+            _entityUpdates.Register(entityId, admissionTick);
         }
 
         private void UnregisterEntityOrder(uint entityId)
         {
-            if (!_entityOrderSet.Remove(entityId))
-                return;
-            _entityOrder.Remove(entityId);
-            _entityUpdateAdmissionTicks.Remove(entityId);
-            _entityUpdateRemovalTicks.Remove(entityId);
-            _entityUpdateRemovalOrder.Remove(entityId);
+            _entityUpdates.Remove(entityId);
         }
 
         // A returning client initializes its avatar before receiving the
@@ -747,13 +647,16 @@ namespace DungeonRunners.Combat
 
             // The new client epoch receives surviving units but no in-flight projectiles.
             // Retire both the scheduler entries and their backing runtime objects.
-            ClearClientSubEntitiesForInstance(instanceKey);
+            _clientSubEntities.RemoveForInstance(instanceKey);
 
-
-            foreach (uint id in _entityOrder)
+            foreach (uint id in _entityUpdates)
             {
                 if (!_activeMonsters.TryGetValue(id, out Monster unit) || !unit.IsAlive
-                    || unit.TargetId != 0 || !MatchesInstance(unit, instanceKey))
+                    || !MatchesInstance(unit, instanceKey))
+                    continue;
+
+                unit.RegenClock.ResumeAt(_combatTick);
+                if (unit.TargetId != 0)
                     continue;
 
                 // A lethal hit can clear the target before the departing avatar is
@@ -798,59 +701,28 @@ namespace DungeonRunners.Combat
                     RegisterPendingWander(unit);
             }
 
-            int avatarIndex = _entityOrder.IndexOf(avatarId);
-            for (int i = 0; i < avatarIndex; i++)
-            {
-                if (!_activeMonsters.TryGetValue(_entityOrder[i], out var monster)
-                    || !MatchesInstance(monster, instanceKey))
-                    continue;
-                _entityOrder.RemoveAt(avatarIndex);
-                _entityOrder.Insert(i, avatarId);
-                return;
-            }
+            _entityUpdates.MoveBeforeFirst(avatarId, id =>
+                _activeMonsters.TryGetValue(id, out var monster) && MatchesInstance(monster, instanceKey));
         }
 
         public List<uint> GetEntityOrderSnapshot()
         {
-            return new List<uint>(_entityOrder);
+            return _entityUpdates.Snapshot();
         }
 
         public List<uint> GetEntityUpdateOrderSnapshot(uint simulationTick)
         {
-            var result = new List<uint>(_entityOrder.Count);
-            foreach (uint entityId in _entityOrder)
-            {
-                if (_entityUpdateAdmissionTicks.TryGetValue(entityId, out uint admissionTick) && simulationTick < admissionTick)
-                    continue;
-                if (_entityUpdateRemovalTicks.TryGetValue(entityId, out uint removalTick) && simulationTick >= removalTick)
-                    continue;
-                result.Add(entityId);
-            }
-            return result;
+            return _entityUpdates.SnapshotAtTick(simulationTick);
         }
 
         private void ScheduleEntityOrderRemoval(uint entityId, uint removalTick)
         {
-            if (!_entityOrderSet.Contains(entityId))
-                return;
-            if (_entityUpdateRemovalTicks.TryGetValue(entityId, out uint existingRemovalTick))
-            {
-                if (removalTick < existingRemovalTick)
-                    _entityUpdateRemovalTicks[entityId] = removalTick;
-                return;
-            }
-            _entityUpdateRemovalTicks[entityId] = removalTick;
-            _entityUpdateRemovalOrder.Add(entityId);
+            _entityUpdates.ScheduleRemoval(entityId, removalTick);
         }
 
         public void CommitEntityWriterRemovals(uint simulationTick)
         {
-            if (_entityUpdateRemovalOrder.Count == 0)
-                return;
-            var due = new List<uint>();
-            foreach (uint entityId in _entityUpdateRemovalOrder)
-                if (_entityUpdateRemovalTicks.TryGetValue(entityId, out uint removalTick) && simulationTick >= removalTick)
-                    due.Add(entityId);
+            var due = _entityUpdates.GetDueRemovals(simulationTick);
             foreach (uint entityId in due)
             {
                 if (_pendingMonsterFinalRemovals.Remove(entityId))
@@ -932,7 +804,7 @@ namespace DungeonRunners.Combat
             string instanceKey = string.IsNullOrWhiteSpace(zoneName)
                 ? null
                 : RoomRuntime.NormalizeInstanceKey(zoneName);
-            foreach (uint entityId in _entityOrder)
+            foreach (uint entityId in _entityUpdates)
             {
                 if (!_activeMonsters.TryGetValue(entityId, out Monster monster))
                     continue;
@@ -949,7 +821,7 @@ namespace DungeonRunners.Combat
 
             var toRemove = new List<uint>();
             var instanceKeys = new List<string>();
-            foreach (uint entityId in new List<uint>(_entityOrder))
+            foreach (uint entityId in GetEntityOrderSnapshot())
             {
                 if (!_activeMonsters.TryGetValue(entityId, out Monster monster) || !MatchesZoneScope(monster.ZoneName, zoneName))
                     continue;
@@ -962,7 +834,7 @@ namespace DungeonRunners.Combat
             foreach (PendingMonsterProjectileImpact pending in _pendingMonsterProjectiles)
                 if (pending != null && MatchesZoneRuntimeScope(pending.InstanceKey, zoneName))
                     AddNormalizedInstanceKey(instanceKeys, pending.InstanceKey);
-            foreach (ClientSubEntityEntry subEntity in _clientSubEntityOrder)
+            foreach (ClientSubEntityEntry subEntity in _clientSubEntities)
                 if (MatchesZoneRuntimeScope(subEntity.InstanceKey, zoneName))
                     AddNormalizedInstanceKey(instanceKeys, subEntity.InstanceKey);
 
@@ -982,7 +854,7 @@ namespace DungeonRunners.Combat
                 return 0;
 
             var toRemove = new List<uint>();
-            foreach (uint entityId in new List<uint>(_entityOrder))
+            foreach (uint entityId in GetEntityOrderSnapshot())
                 if (_activeMonsters.TryGetValue(entityId, out Monster monster) && MatchesInstance(monster, normalizedInstanceKey))
                     toRemove.Add(entityId);
 
@@ -1023,7 +895,7 @@ namespace DungeonRunners.Combat
             if (_roomRuntimes.TryGetValue(normalizedInstanceKey, out RoomRuntime room))
                 room.MonsterDifficulty = null;
             int pathRequests = RemoveMoveToPointPathManagersForInstance(normalizedInstanceKey);
-            int subEntities = ClearClientSubEntitiesForInstance(normalizedInstanceKey);
+            int subEntities = _clientSubEntities.RemoveForInstance(normalizedInstanceKey);
             string encounterPrefix = normalizedInstanceKey + ":";
             var encounterKeys = new List<string>();
             foreach (string encounterKey in _encounterRuntimeOrder)
@@ -1135,7 +1007,7 @@ namespace DungeonRunners.Combat
             int monsterMoverReissues = 0;
             int playerMoverReissues = 0;
             int blingMoverReissues = 0;
-            foreach (uint entityId in _entityOrder)
+            foreach (uint entityId in _entityUpdates)
             {
                 if (_activeMonsters.TryGetValue(entityId, out Monster monster))
                 {
@@ -1226,7 +1098,7 @@ namespace DungeonRunners.Combat
             int actorRadiusFixed = ResolveAvatarCombatRadiusFixed();
             string instanceKey = RoomRuntime.NormalizeInstanceKey(player.InstanceKey);
 
-            foreach (uint candidateEntityId in _entityOrder)
+            foreach (uint candidateEntityId in _entityUpdates)
             {
                 if (!_activeMonsters.TryGetValue(candidateEntityId, out Monster monster)
                     || monster == null
@@ -1339,7 +1211,7 @@ namespace DungeonRunners.Combat
 
         public void CaptureMonsterFollowTargetStates()
         {
-            foreach (uint entityId in _entityOrder)
+            foreach (uint entityId in _entityUpdates)
             {
                 CaptureMonsterFollowTargetStateForEntity(entityId);
             }
@@ -1485,7 +1357,11 @@ namespace DungeonRunners.Combat
             visualFixedY = monster?.PosFixedY ?? 0;
             if (monster == null || !monster.IsAlive || monster.AggroTriggered)
                 return false;
-            return WanderSimulator.Instance.TryGetClientVisiblePositionFixed(monster.EntityId, out visualFixedX, out visualFixedY);
+            if (!WanderSimulator.Instance.TryGetClientVisiblePositionFixed(monster.EntityId, out int x, out int y))
+                return false;
+            visualFixedX = x;
+            visualFixedY = y;
+            return true;
         }
 
         public void ResetMonsterClientVisiblePositionFixed(Monster monster, int posFixedX, int posFixedY, string source)
@@ -1624,11 +1500,7 @@ namespace DungeonRunners.Combat
 
             if (!monster.AggroTriggered)
             {
-                if (!WanderSimulator.Instance.TryGetClientVisiblePositionFixed(monster.EntityId, out visualFixedX, out visualFixedY))
-                {
-                    visualFixedX = monster.PosFixedX;
-                    visualFixedY = monster.PosFixedY;
-                }
+                TryGetMonsterWanderClientVisiblePositionFixed(monster, out visualFixedX, out visualFixedY);
                 TryResolveTerrainHeightFixed(monster, visualFixedX, visualFixedY, visualFixedZ, out visualFixedZ, out _);
                 return true;
             }
@@ -1707,6 +1579,11 @@ namespace DungeonRunners.Combat
                 }
                 return true;
             }
+
+            // With no action or wander mover, the client stays at the snapshot position.
+            // Previous movement endpoints can be stale after a solo room return.
+            if (monster.Behavior == null || monster.Behavior.CurrentAction == MonsterBehavior2.ActionSlot.None)
+                return true;
 
             if (playerEntityId != 0)
             {

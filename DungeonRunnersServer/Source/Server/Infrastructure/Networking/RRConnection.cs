@@ -10,6 +10,7 @@ namespace DungeonRunners.Networking
     public class RRConnection
     {
         public int ConnId { get; private set; }
+        internal ZoneEntityIds ZoneIds { get; } = new();
         public TcpClient Client { get; private set; }
         public NetworkStream Stream { get; private set; }
         public object SendLock { get; } = new object();
@@ -122,7 +123,7 @@ namespace DungeonRunners.Networking
         public uint ActiveUseTargetInitUseEvaluationTick { get; set; } = uint.MaxValue;
         public ushort ActiveUseTargetInitUseEvaluationTargetId { get; set; } = 0;
         public bool ActiveUseTargetStartedWeaponUse { get; set; } = false;
-        internal (int X, int Y, byte Generation)? PickupAfterWeapon;
+        internal (int X, int Y, byte Generation)? ActivationAfterWeapon;
         public bool ActiveUseTargetVisibleHit { get; set; } = false;
         public int ActiveUseTargetInitUseRangeF32 { get; set; }
         public int ActiveUseTargetInitUseDistanceF32 { get; set; }
@@ -244,6 +245,8 @@ namespace DungeonRunners.Networking
         public ushort BehaviorComponentId { get; set; } = 0;
         public int PlayerLevel { get; set; } = 1;
         public uint CharSqlId { get; set; } = 0;
+        // The committed character is authoritative until every spawn component is rebuilt.
+        internal bool IsRestoringCharacter { get; set; }
         public bool GroupConnectedSent { get; set; } = false;
         public int PlayerPosFixedZ { get => _playerPosFixedZ; set => _playerPosFixedZ = value; }
         public bool HasLivePlayerPosition { get; set; } = false;
@@ -257,6 +260,8 @@ namespace DungeonRunners.Networking
         public int LivePlayerHeadingFixed { get => _livePlayerHeadingFixed; set => _livePlayerHeadingFixed = value; }
         public bool LivePlayerMovingThisFrame { get; set; } = false;
         public bool IsSpawned { get; set; } = false;
+        internal uint SpawnedAvatarId => IsConnected && IsSpawned && ReplacementConnectionId == 0 && !string.IsNullOrEmpty(LoginName)
+            ? Avatar?.Id ?? 0 : 0;
         public bool UseTargetMovingActive { get; set; } = false;
         public bool UseTargetMovingActionMirrored { get; set; } = false;
         public bool UseTargetMovingActivate { get; set; } = false;

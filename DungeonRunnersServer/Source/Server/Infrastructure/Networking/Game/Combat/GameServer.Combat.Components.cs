@@ -231,9 +231,11 @@ public partial class GameServer
                         if (conn.HasSavedTownPortal)
                         {
                             Debug.LogError($"[QUEST-0x0A] action=teleport zone={conn.TownPortalZoneName} posFixed=({conn.TownPortalPosFixedX},{conn.TownPortalPosFixedY})");
-                            ChangeZoneToPosition(conn, conn.TownPortalZoneName,
+                            bool returned = ChangeZoneToPosition(conn, conn.TownPortalZoneName,
                                 conn.TownPortalPosFixedX, conn.TownPortalPosFixedY, conn.TownPortalPosFixedZ,
                                 portalInstanceId: conn.TownPortalInstanceId);
+                            if (!returned && ClearStaleSoloWaypoint(conn, ClearTownPortalFromDB))
+                                SendSystemMessage(conn, "This waypoint expired with its dungeon instance.");
                         }
                         else
                         {

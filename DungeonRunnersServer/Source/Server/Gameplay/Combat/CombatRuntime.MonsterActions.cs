@@ -210,7 +210,7 @@ public partial class CombatRuntime
             uint oldManaWire = monster.CurrentManaWire;
             monster.CurrentManaWire = oldManaWire - selected.ManaCostWire;
             if (monster.CurrentManaWire < oldManaWire)
-                _monsterManaRegenCooldownTicks[monster.EntityId] = 0x96;
+                monster.ManaCooldown = 0x96;
             monster.SelectSkill(selected);
             Debug.LogError($"[MON-SKILL-USE] {monster.Name}#{monster.EntityId} skill={selected.Path} cooldown={selected.CooldownRemainingTicks}/{selected.CooldownTicks} mana={oldManaWire}->{monster.CurrentManaWire} cost={selected.ManaCostWire} source={source ?? "unknown"} sourceFunction=ActiveSkill::use@0x00538DD0");
         }
@@ -941,38 +941,18 @@ public partial class CombatRuntime
             return startTick + Math.Max(0, durationTicks - 1);
         }
 
-        public void AdvanceMonsterUnitUpdateForEntity(uint entityId)
-        {
-            if (!_activeMonsters.TryGetValue(entityId, out var monster) || monster == null)
-                return;
-            AdvanceMonsterAttributeModifierTick(monster);
-            AdvanceMonsterCowardiceModifierTick(monster);
-            AdvanceMonsterAuraModifierTick(monster);
-            if ((monster.UnitFlags & 0x400) == 0)
-            {
-                _monsterHPRegenLastTick[monster.EntityId] = _combatTick;
-                _monsterManaRegenLastTick[monster.EntityId] = _combatTick;
-                return;
-            }
-            ApplyMonsterVitalsRegen(monster, _combatTick, "Unit::update@0x5093E0");
-        }
-
         public void UpdateMaintenance()
         {
         }
 
         public void ClearAll()
         {
-            foreach (uint entityId in new List<uint>(_entityOrder))
+            foreach (uint entityId in GetEntityOrderSnapshot())
                 if (_activeMonsters.ContainsKey(entityId))
                     DespawnMonster(entityId, true, true);
-            ClearAllClientSubEntities();
+            _clientSubEntities.RemoveAll();
             _players.Clear();
             _monsterRuntimeDamageCommitted.Clear();
-            _monsterHPRegenLastTick.Clear();
-            _monsterHPRegenCooldownTicks.Clear();
-            _monsterManaRegenLastTick.Clear();
-            _monsterManaRegenCooldownTicks.Clear();
             _monsterStateTraceSignatures.Clear();
             _encounterRuntimes.Clear();
             _encounterRuntimeOrder.Clear();
@@ -993,16 +973,11 @@ public partial class CombatRuntime
             _monsterFarTargetActionLogTick.Clear();
             _pendingMonsterProjectiles.Clear();
             _nextMonsterProjectileSequence = 0;
-            _clientSubEntityOrder.Clear();
-            _nextClientSubEntityOrder = 0;
+            _clientSubEntities.Reset();
             _moveToPointPathQueues.Clear();
             _itemObjectInstanceKeys.Clear();
             _encounterObjectInstanceKeys.Clear();
-            _entityOrder.Clear();
-            _entityOrderSet.Clear();
-            _entityUpdateAdmissionTicks.Clear();
-            _entityUpdateRemovalTicks.Clear();
-            _entityUpdateRemovalOrder.Clear();
+            _entityUpdates.Clear();
             _pendingMonsterFinalRemovals.Clear();
             _hasCompletedEntityUpdate = false;
             _lastCompletedEntityUpdateTick = 0;

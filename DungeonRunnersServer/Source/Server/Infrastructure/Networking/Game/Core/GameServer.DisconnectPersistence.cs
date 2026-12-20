@@ -266,6 +266,10 @@ namespace DungeonRunners.Networking
             return true;
         }
 
+        internal bool ShouldCaptureDisconnectCharacter(RRConnection conn) =>
+            !conn.IsRestoringCharacter && (conn.CharSqlId != 0
+                || (!string.IsNullOrWhiteSpace(conn.LoginName) && _activeCharacter.ContainsKey(conn.LoginName)));
+
         private bool TryCaptureDisconnectCharacterSnapshot(RRConnection conn, out PendingDisconnectedCharacterSave pendingSave)
         {
             pendingSave = null;

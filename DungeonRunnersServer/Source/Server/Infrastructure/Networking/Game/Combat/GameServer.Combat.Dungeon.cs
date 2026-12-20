@@ -267,6 +267,21 @@ public partial class GameServer
             return true;
         }
 
+        internal bool ClearStaleSoloWaypoint(RRConnection conn, Func<RRConnection, bool> persist)
+        {
+            if (!conn.HasSavedTownPortal || conn.TownPortalInstanceId == 0
+                || GroupDirectory.Instance.GetGroupForConn(conn.ConnId) != null
+                || TryResolveSoloPortalMap(conn, conn.TownPortalZoneName, conn.TownPortalInstanceId, out _))
+                return false;
+
+            if (!persist(conn)) return false;
+            ClearTownPortalCreationState(conn);
+            ushort questsId = conn.QuestManagerId;
+            QueueSimulationComponentUpdate(conn, questsId, () =>
+                BuildWaypointDestination(conn, questsId, 0, "", WritePlayerEntitySynch));
+            return true;
+        }
+
         private uint AllocateSoloDungeonInstanceId(RRConnection conn, string zoneName)
         {
             string key = GetSoloDungeonInstanceOwnerKey(conn, zoneName);
@@ -308,6 +323,7 @@ public partial class GameServer
                 resetCount++;
             }
 
+            ClearStaleSoloWaypoint(conn, ClearTownPortalFromDB);
             Debug.LogError($"[GROUP] ResetSoloDungeonInstances conn={conn.ConnId} char={charId:X8} reset {resetCount} solo instance(s)");
             return resetCount;
         }

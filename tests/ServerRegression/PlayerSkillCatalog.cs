@@ -17,6 +17,71 @@ internal static class PlayerSkillCatalog
         Name = "ResolveHitPointRegenBonus")]
     private static extern int HealthBonus(PlayerState player);
 
+    private static void ReorderedHealthSamples()
+    {
+        var state = new PlayerState();
+        state.InitializeStats("Fighter", 11, "avatar.classes.FighterMale");
+        state.AddTotalHealthBonus(1376 - (int)(state.MaxHPWire >> 8));
+        state.SetCurrentHP(350288, applyDamageCooldown: true);
+        state.AnchorEntitySynchInfoHPToTick(35048);
+        if (!state.ApplyAttributeModifier("test.heal", 8, 0, 0, 0, 0, 0, 3, true))
+            throw new InvalidOperationException("Healing modifier was not applied");
+
+        foreach (uint tick in new uint[] { 35049, 35050 })
+        {
+            state.AdvanceModifiersChild();
+            state.AdvanceEntitySynchInfoHPToTick(tick);
+        }
+        uint afterTwo = state.CurrentHPWire;
+        int cooldown = state.HealthRegenCooldownTicks;
+        if (afterTwo != 352166)
+            throw new InvalidOperationException($"Unexpected health while healing: {afterTwo}");
+
+        state.AdvanceEntitySynchInfoHPToTick(35048);
+        state.AdvanceEntitySynchInfoHPToTick(35050);
+        if (state.CurrentHPWire != afterTwo || state.HealthRegenCooldownTicks != cooldown)
+            throw new InvalidOperationException($"Repeated health interval: {afterTwo} -> {state.CurrentHPWire}");
+        state.AdvanceModifiersChild();
+        state.AdvanceEntitySynchInfoHPToTick(35051);
+        if (state.CurrentHPWire != afterTwo || state.HealthRegenCooldownTicks != cooldown - 1)
+            throw new InvalidOperationException("Expired healing or stale regeneration clock");
+        Console.WriteLine("PASS ReorderedHealthSamples");
+    }
+
+    private static void RegenerationAfterSoloReturn()
+    {
+        const string room = "dungeon01_level01_inst20";
+        var runtime = new CombatRuntime();
+        runtime.RegisterPlayer(2391, "demo", null, 0, 0, 0, room);
+        var wolf = new Monster
+        {
+            EntityId = 33135, InstanceKey = room, UnitFlags = 0x400,
+            MaxHPWire = 1233152, CurrentHPWire = 969984, HealthCooldown = 92, ManaCooldown = 150
+        };
+        Monsters(runtime).Add(wolf.EntityId, wolf);
+        RegisterEntity(runtime, wolf.EntityId, 0);
+        wolf.RegenClock.Anchor(runtime.CombatTick);
+        for (int i = 0; i < 203; ++i) SimulationClock.Advance();
+
+        // The returning client first updates the unit on the snapshot tick.
+        runtime.PrepareSoloRoomSnapshot(2391, room);
+        if (wolf.HealthCooldown != 92 || wolf.ManaCooldown != 150)
+            throw new InvalidOperationException("Rejoining reset a transmitted regeneration cooldown");
+        runtime.AdvanceMonsterUnitUpdateForEntity(wolf.EntityId);
+        runtime.PrepareSoloRoomSnapshot(2391, room);
+        runtime.AdvanceMonsterUnitUpdateForEntity(wolf.EntityId);
+        if (wolf.HealthCooldown != 91 || wolf.CurrentHPWire != 969984)
+            throw new InvalidOperationException("Rejoining replayed time from the empty room or duplicated the first tick");
+        for (int i = 1; i < 348; ++i)
+        {
+            SimulationClock.Advance();
+            runtime.AdvanceMonsterUnitUpdateForEntity(wolf.EntityId);
+        }
+        if (wolf.CurrentHPWire != 1181495)
+            throw new InvalidOperationException($"Unexpected health after 348 visible updates: {wolf.CurrentHPWire}");
+        Console.WriteLine("PASS RegenerationAfterSoloReturn");
+    }
+
     private static void LethalRendDuringUnitUpdate()
     {
         static void Check(bool success, string reason)
@@ -70,7 +135,7 @@ internal static class PlayerSkillCatalog
             container.ApplyPendingConsumableModifierAdmission(conn, messages[0], 10640, 2);
             int bonus = HealthBonus(player);
             if (bonus != 9 || player.GetAttributeModifierSnapshots().Count != 1
-                || CombatRuntime.ComputeUnitRegenDeltaWire(546 * 256, 2, 0, bonus, true) != 419)
+                || UnitRegeneration.Delta(546 * 256, 2, bonus, true) != 419)
                 throw new InvalidOperationException($"One health potion must regenerate 419 per update, bonus={bonus}");
         }
         finally
@@ -2088,7 +2153,7 @@ internal static class PlayerSkillCatalog
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "QueueCommittedWorldChestActivationPackets")]
-    private static extern void CommitChestPackets(GameServer server, RRConnection conn, ushort component, ushort target,
+    internal static extern void CommitChestPackets(GameServer server, RRConnection conn, ushort component, ushort target,
         byte response, byte session, WorldEntityData chest, bool acknowledged);
 
     private static void ChestActivationOnce()
@@ -2115,6 +2180,7 @@ internal static class PlayerSkillCatalog
         ChestActivationOnce();
         Console.WriteLine("PASS ChestActivationOnce");
         VerifyCloseFireBolt();
+        ReorderedHealthSamples();
         LethalRendDuringUnitUpdate();
         VerifyBansheeBolt();
         MonsterCatalog.VerifyMonsterTriggers();
@@ -2241,6 +2307,8 @@ internal static class PlayerSkillCatalog
         });
         if (totals.Triggers.Count != 2 || totals.GetInteger("FEAR_RESIST") == 0)
             throw new InvalidOperationException("Passive attribute and event registration");
+        // This scenario advances the shared simulation clock past the fixed spawn fixtures.
+        RegenerationAfterSoloReturn();
         Console.WriteLine($"PASS PlayerSkillCatalog ({names.Length - passives} active, {passives} passive)");
     }
 }

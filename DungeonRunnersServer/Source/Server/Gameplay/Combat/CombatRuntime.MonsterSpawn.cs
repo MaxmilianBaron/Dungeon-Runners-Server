@@ -389,8 +389,8 @@ public partial class CombatRuntime
         {
             monster.CurrentHPWire = Math.Min(monster.MaxHPWire, summonTransfer.Health);
             monster.CurrentManaWire = Math.Min(monster.MaxManaWire, summonTransfer.Mana);
-            _monsterHPRegenCooldownTicks[entityId] = summonTransfer.HealthCooldown;
-            _monsterManaRegenCooldownTicks[entityId] = summonTransfer.ManaCooldown;
+            monster.HealthCooldown = summonTransfer.HealthCooldown;
+            monster.ManaCooldown = summonTransfer.ManaCooldown;
         }
         SetRuntimeMonsterHPWire(monster, monster.CurrentHPWire, false, "SPAWN");
         monster.RngSeed = spawnRuntime.Seed;
@@ -428,5 +428,58 @@ public partial class CombatRuntime
 
         OnMonsterSpawned?.Invoke(monster);
         return monster;
+    }
+
+    private bool HasEnemyWithinMonsterPerception(Monster monster)
+    {
+        if (monster == null || monster.PerceptionRangeF32 < 0)
+            return false;
+        long rangeFixed = monster.PerceptionRangeF32;
+        long rangeSquared = rangeFixed * rangeFixed;
+        foreach (CombatTarget player in GetCombatTargetsInEntityOrder())
+        {
+            if (player == null || !player.IsAlive || !player.HasUnitState || !IsMonsterEnemyOfTarget(monster, player))
+                continue;
+            if (!MatchesInstance(monster, player.InstanceKey))
+                continue;
+            long deltaX = (long)player.PosFixedX - monster.PosFixedX;
+            long deltaY = (long)player.PosFixedY - monster.PosFixedY;
+            if (deltaX * deltaX + deltaY * deltaY <= rangeSquared)
+                return true;
+        }
+        return false;
+    }
+
+    private void BeginStockUnitSpawn(Monster monster)
+    {
+        monster.CombatCredit.Clear();
+        monster.StockUnitState = 4;
+        monster.UnitFlags &= 0xFFFFE7FF;
+        monster.CurrentHPWire = monster.MaxHPWire;
+        monster.CurrentManaWire = monster.MaxManaWire;
+        monster.PosFixedX = monster.SpawnPosFixedX;
+        monster.PosFixedY = monster.SpawnPosFixedY;
+        monster.PosFixedZ = monster.SpawnPosFixedZ;
+        monster.IsAlive = true;
+        monster.State = MonsterState.Idle;
+        monster.DeathLifecycleActive = false;
+        monster.DeathRemoveSent = false;
+        monster.StockUnitStateTicksRemaining = 0;
+        monster.OnDeadTicksRemaining = 0;
+        monster.OnDeadDispatched = false;
+        monster.MoveInDirectionHeadingInit = false;
+        monster.UnitMoverMovingThisFrame = false;
+        monster.SpeedMod = monster.BaseSpeedMod;
+        _monsterRuntimeDamageCommitted.Remove(monster.EntityId);
+        monster.ResetRegeneration(_combatTick);
+        EntitySynchInfoAuthority.Instance.RegisterMonster(monster);
+        ResetMonsterClientVisiblePositionFixed(monster, monster.PosFixedX, monster.PosFixedY, "StockUnit::initState4");
+        foreach (CombatPlayer player in GetPlayersInEntityOrder())
+            if (player != null && MatchesInstance(monster, player.InstanceKey))
+                ResetMonsterClientVisiblePositionFixed(monster, player.EntityId, monster.PosFixedX, monster.PosFixedY, "StockUnit::initState4");
+        MeleeBehaviorContext context = BuildMeleeBehaviorContextForMonster(monster);
+        if (monster.Behavior == null || context == null || !monster.Behavior.BeginSpawn(context))
+            throw new InvalidOperationException($"StockUnit spawn action rejected for entity {monster.EntityId}");
+        Debug.LogError($"[MON-DEATH-LIFECYCLE] state=4 spawn {monster.Name}#{monster.EntityId} pos=({monster.PosFixedX},{monster.PosFixedY},{monster.PosFixedZ}) sourceFunction=StockUnit::initState@0x005032A0->Behavior::doInterruptLocal@0x00515290");
     }
 }

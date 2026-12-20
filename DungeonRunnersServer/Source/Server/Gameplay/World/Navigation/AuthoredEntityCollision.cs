@@ -5,6 +5,7 @@ namespace DungeonRunners.Core
     internal sealed class AuthoredEntityCollision
     {
         public int MinX, MinY, MinZ, MaxX, MaxY, MaxZ;
+        public bool IsChest;
 
         public static bool TryResolve(GCNode placement, out AuthoredEntityCollision bounds)
         {
@@ -18,6 +19,7 @@ namespace DungeonRunners.Core
                 return false;
             bounds = new AuthoredEntityCollision
             {
+                IsChest = AuthoredGameplayCatalog.IsChestPlacement(entity),
                 MinX = geometry.MinX, MinY = geometry.MinY, MinZ = geometry.MinZ,
                 MaxX = geometry.MaxX, MaxY = geometry.MaxY, MaxZ = geometry.MaxZ
             };

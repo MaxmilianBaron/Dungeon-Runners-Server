@@ -69,7 +69,7 @@ public partial class GameServer
             }
             try
             {
-                if (_currentClientActionInputBatch.HasValue && ResolveCanonicalUnitFollowClientViewer(conn) == null)
+                if (_clientActionInputs.IsAdmitting && ResolveCanonicalUnitFollowClientViewer(conn) == null)
                     input.UnitFollowClientWaitThroughOrdinal = conn.UnitFollowClientReceivedOrdinal;
                 if (!HasCurrentPlayerBehaviorSlot(conn))
                 {
@@ -181,7 +181,7 @@ public partial class GameServer
         PlayerState state = GetPlayerState(conn.ConnId.ToString());
         if (state == null || conn.Avatar == null || conn.Avatar.Id <= 0)
             return false;
-        if (_currentClientActionInputBatch.HasValue && ResolveCanonicalUnitFollowClientViewer(conn) == null)
+        if (_clientActionInputs.IsAdmitting && ResolveCanonicalUnitFollowClientViewer(conn) == null)
             input.FollowClientRecordsAtAdmission = conn.UnitFollowClientMovementSamples.Count;
         bool behaviorSlotBusy = HasCurrentPlayerBehaviorSlot(conn)
             || Combat.WeaponUseRuntime.Instance.HasActivePlayerWeaponAction((uint)conn.Avatar.Id);
@@ -288,7 +288,7 @@ public partial class GameServer
             Debug.LogError($"[SPELL-ACTION-APPLY-SKIP] conn={conn.ConnId} sequence={pending.Sequence} session={pending.ActionResponseSessionId} manipulator={pending.UseFlags} simulationApplyTick={simulationTick} reason={positionRuntimeReason ?? "unsupported-player-position-runtime"} resourceCommit=False sourceFunction=UsePosition::validateManipulator@0x00547760->ActiveSkill::validateUse@0x00538710");
             return;
         }
-        if (_currentClientActionInputBatch.HasValue && ResolveCanonicalUnitFollowClientViewer(conn) == null)
+        if (_clientActionInputs.IsAdmitting && ResolveCanonicalUnitFollowClientViewer(conn) == null)
             pending.FollowClientRecordsAtAdmission = conn.UnitFollowClientMovementSamples.Count;
         if (!IsSpellPositionWithinServerRangeFixed(
                 conn,

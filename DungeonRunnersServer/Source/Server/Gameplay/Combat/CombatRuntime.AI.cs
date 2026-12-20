@@ -397,7 +397,7 @@ public partial class CombatRuntime
             int scanCollisionPriority = scanUnit.CollisionPriority;
             string instanceKey = RoomRuntime.NormalizeInstanceKey(scanUnit.InstanceKey);
 
-            foreach (uint entityId in _entityOrder)
+            foreach (uint entityId in _entityUpdates)
             {
                 if (entityId == scanUnit.EntityId)
                     continue;

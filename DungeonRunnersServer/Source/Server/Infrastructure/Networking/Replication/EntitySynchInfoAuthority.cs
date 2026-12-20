@@ -187,7 +187,7 @@ namespace DungeonRunners.Networking.EntitySynchInfo
             if (s == null)
                 return EntitySynchInfoResolveResult.Block(EntitySynchInfoOwnerKind.Monster, monster != null ? monster.EntityId : 0, "missing-monster-state");
             hpWire = monster.CurrentHPWire;
-            MarkOutbound(s, hpWire, packetName);
+            RecordMonsterOutbound(s, monster, hpWire, packetName);
             return EntitySynchInfoResolveResult.AllowHP(EntitySynchInfoOwnerKind.Monster, monster.EntityId, hpWire, "client-visible-hp");
         }
 
@@ -209,7 +209,14 @@ namespace DungeonRunners.Networking.EntitySynchInfo
         {
             EntitySynchInfoOwnerState s = RegisterMonster(monster);
             if (s == null) return;
-            MarkOutbound(s, hpWire, source ?? "outbound");
+            RecordMonsterOutbound(s, monster, hpWire, source ?? "outbound");
+        }
+
+        private void RecordMonsterOutbound(EntitySynchInfoOwnerState state, Monster monster, uint hpWire, string source)
+        {
+            uint boundedHP = Math.Min(hpWire, monster.MaxHPWire);
+            monster.LastOutboundHPWire = boundedHP;
+            MarkOutbound(state, boundedHP, source);
         }
 
         public static EntitySynchInfoReportSource ClassifyReportSource(string source)

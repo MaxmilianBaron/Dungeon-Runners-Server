@@ -49,8 +49,13 @@ namespace DungeonRunners.Networking
         {
             foreach (var conn in GetConnectionInsertionOrderSnapshot())
             {
-                if (conn == null) continue;
-                uint avatarId = GetPlayerAvatarId(conn.LoginName);
+                uint avatarId = conn.SpawnedAvatarId;
+                if (avatarId == 0)
+                {
+                    // Movement belongs to this spawn and must not reach a later avatar.
+                    conn.AvatarAggroSampleQueue.Clear();
+                    continue;
+                }
                 ResolveAuthoritativePlayerPositionFixed(conn, out _, out _, out int posFixedZ);
                 if (conn.AvatarAggroSampleQueue.Count > 0)
                 {
@@ -60,11 +65,10 @@ namespace DungeonRunners.Networking
                         var (x, y) = conn.AvatarAggroSampleQueue.Dequeue();
                         conn.AggroSamplePosFixedX = x;
                         conn.AggroSamplePosFixedY = y;
-                        if (avatarId != 0)
-                            CombatRuntime.Instance.TraverseAvatarMovementSampleFixed(avatarId, x, y, posFixedZ);
+                        CombatRuntime.Instance.TraverseAvatarMovementSampleFixed(avatarId, x, y, posFixedZ);
                     }
                 }
-                else if (avatarId != 0)
+                else
                     CombatRuntime.Instance.UpdatePlayerPositionFixed(avatarId, conn.AggroSamplePosFixedX, conn.AggroSamplePosFixedY, posFixedZ);
             }
         }
@@ -141,6 +145,18 @@ namespace DungeonRunners.Networking
             }
         }
 
+        internal void EnterPlayerKnockback(RRConnection conn, int x, int y, int z)
+        {
+            byte before = conn.MovementGeneration;
+            InterruptTargetForKnockback(conn, _combatTick);
+            // Displacement starts a new movement generation even when a cast
+            // or an approach already stopped the mover. Retire the old one once.
+            StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed,
+                "KnockBack::EnterKnockBack", retireGeneration: conn.MovementGeneration == before);
+            conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
+            conn.UnitFollowClientMovingThisFrame = false;
+        }
+
         private bool AdvancePlayerKnockback(RRConnection conn)
         {
             if (!conn.Knockback.Active)
@@ -164,13 +180,7 @@ namespace DungeonRunners.Networking
                 return false;
             }
             if (conn.Knockback.Starting)
-            {
-                InterruptTargetForKnockback(conn, _combatTick);
-                // EnterKnockBack stops the current FollowClient stream once.
-                StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed, "KnockBack::EnterKnockBack");
-                conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
-                conn.UnitFollowClientMovingThisFrame = false;
-            }
+                EnterPlayerKnockback(conn, x, y, z);
             int nextX, nextY;
             if (conn.Fear.Active)
             {
@@ -266,7 +276,7 @@ namespace DungeonRunners.Networking
         {
             if (conn == null)
                 return;
-            uint avatarId = GetPlayerAvatarId(conn.LoginName);
+            uint avatarId = conn.SpawnedAvatarId;
             if (avatarId == 0)
                 return;
             bool actionMoverOwnsUnitMover = ActionMirroredMoveToPointOwnsUnitMover(conn)

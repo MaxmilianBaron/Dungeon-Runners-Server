@@ -51,7 +51,18 @@ namespace DungeonRunners.Combat
         public List<string> AuthoredArchetypeAncestry = new List<string>();
         public string InstanceKey;
         public uint MaxHPWire;
-        public uint CurrentHPWire;
+        // A later heal can restore the same numeric HP without restoring the same hit.
+        internal ulong HealthRevision { get; private set; }
+        public uint CurrentHPWire
+        {
+            get;
+            set
+            {
+                if (field == value) return;
+                field = value;
+                HealthRevision++;
+            }
+        }
         public uint LastOutboundHPWire;
         public byte EntityFlags;
         public uint UnitFlags = 0x6;
@@ -75,6 +86,16 @@ namespace DungeonRunners.Combat
         public bool DeathRemoveSent;
         public uint MaxManaWire;
         public uint CurrentManaWire;
+        internal UnitRegenClock RegenClock;
+        internal ushort HealthCooldown;
+        internal ushort ManaCooldown;
+
+        internal void ResetRegeneration(uint tick)
+        {
+            RegenClock.Anchor(tick);
+            HealthCooldown = 0;
+            ManaCooldown = 0;
+        }
         public int SilenceAttributeValue;
         public int BaseDamage;
         public int AttackRatingF32;

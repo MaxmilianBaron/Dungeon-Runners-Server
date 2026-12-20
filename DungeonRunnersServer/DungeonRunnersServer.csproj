@@ -55,4 +55,21 @@
     </None>
   </ItemGroup>
 
+  <PropertyGroup>
+    <TerrainCompiler Condition="'$(TerrainCompiler)' == '' and Exists('$(USERPROFILE)\.cargo\bin\rustc.exe')">$(USERPROFILE)\.cargo\bin\rustc.exe</TerrainCompiler>
+    <UseRustTerrain Condition="'$(UseRustTerrain)' == '' and '$(OS)' == 'Windows_NT' and '$(TerrainCompiler)' != '' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x64')">true</UseRustTerrain>
+    <TerrainCompiler Condition="'$(TerrainCompiler)' == ''">rustc</TerrainCompiler>
+    <TerrainOutput>$(BaseIntermediateOutputPath)terrain\$(Configuration)\$(RuntimeIdentifier)\dr_terrain.dll</TerrainOutput>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UseRustTerrain)' == 'true'">
+    <None Include="$(TerrainOutput)" Link="dr_terrain.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="BuildTerrain" BeforeTargets="PrepareForBuild" Condition="'$(UseRustTerrain)' == 'true'"
+          Inputs="Native\terrain.rs;$(MSBuildProjectFullPath)" Outputs="$(TerrainOutput)">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(TerrainOutput)'))" />
+    <Exec Command="&quot;$(TerrainCompiler)&quot; --edition=2024 -C opt-level=3 -C panic=abort -C overflow-checks=off -C strip=symbols --crate-type cdylib Native\terrain.rs -o &quot;$(TerrainOutput)&quot;" />
+  </Target>
+
 </Project>

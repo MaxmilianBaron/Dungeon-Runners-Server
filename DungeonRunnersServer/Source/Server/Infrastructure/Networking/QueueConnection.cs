@@ -11,9 +11,6 @@ namespace DungeonRunners.Networking
         private static readonly Dictionary<string, NetworkStream> _queueStreams
             = new Dictionary<string, NetworkStream>(StringComparer.OrdinalIgnoreCase);
 
-        private static readonly Dictionary<string, string> _pendingQueueIPs
-            = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
         private static readonly Queue<(string username, TcpClient client)> _pendingQueueClients
             = new Queue<(string, TcpClient)>();
 
@@ -22,59 +19,8 @@ namespace DungeonRunners.Networking
         public static event Action<string> OnQueueStreamRegistered;
 
         public static int MaxPlayers = 1;
-        private static int _currentPlayers = 0;
-
-        public static int CurrentPlayers
-        {
-            get { lock (_lock) { return _currentPlayers; } }
-        }
-
-        public static bool HasCapacity
-        {
-            get { lock (_lock) { return _currentPlayers < MaxPlayers; } }
-        }
-
-        public static void PlayerConnected()
-        {
-            lock (_lock) { _currentPlayers++; }
-            Debug.Log($"[QUEUE-CONNECTION] Player connected. Now: {_currentPlayers}/{MaxPlayers}");
-        }
-
-        public static void PlayerDisconnected()
-        {
-            lock (_lock) { if (_currentPlayers > 0) _currentPlayers--; }
-            Debug.Log($"[QUEUE-CONNECTION] Player disconnected. Now: {_currentPlayers}/{MaxPlayers}");
-        }
-
-        public static void ExpectQueueFromIP(string ip, string username)
-        {
-            lock (_lock)
-            {
-                _pendingQueueIPs[ip] = username;
-                Debug.Log($"[QUEUE-CONNECTION] Expecting queue from IP {ip} for {username}");
-            }
-        }
-
-        public static string CheckAndConsumeQueueIP(string ip)
-        {
-            lock (_lock)
-            {
-                if (_pendingQueueIPs.TryGetValue(ip, out string username))
-                {
-                    _pendingQueueIPs.Remove(ip);
-                    return username;
-                }
-                return null;
-            }
-        }
-
-        public static List<string> GetPendingIPs()
-        {
-            lock (_lock)
-            {
-                return new List<string>(_pendingQueueIPs.Keys);
-            }
-        }
+        public static int CurrentPlayers => Core.LoginHandoffs.Shared.Occupied;
+        public static bool HasCapacity => CurrentPlayers < MaxPlayers;
 
         private static readonly Dictionary<string, uint> _queuePeerIds
             = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);

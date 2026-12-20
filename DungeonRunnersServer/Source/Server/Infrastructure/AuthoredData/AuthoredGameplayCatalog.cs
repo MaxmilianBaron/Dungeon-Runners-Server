@@ -1660,6 +1660,9 @@ public static class AuthoredGameplayCatalog
             || name.Equals("NPC", StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static bool IsChestPlacement(GCNode effective) =>
+        ClassifyWorldEntity(effective, effective.GetChild("Description") ?? effective) == "chest";
+
     private static string ClassifyWorldEntity(GCNode placement, GCNode description)
     {
         string evidence = string.Join("|", GCDatabase.Instance.GetInheritanceChainPaths(placement.Extends)).ToLowerInvariant();

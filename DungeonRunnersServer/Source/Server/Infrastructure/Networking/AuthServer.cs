@@ -17,10 +17,6 @@ namespace DungeonRunners.Networking
         private ServerTcpListener _queueListener;
         private List<AuthConnection> _connections = new List<AuthConnection>();
 
-        private static string _pendingQueueUser = null;
-        private static uint _pendingQueueToken = 0;
-        private static string _pendingQueueAdvertisedServerIP = null;
-
         internal void Configure(ServerConfig settings) =>
             config = settings ?? throw new ArgumentNullException(nameof(settings));
 
@@ -60,13 +56,7 @@ namespace DungeonRunners.Networking
                 conn.Disconnect();
             }
             _connections.Clear();
-        }
-
-        public static void SetPendingQueueUser(string username, uint token = 0, string advertisedServerIP = null)
-        {
-            _pendingQueueUser = username;
-            _pendingQueueToken = token;
-            _pendingQueueAdvertisedServerIP = advertisedServerIP;
+            LoginHandoffs.Shared.Clear();
         }
 
         private void OnClientConnected(TcpClient client)
@@ -87,27 +77,10 @@ namespace DungeonRunners.Networking
 
         private void OnQueueClientConnected(TcpClient client)
         {
-            if (string.IsNullOrWhiteSpace(_pendingQueueUser))
-            {
-                Debug.LogError($"[QUEUE] Rejected unexpected queue connection from {client.Client.RemoteEndPoint}");
-                try { client.Close(); } catch { }
-                return;
-            }
-
-            string queueUser = _pendingQueueUser ?? "UNKNOWN";
-            uint queueToken = _pendingQueueToken;
-            string queueAdvertisedServerIP = _pendingQueueAdvertisedServerIP;
-            _pendingQueueUser = null;
-            _pendingQueueToken = 0;
-            _pendingQueueAdvertisedServerIP = null;
-            Debug.LogError($"[QUEUE] connection port=2606 user='{queueUser}' remote={client.Client.RemoteEndPoint}");
-
             var queueConn = new AuthConnection(client, config);
-            queueConn.SetSessionToken(queueToken);
-            queueConn.SetAdvertisedServerIP(queueAdvertisedServerIP);
             queueConn.OnDisconnected += () => OnConnectionDisconnected(queueConn);
             _connections.Add(queueConn);
-            queueConn.StartQueueMode(this, queueUser);
+            queueConn.StartQueueMode(this);
         }
     }
 
@@ -118,19 +91,7 @@ namespace DungeonRunners.Networking
         private TcpClient _tcpClient;
         private NetworkStream _stream;
         private string _username;
-        private uint _sessionToken;
         private string _advertisedServerIP;
-
-        public void SetSessionToken(uint token)
-        {
-            _sessionToken = token;
-        }
-
-        public void SetAdvertisedServerIP(string advertisedServerIP)
-        {
-            if (!string.IsNullOrWhiteSpace(advertisedServerIP))
-                _advertisedServerIP = advertisedServerIP;
-        }
         private bool _handoffSent = false;
         private readonly BlowfishEncryption _authCipher;
 
@@ -399,17 +360,8 @@ namespace DungeonRunners.Networking
             uint hi = reader.ReadUInt32();
             byte serverId = reader.ReadByte();
 
-            Debug.Log($"[AUTH] AboutToPlay lo=0x{lo:X8} hi=0x{hi:X8} serverId={serverId}");
-
-            uint sessionToken = (uint)DateTime.Now.Ticks ^ 0x12345678;
-            _sessionToken = sessionToken;
-            Core.GlobalSessions.Store(sessionToken, _username ?? "unknown");
-
-            Debug.Log($"[AUTH] session token=0x{sessionToken:X8} user='{_username}'");
-
-            AuthServer.SetPendingQueueUser(_username, sessionToken, _advertisedServerIP);
-            Debug.Log($"[QUEUE] username set user='{_username}'");
-
+            if (string.IsNullOrWhiteSpace(_username)) return;
+            uint sessionToken = LoginHandoffs.Shared.IssueQueue(new(_username, _advertisedServerIP));
             SendHandoffToQueue(sessionToken, serverId);
             Debug.Log($"[AUTH-TX] HandoffToQueue user='{_username}' serverId={serverId}");
         }
@@ -434,7 +386,6 @@ namespace DungeonRunners.Networking
             writer.WriteByte(0x01);
             writer.WriteByte(0x01);
             writer.WriteByte(0x01);
-            Debug.Log($"[AUTH-TX] LoginOk payload={BitConverter.ToString(writer.ToArray())}");
             WriteAuthMessage(0x03, writer.ToArray());
             Debug.Log($"[AUTH-TX] LoginOk accountId={accountId}");
         }
@@ -510,17 +461,13 @@ namespace DungeonRunners.Networking
             writer.WriteByte(serverId);
 
             byte[] payload = writer.ToArray();
-            Debug.Log($"[AUTH-TX] HandoffToQueue payload={BitConverter.ToString(payload)}");
 
             WriteAuthMessage(0x0C, payload);
             Debug.Log($"[AUTH-TX] HandoffToQueue serverId={serverId} user='{_username}'");
         }
 
-        public void StartQueueMode(MonoBehaviour coroutineRunner, string username)
+        public void StartQueueMode(MonoBehaviour coroutineRunner)
         {
-            _username = username;
-            if (string.IsNullOrWhiteSpace(_advertisedServerIP))
-                _advertisedServerIP = ResolveAdvertisedServerIP(_tcpClient, _config.gameServerIP);
             coroutineRunner.StartCoroutine(QueueReceiveAndHandoff());
         }
 
@@ -579,7 +526,7 @@ namespace DungeonRunners.Networking
 
                 _stream.Write(frameBytes, 0, frameBytes.Length);
                 _stream.Flush();
-                Debug.LogError($"[QUEUE-TX] Crypto init ({frameBytes.Length}b): {BitConverter.ToString(frameBytes)}");
+                Debug.Log($"[QUEUE-TX] init bytes={frameBytes.Length}");
             }
 
             float elapsed = 0f;
@@ -598,7 +545,6 @@ namespace DungeonRunners.Networking
                     {
                         byte[] raw = new byte[bytesRead];
                         Array.Copy(buffer, raw, bytesRead);
-                        Debug.LogError($"[QUEUE-RX] Crypto response: {bytesRead}b: {BitConverter.ToString(raw)}");
                         Debug.LogError($"[QUEUE] Crypto exchange complete");
 
                         yield return new DungeonRunners.Engine.WaitForSeconds(0.1f);
@@ -611,7 +557,7 @@ namespace DungeonRunners.Networking
                             byte[] confirmBytes = confirmFrame.ToArray();
                             _stream.Write(confirmBytes, 0, confirmBytes.Length);
                             _stream.Flush();
-                            Debug.LogError($"[QUEUE-TX] ENC OK ({confirmBytes.Length}b): {BitConverter.ToString(confirmBytes)}");
+                            Debug.Log($"[QUEUE-TX] confirmed bytes={confirmBytes.Length}");
                         }
 
                         gotCrypto = true;
@@ -636,8 +582,9 @@ namespace DungeonRunners.Networking
 
             Debug.LogError($"[QUEUE] LAYER 2: Waiting for queue login...");
             elapsed = 0f;
-            bool gotLogin = false;
-            while (elapsed < 10f && !gotLogin)
+            const int loginFrameBytes = LoginHandoffs.QueueLoginLength;
+            int received = 0;
+            while (elapsed < 10f && received < loginFrameBytes)
             {
                 bool hasData = false;
                 try { hasData = _stream != null && _tcpClient.Connected && _stream.DataAvailable; } catch { }
@@ -645,47 +592,33 @@ namespace DungeonRunners.Networking
                 if (hasData)
                 {
                     int bytesRead = 0;
-                    try { bytesRead = _stream.Read(buffer, 0, buffer.Length); } catch { }
-
-                    if (bytesRead > 0)
-                    {
-                        byte[] raw = new byte[bytesRead];
-                        Array.Copy(buffer, raw, bytesRead);
-                        Debug.LogError($"[QUEUE-RX] Login: {bytesRead}b: {BitConverter.ToString(raw)}");
-
-                        if (bytesRead >= 5)
-                        {
-                            uint frameLen = BitConverter.ToUInt32(raw, 0);
-                            byte msgType = raw[4];
-                            Debug.LogError($"[QUEUE-RX] frameLen={frameLen} msgType=0x{msgType:X2}");
-                            if (msgType == 0x07 && bytesRead >= 13)
-                            {
-                                uint token = BitConverter.ToUInt32(raw, 5);
-                                uint uid = BitConverter.ToUInt32(raw, 9);
-                                Debug.LogError($"[QUEUE-RX] Queue login OK: token=0x{token:X8} uid=0x{uid:X8}");
-                            }
-                        }
-                        gotLogin = true;
-                    }
+                    try { bytesRead = _stream.Read(buffer, received, loginFrameBytes - received); } catch { }
+                    if (bytesRead == 0) yield break;
+                    received += bytesRead;
                 }
 
-                if (!gotLogin)
+                if (received < loginFrameBytes)
                 {
                     elapsed += 0.05f;
                     yield return new DungeonRunners.Engine.WaitForSeconds(0.05f);
                 }
             }
 
-            if (!gotLogin)
-                Debug.LogError("[QUEUE] no login received - continuing");
+            if (!LoginHandoffs.Shared.TryJoinQueue(buffer.AsSpan(0, received), out var player))
+            {
+                Debug.LogWarning("[QUEUE] Missing or invalid login handoff");
+                yield break;
+            }
+            _username = player.Login;
+            _advertisedServerIP = player.ServerAddress;
 
             yield return new DungeonRunners.Engine.WaitForSeconds(0.1f);
             float waitTime = 0f;
+            uint gameTicket;
             while (true)
             {
-                if (QueueConnection.HasCapacity)
+                if (LoginHandoffs.Shared.TryReserveGame(player, QueueConnection.MaxPlayers, out gameTicket))
                 {
-                    QueueConnection.PlayerConnected();
                     SendQueuePosition(1, 0);
                     Debug.LogError($"[QUEUE] capacity {QueueConnection.CurrentPlayers}/{QueueConnection.MaxPlayers} - handoff {_username}");
                     break;
@@ -708,39 +641,16 @@ namespace DungeonRunners.Networking
 
             yield return new DungeonRunners.Engine.WaitForSeconds(0.3f);
             {
-                try
-                {
-                    var ep = (System.Net.IPEndPoint)_tcpClient.Client.RemoteEndPoint;
-                    string clientIP = ep.Address.IsIPv4MappedToIPv6
-                        ? ep.Address.MapToIPv4().ToString()
-                        : ep.Address.ToString();
-                    QueueConnection.ExpectQueueFromIP(clientIP, _username);
-                    Debug.LogError($"[QUEUE] Flagged IP {clientIP} for queue user {_username}");
-                }
-                catch (Exception ex) { Debug.LogError($"[QUEUE] flagIp state=failed message='{ex.Message}'"); }
-
                 string advertisedIP = string.IsNullOrWhiteSpace(_advertisedServerIP)
                     ? ResolveAdvertisedServerIP(_tcpClient, _config.gameServerIP)
                     : _advertisedServerIP;
                 uint ipLE = IPToUInt32(advertisedIP);
                 uint port = (uint)_config.gameServerPort;
 
-                var inner = new ByteWriter();
-                inner.WriteByte(0x0E);
-                inner.WriteUInt32(ipLE);
-                inner.WriteUInt32(port);
-                inner.WriteUInt32(_sessionToken);
-                Debug.LogError($"[QUEUE-TX] HandoffToGame token=0x{_sessionToken:X8}");
-                inner.WriteUInt32(0);
-                byte[] innerBytes = inner.ToArray();
-                var frame = new ByteWriter();
-                frame.WriteUInt32((uint)innerBytes.Length);
-                for (int byteIndex = 0; byteIndex < innerBytes.Length; byteIndex++)
-                    frame.WriteByte(innerBytes[byteIndex]);
-                byte[] frameBytes = frame.ToArray();
+                byte[] frameBytes = LoginHandoffs.EncodeGameHandoff(ipLE, port, gameTicket);
                 _stream.Write(frameBytes, 0, frameBytes.Length);
                 _stream.Flush();
-                Debug.LogError($"[QUEUE-TX] HandoffToGame bytes={frameBytes.Length} payload={BitConverter.ToString(frameBytes)} endpoint={advertisedIP}:{_config.gameServerPort}");
+                Debug.Log($"[QUEUE-TX] HandoffToGame bytes={frameBytes.Length} endpoint={advertisedIP}:{_config.gameServerPort}");
             }
 
             yield return new DungeonRunners.Engine.WaitForSeconds(1.0f);
@@ -750,11 +660,7 @@ namespace DungeonRunners.Networking
                 {
                     int extra = _stream.Read(buffer, 0, buffer.Length);
                     if (extra > 0)
-                    {
-                        byte[] raw = new byte[extra];
-                        Array.Copy(buffer, raw, extra);
-                        Debug.LogError($"[QUEUE] Post-handoff trailing data ({extra}b): {BitConverter.ToString(raw, 0, Math.Min(extra, 40))}");
-                    }
+                        Debug.Log($"[QUEUE] post-handoff bytes={extra}");
                 }
             }
             catch (Exception ex) { Debug.LogError($"[QUEUE] postHandoffRead state=failed message='{ex.Message}'"); }
@@ -781,7 +687,7 @@ namespace DungeonRunners.Networking
                     writer.WriteByte(compressed[byteIndex]);
 
                 byte[] frame = writer.ToArray();
-                Debug.LogError($"[QUEUE-TX] CompressedA msgType={queueMessageType} frame ({frame.Length}b): {BitConverter.ToString(frame)}");
+                Debug.Log($"[QUEUE-TX] CompressedA msgType={queueMessageType} bytes={frame.Length}");
                 _stream.Write(frame, 0, frame.Length);
             }
             catch (Exception ex)

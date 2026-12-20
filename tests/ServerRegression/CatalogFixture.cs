@@ -7,7 +7,7 @@ using DungeonRunners.Gameplay;
 
 internal static class CatalogFixture
 {
-    internal static void Run(string root, Action run)
+    internal static void Run(string root, Action run, bool verifySharedCatalog = false)
     {
         // Resolving item modifiers may rebuild the cache. Never attach the running world's databases.
         string source = Path.Combine(Path.GetFullPath(root), "Database");
@@ -28,7 +28,15 @@ internal static class CatalogFixture
                 File.Copy(Path.Combine(source, "cache.db"), cache);
 
             EngineRuntime.DataPath = fixture.FullName;
-            GameDatabase.Initialize();
+            if (verifySharedCatalog)
+            {
+                // Simulate a concurrent copy of the authored catalog during a fresh server start.
+                using var reader = File.OpenRead(Path.Combine(database, "authored.db"));
+                GameDatabase.Initialize();
+                Console.WriteLine("PASS RuntimeMigrationWithCatalogReader");
+            }
+            else
+                GameDatabase.Initialize();
             if (!string.Equals(GameDatabase.RuntimeDbPath, Path.Combine(database, "runtime.db"), StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(GameDatabase.CacheDbPath, cache, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Catalog database must be isolated in the temporary directory");

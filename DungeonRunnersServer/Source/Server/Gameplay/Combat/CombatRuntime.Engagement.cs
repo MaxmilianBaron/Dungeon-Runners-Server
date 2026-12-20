@@ -1143,16 +1143,13 @@ public partial class CombatRuntime
             {
                 _monsterRuntimeDamageCommitted.Add(monster.EntityId);
                 ushort cooldown = ResolveDamageRegenCooldownTicks(monster);
-                if (cooldown > 0)
-                    _monsterHPRegenCooldownTicks[monster.EntityId] = cooldown;
-                else
-                    _monsterHPRegenCooldownTicks.Remove(monster.EntityId);
+                monster.HealthCooldown = cooldown;
                 Debug.LogError($"[MON-REGEN-COOLDOWN] entity={monster.EntityId} name={monster.Name} cooldown={cooldown} source={source ?? "unknown"}");
             }
             else if (hp == 0 || (!committedDamage && hp >= monster.MaxHPWire))
             {
                 _monsterRuntimeDamageCommitted.Remove(monster.EntityId);
-                _monsterHPRegenCooldownTicks.Remove(monster.EntityId);
+                monster.HealthCooldown = 0;
             }
             EntitySynchInfoAuthority.Instance.RegisterMonster(monster);
             if (oldHP != hp)
@@ -1186,42 +1183,12 @@ public partial class CombatRuntime
             return $"{monster.Name}#{monster.EntityId} runtime={monster.CurrentHPWire}/{monster.MaxHPWire} dirty={dirty} lastPacket={monster.LastOutboundHPWire}";
         }
 
-        public bool TryResolveMonsterEntitySynchInfoHP(Monster monster, string packetName, out uint hpWire)
-        {
-            return TryResolveMonsterEntitySynchInfoHP(monster, EntitySynchInfoContext.Unknown, packetName, out hpWire, out _);
-        }
-
-        public bool TryResolveMonsterEntitySynchInfoHP(Monster monster, EntitySynchInfoContext context, string packetName, out uint hpWire, out string reason)
-        {
-            return TryResolveMonsterEntitySynchInfoHP(monster, context, packetName, default(EntitySynchInfoVisibilityCutoff), out hpWire, out reason);
-        }
-
-        public bool TryResolveMonsterEntitySynchInfoHP(Monster monster, EntitySynchInfoContext context, string packetName, EntitySynchInfoVisibilityCutoff cutoff, out uint hpWire, out string reason)
-        {
-            hpWire = 0;
-            reason = "missing-monster";
-            if (monster == null) return false;
-            uint serverHPWire = PeekRuntimeMonsterHPWire(monster);
-            hpWire = serverHPWire;
-            monster.LastOutboundHPWire = hpWire;
-            reason = $"simulation-current-hp; tick={_combatTick}; runtimeHP={serverHPWire}";
-            return true;
-        }
-
         public void RecordMonsterHPObservation(Monster monster, uint hpWire, string source)
         {
             if (monster == null) return;
             uint runtimeHPWire = PeekRuntimeMonsterHPWire(monster);
             string result = hpWire == runtimeHPWire ? "match" : "mismatch-non-authoritative";
             Debug.LogError($"[MON-HP-DIAGNOSTIC] {result} {monster.Name}#{monster.EntityId} received={hpWire} runtime={runtimeHPWire} source={source ?? "unknown"}");
-        }
-
-        public void RecordMonsterOutboundHP(Monster monster, uint hpWire, string source)
-        {
-            if (monster == null) return;
-            if (hpWire > monster.MaxHPWire) hpWire = monster.MaxHPWire;
-            monster.LastOutboundHPWire = hpWire;
-            EntitySynchInfoAuthority.Instance.RecordMonsterOutboundHP(monster, hpWire, source ?? "outbound");
         }
 
         public void SetMonsterHPWire(Monster monster, uint hp, bool committedDamage = false, string source = "SET")

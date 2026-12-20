@@ -36,6 +36,18 @@ internal sealed class ConnectionRegistry
     // Talkback also reads this snapshot. Only the simulation thread touches the dictionary.
     public RRConnection[] Snapshot() => _ordered;
 
+    public uint SpawnedAvatarId(string loginName)
+    {
+        if (string.IsNullOrEmpty(loginName)) return 0;
+        foreach (var connection in Snapshot())
+        {
+            if (connection.LoginName != loginName) continue;
+            uint id = connection.SpawnedAvatarId;
+            if (id != 0) return id;
+        }
+        return 0;
+    }
+
     private void PublishSnapshot()
     {
         var active = new RRConnection[Count];

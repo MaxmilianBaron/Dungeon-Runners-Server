@@ -197,7 +197,6 @@ namespace DungeonRunners.Networking
         private int _passivePoisonDamageResist = 0;
         private int _passiveShadowDamageResist = 0;
         private uint _currentHPWire = 0;
-        private long _entitySynchInfoHPTick = -1;
         private bool _passiveMaxTransition = false;
         private uint _passiveTransitionMaxWire = 0;
         public const ushort DamageRegenSuppressTicks = 300;
@@ -418,7 +417,7 @@ namespace DungeonRunners.Networking
                 ClearEntityEpochAttributeModifiers();
             _regenCooldown = 0;
             _manaRegenCooldown = 0;
-            _entitySynchInfoHPTick = -1;
+            _regenClock = default;
             _passiveMaxTransition = false;
             _passiveTransitionMaxWire = 0;
         }
@@ -473,7 +472,7 @@ namespace DungeonRunners.Networking
             SpeedF32 = 50 * 0x100;
             _baseSpeedMod = 125;
             _currentHPWire = _baseHPWire;
-            _entitySynchInfoHPTick = -1;
+            _regenClock = default;
             RefreshRegenFactors("InitializeStats");
             _regenCooldown = 0;
             _manaRegenCooldown = 0;
@@ -503,7 +502,7 @@ namespace DungeonRunners.Networking
         {
             if (_heroAttributes == null)
                 throw new InvalidOperationException("Player authored attributes have not been initialized.");
-            bool preserveRegenClock = HasEntitySynchInfoHP && _entitySynchInfoHPTick >= 0;
+            bool preserveRegenClock = HasEntitySynchInfoHP && _regenClock.IsInitialized;
             _hasStagedAllocatedStats = false;
 
             _allocatedStrength = unchecked((ushort)strength);
@@ -829,10 +828,10 @@ namespace DungeonRunners.Networking
                 Debug.LogError($"[TAKEDAMAGE] Immune: {wireAmount} ignored at hp={_currentHPWire}");
                 return;
             }
-            uint adjustedWireAmount = applyDamageTakenMod ? ApplyDamageTakenMod(wireAmount, DamageTakenMod) : wireAmount;
+            uint adjustedWireAmount = applyDamageTakenMod ? HealthWire.Scale(wireAmount, DamageTakenMod) : wireAmount;
             adjustedWireAmount = AbsorbWithMana(adjustedWireAmount);
             Debug.LogError($"[TAKEDAMAGE] Before: {_currentHPWire}, Subtracting: {adjustedWireAmount}");
-            _currentHPWire = adjustedWireAmount > _currentHPWire ? 0 : _currentHPWire - adjustedWireAmount;
+            _currentHPWire = HealthWire.AfterDamage(_currentHPWire, adjustedWireAmount);
             HasClientHP = true;
             SetEntitySynchInfoHP(_currentHPWire);
             if (adjustedWireAmount != 0)
@@ -842,18 +841,9 @@ namespace DungeonRunners.Networking
             Debug.LogError($"[TAKEDAMAGE] After: {_currentHPWire}");
         }
 
-        private static uint ApplyDamageTakenMod(uint wireAmount, int damageTakenMod)
-        {
-            if (wireAmount == 0) return 0;
-            if (damageTakenMod < 1) return 0;
-            ulong scaled = (ulong)wireAmount * (uint)damageTakenMod / 100UL;
-            if (scaled >= uint.MaxValue) return uint.MaxValue;
-            return (uint)scaled;
-        }
-
         public void Heal(uint wireAmount)
         {
-            _currentHPWire = Math.Min(_currentHPWire + wireAmount, MaxHPWire);
+            _currentHPWire = HealthWire.AfterHealing(_currentHPWire, wireAmount, MaxHPWire);
             HasClientHP = true;
             SetEntitySynchInfoHP(_currentHPWire);
         }
@@ -899,181 +889,6 @@ namespace DungeonRunners.Networking
         {
             _currentHPWire = wireHP;
             HasEntitySynchInfoHP = true;
-        }
-
-        public void AnchorEntitySynchInfoHPToTick(uint tick)
-        {
-            _entitySynchInfoHPTick = tick;
-        }
-
-        private int ResolveHitPointRegenBase()
-        {
-            return ResolveHeroDescRegenBase("HeroHealthRegen");
-        }
-
-        private int ResolveManaPointRegenBase()
-        {
-            return ResolveHeroDescRegenBase("HeroPowerRegen");
-        }
-
-        private static int ResolveHeroDescRegenBase(string knobName)
-        {
-            const int heroDescDefaultRegenF32 = 0x100;
-            int knobF32 = GCDatabase.Instance.GetRequiredKnobFixed32(knobName);
-            long value = (((long)knobF32 * heroDescDefaultRegenF32) >> 8) >> 8;
-            return (ushort)value;
-        }
-
-        // True only on the live-to-dead edge of the unit update. Direct hits
-        // have already released control in the attack phase.
-        public bool AdvanceEntitySynchInfoHPToTick(uint tick, string source = null, bool clientDriven = false)
-        {
-            if (_hasStagedAllocatedStats)
-                ApplyAllocatedStats(_stagedAllocatedStrength, _stagedAllocatedAgility, _stagedAllocatedEndurance, _stagedAllocatedIntellect);
-            if (_entitySynchInfoHPTick < 0)
-            {
-                _entitySynchInfoHPTick = tick;
-                AdvanceEntitySynchInfoHPCore(0, source ?? "init", clientDriven);
-                return false;
-            }
-
-            long delta = (long)tick - _entitySynchInfoHPTick;
-            int ticks = delta <= 0 ? 0 : delta >= int.MaxValue ? int.MaxValue : (int)delta;
-            bool wasAlive = _currentHPWire != 0;
-            AdvanceEntitySynchInfoHPCore(ticks, source, clientDriven);
-            _entitySynchInfoHPTick = tick;
-            return wasAlive && _currentHPWire == 0;
-        }
-
-        private void AdvanceEntitySynchInfoHPCore(int ticks, string source = null, bool clientDriven = false)
-        {
-            if (!HasEntitySynchInfoHP)
-            {
-                SetEntitySynchInfoHP(_currentHPWire);
-                return;
-            }
-
-            uint maxHP = MaxHPWire;
-            if (_passiveMaxTransition)
-            {
-                if (clientDriven)
-                {
-                    _passiveMaxTransition = false;
-                    Debug.LogError($"[MAX-TRANSITION] end source={source ?? "client-mover"} newMax={maxHP} curHp={_currentHPWire}");
-                }
-                else
-                    maxHP = _passiveTransitionMaxWire;
-            }
-            uint maxMana = MaxManaWire;
-            if (_currentHPWire > maxHP)
-                _currentHPWire = maxHP;
-            if (_currentManaWire > maxMana)
-                _currentManaWire = maxMana;
-
-            uint oldCurrentHP = _currentHPWire;
-            uint oldMana = _currentManaWire;
-            ushort oldHPCooldown = _regenCooldown;
-            ushort oldManaCooldown = _manaRegenCooldown;
-            int totalModifierDelta = 0;
-            int totalModifierTicks = 0;
-            int lastModifierBonus = ResolveHitPointRegenBonus();
-
-            if (maxHP > 0)
-            {
-                uint runtimeHP = Math.Min(maxHP, _currentHPWire);
-                _currentHPWire = runtimeHP;
-            }
-
-            if (_entitySynchInfoHPTick < 0)
-            {
-                if (oldCurrentHP != _currentHPWire)
-                    Debug.LogError($"[PLAYER-REGEN] source={source ?? "init"} hp={oldCurrentHP}->{_currentHPWire} mana={oldMana}->{_currentManaWire}/{maxMana} hpCooldown={oldHPCooldown}->{_regenCooldown} manaCooldown={oldManaCooldown}->{_manaRegenCooldown} ticks=0 hpFactor={_regenFactor} manaFactor={_manaRegenFactor}");
-                return;
-            }
-
-            if (ticks <= 0)
-            {
-                if (oldCurrentHP != _currentHPWire)
-                    Debug.LogError($"[PLAYER-REGEN] source={source ?? "entity-synch-info"} hp={oldCurrentHP}->{_currentHPWire} mana={oldMana}->{_currentManaWire}/{maxMana} hpCooldown={oldHPCooldown}->{_regenCooldown} manaCooldown={oldManaCooldown}->{_manaRegenCooldown} ticks=0 hpFactor={_regenFactor} manaFactor={_manaRegenFactor}");
-                return;
-            }
-
-            if (_passiveMaxTransition)
-            {
-                _passiveMaxTransition = false;
-                maxHP = MaxHPWire;
-                if (maxHP > 0 && _currentHPWire > maxHP)
-                    _currentHPWire = maxHP;
-                Debug.LogError($"[MAX-TRANSITION] end source=tick-clamp newMax={maxHP} curHp={_currentHPWire} sourceFunction=Unit::update@0x005093E0");
-            }
-
-            if (_regenFactor == 0)
-                _regenFactor = ResolveHitPointRegenBase();
-            if (_manaRegenFactor == 0)
-                _manaRegenFactor = ResolveManaPointRegenBase();
-
-            uint runtime = _currentHPWire;
-            uint mana = _currentManaWire;
-            for (int tickIndex = 0; tickIndex < ticks; tickIndex++)
-            {
-                maxHP = MaxHPWire;
-                maxMana = MaxManaWire;
-                if (runtime > maxHP)
-                    runtime = maxHP;
-                if (mana > maxMana)
-                    mana = maxMana;
-                int hitPointRegenBonus = ResolveHitPointRegenBonus();
-                lastModifierBonus = hitPointRegenBonus;
-                if (_regenCooldown > 0)
-                    _regenCooldown--;
-                if (_manaRegenCooldown > 0)
-                    _manaRegenCooldown--;
-
-                if (runtime > 0 && (runtime < maxHP || hitPointRegenBonus < 0))
-                {
-                    int regenDelta = CombatRuntime.ComputeUnitRegenDeltaWire(maxHP, _regenFactor, 0, hitPointRegenBonus, _regenCooldown > 0);
-                    if (regenDelta != 0)
-                    {
-                        uint beforeRuntime = runtime;
-                        runtime = CombatRuntime.ApplyUnitHPShiftWire(runtime, maxHP, regenDelta);
-                        if (hitPointRegenBonus != 0 && beforeRuntime != runtime)
-                        {
-                            totalModifierTicks++;
-                            totalModifierDelta += (int)runtime - (int)beforeRuntime;
-                        }
-                    }
-                }
-
-                if (maxMana > 0 && mana < maxMana)
-                {
-                    int manaRegenDelta = CombatRuntime.ComputeUnitRegenDeltaWire(maxMana, _manaRegenFactor, 0, ManaPointRegenBonus, _manaRegenCooldown > 0);
-                    if (manaRegenDelta != 0)
-                        mana = CombatRuntime.ApplyUnitHPShiftWire(mana, maxMana, manaRegenDelta);
-                }
-            }
-
-            _currentHPWire = runtime;
-            if (_currentHPWire == 0)
-                ClearAttributeModifiers("death-regen");
-            _currentManaWire = mana;
-            if (_currentHPWire > 0)
-            {
-                HasClientHP = true;
-                HasEntitySynchInfoHP = true;
-            }
-            if (oldMana != _currentManaWire)
-                HasClientMana = true;
-            if (oldCurrentHP != _currentHPWire
-                || oldMana != _currentManaWire
-                || (oldHPCooldown > 0 && _regenCooldown == 0)
-                || (oldManaCooldown > 0 && _manaRegenCooldown == 0))
-            {
-                Debug.LogError($"[PLAYER-REGEN] source={source ?? "tick"} hp={oldCurrentHP}->{_currentHPWire} mana={oldMana}->{_currentManaWire}/{maxMana} hpCooldown={oldHPCooldown}->{_regenCooldown} manaCooldown={oldManaCooldown}->{_manaRegenCooldown} ticks={ticks} hpFactor={_regenFactor} manaFactor={_manaRegenFactor}");
-            }
-            if (totalModifierTicks > 0)
-            {
-                Debug.LogError($"[PLAYER-REGEN-MOD] source={source ?? "tick"} hp={oldCurrentHP}->{_currentHPWire}/{maxHP} ticks={ticks} modTicks={totalModifierTicks} bonus={lastModifierBonus} modDelta={totalModifierDelta} active={_attributeModifiers.Count} sourceFunction=Unit::update@0x005093E0 attr=HIT_POINT_REGEN_BONUS");
-            }
         }
 
         public void AdvanceModifiersChild(string source = null)

@@ -24,8 +24,11 @@ namespace DungeonRunners.Networking
         private readonly Dictionary<int, uint> _pendingRoomClientTokens = new Dictionary<int, uint>();
         private uint _nextPendingRoomClientToken;
 
-        private void ApplyFlushedAvatarSpawnMessages(RRConnection conn, IReadOnlyList<byte[]> messages, IReadOnlyList<ClientEntityMessageRole> roles, uint simulationTick)
+        internal void ApplyFlushedRoomSpawns(RRConnection conn, IReadOnlyList<byte[]> messages, IReadOnlyList<ClientEntityMessageRole> roles, uint simulationTick)
         {
+            // Both room snapshots bypass the regular client-entity flush. Restored
+            // piles must become visible to the companion in this zone epoch too.
+            MarkGoldPileSpawnsFlushed(conn, messages);
             if (roles == null || roles.Count != messages.Count || conn.Avatar == null || conn.UnitBehaviorId == 0)
                 return;
             for (int i = 0; i < roles.Count; i++)
@@ -263,18 +266,18 @@ namespace DungeonRunners.Networking
                     _zoneInstanceRoomSeeds[GetDungeonLayoutSeedKey(participant, participant.CurrentZoneName)] = seed;
             }
 
-            var commonPackets = new List<(RRConnection Connection, byte[] Packet)>();
+            var commonPackets = new List<(RRConnection Connection, byte[] Packet, List<byte[]> Messages)>();
             foreach (RRConnection participant in commonParticipants)
             {
                 if (failedParticipants.Contains(participant) || !participant.IsConnected)
                     continue;
                 List<byte[]> commonMessages = participant.MessageQueue.DequeueAll(CLIENT_ENTITY_MOVEMENT_RECORD_BUDGET_PER_FLUSH);
-                commonPackets.Add((participant, BuildRoomEpochCommonPacket(seed, commonMessages)));
+                commonPackets.Add((participant, BuildRoomEpochCommonPacket(seed, commonMessages), commonMessages));
             }
 
             CombatRuntime.Instance.ApplyRoomEpochResetTransients(instanceKey, ResetRoomEpochPlayerMover);
 
-            foreach ((RRConnection participant, byte[] packet) in commonPackets)
+            foreach ((RRConnection participant, byte[] packet, List<byte[]> messages) in commonPackets)
             {
                 if (!SendCompressedAImmediate(participant, 0x01, 0x0F, packet, InferSendCompressedAEntitySynchInfoContext(participant, packet), "ROOM-EPOCH-COMMON"))
                 {
@@ -282,6 +285,7 @@ namespace DungeonRunners.Networking
                     participant.Disconnect();
                     continue;
                 }
+                ApplyFlushedRoomSpawns(participant, messages, null, simulationTick);
                 participant.LastClientEntityUpdateSerial = _clientEntityUpdateSerial;
             }
 
@@ -422,7 +426,7 @@ namespace DungeonRunners.Networking
             Debug.LogError($"[INTERVAL] tick={simulationTick} tickInterval=0x21 messageRatio={CLIENT_ENTITY_MESSAGE_RATIO} queuedSubmessages={messages.Count} block=ROOM-EPOCH-INITIAL-SNAPSHOT sourceFunction=ServerEntityManager::initNewClient@0x005DF320->writeIntervals@0x005E0E70");
             if (!SendCompressedA(conn, 0x01, 0x0F, packet, InferSendCompressedAEntitySynchInfoContext(conn, packet), "ROOM-EPOCH-INITIAL-SNAPSHOT"))
                 return false;
-            ApplyFlushedAvatarSpawnMessages(conn, messages, roles, simulationTick);
+            ApplyFlushedRoomSpawns(conn, messages, roles, simulationTick);
             return true;
         }
 

@@ -27,78 +27,15 @@ public partial class CombatRuntime
         return ComputeUnitDescRegenFactor(unitDescHealthRegenF32, GetRequiredGlobalKnobFixed32("MonsterHealthRegen"));
     }
 
-    private int ResolveMonsterHealthRegenModPct(Monster monster)
-    {
-        return 0;
-    }
-
     private int ResolveMonsterAdditiveHealthRegen(Monster monster)
     {
-        int additive = ResolveMonsterHitPointRegenBonusBase();
+        int additive = 0;
         if (monster?.AttributeModifiers == null || monster.AttributeModifiers.Count == 0)
             return additive;
         for (int i = 0; i < monster.AttributeModifiers.Count; i++)
             additive += monster.AttributeModifiers[i].HitPointRegenBonus
                 + ResolveMonsterModifierAttributeValue(monster.AttributeModifiers[i], "HIT_POINT_REGEN_BONUS");
         return additive;
-    }
-
-    private int ResolveMonsterHitPointRegenBonusBase()
-    {
-        return 0;
-    }
-
-    private int ResolveMonsterManaPointRegenBonusBase()
-    {
-        return 0;
-    }
-
-    internal static int ComputeUnitRegenDeltaWire(uint maxHPWire, int baseRegen, int regenModPct, int additiveRegen, bool cooldownActive)
-    {
-        if (maxHPWire == 0) return 0;
-        long regen;
-        long bonus = additiveRegen;
-        if (cooldownActive)
-        {
-            if (bonus == 0) return 0;
-            regen = bonus;
-        }
-        else
-        {
-            regen = (((long)regenModPct + CLIENT_PERCENT_SCALE) * baseRegen) / CLIENT_PERCENT_SCALE + bonus;
-        }
-
-        long delta = (regen * maxHPWire) / CLIENT_UNIT_REGEN_DIVISOR;
-        if (!cooldownActive)
-            delta += 1;
-        if (delta > int.MaxValue) return int.MaxValue;
-        if (delta < int.MinValue) return int.MinValue;
-        return (int)delta;
-    }
-
-    internal static uint ApplyUnitHPShiftWire(uint hpWire, uint maxHPWire, int deltaWire)
-    {
-        long shifted = (long)hpWire + deltaWire;
-        if (shifted <= 0) return 0;
-        if (shifted >= maxHPWire) return maxHPWire;
-        return (uint)shifted;
-    }
-
-    private int ComputeMonsterHealthRegenDeltaWire(Monster monster, bool cooldownActive)
-    {
-        if (monster == null) return 0;
-        return ComputeUnitRegenDeltaWire(
-            monster.MaxHPWire,
-            ResolveMonsterHealthRegenFactor(monster),
-            ResolveMonsterHealthRegenModPct(monster),
-            ResolveMonsterAdditiveHealthRegen(monster),
-            cooldownActive);
-    }
-
-    private void ResetMonsterHPRegenClock(Monster monster, uint tick)
-    {
-        if (monster == null) return;
-        _monsterHPRegenLastTick[monster.EntityId] = tick;
     }
 
     private int ResolveMonsterManaRegenFactor(Monster monster)
@@ -118,76 +55,42 @@ public partial class CombatRuntime
         return value > ushort.MaxValue ? ushort.MaxValue : (int)value;
     }
 
-    private int ComputeMonsterManaRegenDeltaWire(Monster monster, bool cooldownActive)
+    private void ApplyMonsterHealthRegen(Monster monster, int ticks, string source)
     {
-        if (monster == null || monster.MaxManaWire == 0) return 0;
-        return ComputeUnitRegenDeltaWire(
-            monster.MaxManaWire,
-            ResolveMonsterManaRegenFactor(monster),
-            0,
-            ResolveMonsterManaPointRegenBonusBase(),
-            cooldownActive);
-    }
-
-    private void ResetMonsterManaRegenClock(Monster monster, uint tick)
-    {
-        if (monster == null) return;
-        _monsterManaRegenLastTick[monster.EntityId] = tick;
-    }
-
-    private uint ApplyMonsterHealthRegen(Monster monster, uint tick, string source)
-    {
-        if (monster == null) return 0;
         uint hp = PeekRuntimeMonsterHPWire(monster);
         if (!monster.IsAlive || hp == 0 || monster.MaxHPWire == 0)
         {
-            ResetMonsterHPRegenClock(monster, tick);
-            _monsterHPRegenCooldownTicks.Remove(monster.EntityId);
-            return hp;
+            monster.HealthCooldown = 0;
+            return;
         }
-        _monsterHPRegenCooldownTicks.TryGetValue(monster.EntityId, out ushort cooldown);
-        if (hp >= monster.MaxHPWire && ResolveMonsterAdditiveHealthRegen(monster) >= 0 && cooldown == 0)
-        {
-            ResetMonsterHPRegenClock(monster, tick);
-            return hp;
-        }
-
-        if (!_monsterHPRegenLastTick.TryGetValue(monster.EntityId, out uint lastTick))
-            lastTick = tick > 0 ? tick - 1u : 0u;
-        int ticks = tick > lastTick ? (int)Math.Min((uint)int.MaxValue, tick - lastTick) : 0;
-        if (ticks <= 0) return hp;
-        _monsterHPRegenLastTick[monster.EntityId] = tick;
+        ushort cooldown = monster.HealthCooldown;
+        int additiveRegen = ResolveMonsterAdditiveHealthRegen(monster);
+        if (hp >= monster.MaxHPWire && additiveRegen >= 0 && cooldown == 0)
+            return;
 
         uint oldHP = hp;
         int regenFactor = ResolveMonsterHealthRegenFactor(monster);
-        int regenMod = ResolveMonsterHealthRegenModPct(monster);
-        int additiveRegen = ResolveMonsterAdditiveHealthRegen(monster);
         bool diedFromRegen = false;
         for (int tickIndex = 0; tickIndex < ticks && (hp < monster.MaxHPWire || additiveRegen < 0 || cooldown > 0); tickIndex++)
         {
             if (cooldown > 0)
                 cooldown--;
             bool cooldownActive = cooldown > 0;
-            int regenWire = ComputeMonsterHealthRegenDeltaWire(monster, cooldownActive);
+            int regenWire = UnitRegeneration.Delta(monster.MaxHPWire, regenFactor, additiveRegen, cooldownActive);
             if (regenWire != 0)
             {
-                hp = ApplyUnitHPShiftWire(hp, monster.MaxHPWire, regenWire);
+                hp = HealthWire.Shift(hp, monster.MaxHPWire, regenWire);
                 if (hp == 0)
                 {
                     diedFromRegen = true;
                     break;
                 }
             }
-            additiveRegen = ResolveMonsterAdditiveHealthRegen(monster);
         }
-        additiveRegen = ResolveMonsterAdditiveHealthRegen(monster);
 
-        if (cooldown > 0)
-            _monsterHPRegenCooldownTicks[monster.EntityId] = cooldown;
-        else
-            _monsterHPRegenCooldownTicks.Remove(monster.EntityId);
+        monster.HealthCooldown = cooldown;
 
-        if (oldHP == hp) return hp;
+        if (oldHP == hp) return;
 
         if (hp >= monster.MaxHPWire)
         {
@@ -196,13 +99,12 @@ public partial class CombatRuntime
         }
 
         monster.CurrentHPWire = hp;
-        Debug.LogError($"[MON-REGEN] {monster.Name}#{monster.EntityId} source={source ?? "unknown"} hp={oldHP / 256f:F2}->{hp / 256f:F2}/{monster.MaxHPWire / 256f:F2} ticks={ticks} cooldown={cooldown} base={regenFactor} mod={regenMod} additive={additiveRegen}");
+        Debug.LogError($"[MON-REGEN] {monster.Name}#{monster.EntityId} source={source ?? "unknown"} hp={oldHP / 256f:F2}->{hp / 256f:F2}/{monster.MaxHPWire / 256f:F2} ticks={ticks} cooldown={cooldown} base={regenFactor} mod=0 additive={additiveRegen}");
         if (diedFromRegen && monster.IsAlive)
         {
             Debug.LogError($"[MON-REGEN-DEATH] {monster.Name}#{monster.EntityId} curHp wire reached 0 via negative regen source={source ?? "regen"} sourceFunction=Unit::update@0x5093E0->setDead@0x50cb70");
             BeginMonsterDeathLifecycle(monster, "regen-to-zero");
         }
-        return hp;
     }
 
     private void AdvanceMonsterAttributeModifierTick(Monster monster)
@@ -343,56 +245,56 @@ public partial class CombatRuntime
         Debug.LogError($"[MON-ATTRMOD-APPLY] entity={monster.EntityId} key={modifierKey} regenBonus={hitPointRegenBonus} override={overrideTable} durationTicks={durationTicks}");
     }
 
-    private void ApplyMonsterManaRegen(Monster monster, uint tick, string source)
+    private void ApplyMonsterManaRegen(Monster monster, int ticks, string source)
     {
         if (monster == null) return;
         if (!monster.IsAlive || monster.MaxManaWire == 0)
         {
-            ResetMonsterManaRegenClock(monster, tick);
-            _monsterManaRegenCooldownTicks.Remove(monster.EntityId);
+            monster.ManaCooldown = 0;
             return;
         }
         if (monster.CurrentManaWire > monster.MaxManaWire)
             monster.CurrentManaWire = monster.MaxManaWire;
-        _monsterManaRegenCooldownTicks.TryGetValue(monster.EntityId, out ushort cooldown);
+        ushort cooldown = monster.ManaCooldown;
         if (monster.CurrentManaWire >= monster.MaxManaWire && cooldown == 0)
         {
-            ResetMonsterManaRegenClock(monster, tick);
             return;
         }
-        if (!_monsterManaRegenLastTick.TryGetValue(monster.EntityId, out uint lastTick))
-            lastTick = tick > 0 ? tick - 1u : 0u;
-        int ticks = tick > lastTick ? (int)Math.Min((uint)int.MaxValue, tick - lastTick) : 0;
-        if (ticks <= 0) return;
-        _monsterManaRegenLastTick[monster.EntityId] = tick;
-
         uint oldMana = monster.CurrentManaWire;
         uint mana = oldMana;
+        int regenFactor = ResolveMonsterManaRegenFactor(monster);
         for (int tickIndex = 0; tickIndex < ticks && (mana < monster.MaxManaWire || cooldown > 0); tickIndex++)
         {
             if (cooldown > 0)
                 cooldown--;
 
-            int regenWire = ComputeMonsterManaRegenDeltaWire(monster, cooldown > 0);
+            int regenWire = UnitRegeneration.Delta(monster.MaxManaWire, regenFactor, 0, cooldown > 0);
             if (regenWire == 0) continue;
-            mana = ApplyUnitHPShiftWire(mana, monster.MaxManaWire, regenWire);
+            mana = HealthWire.Shift(mana, monster.MaxManaWire, regenWire);
         }
 
-        if (cooldown > 0)
-            _monsterManaRegenCooldownTicks[monster.EntityId] = cooldown;
-        else
-            _monsterManaRegenCooldownTicks.Remove(monster.EntityId);
+        monster.ManaCooldown = cooldown;
 
         if (oldMana == mana) return;
         monster.CurrentManaWire = mana;
-        Debug.LogError($"[MON-MANA-REGEN] {monster.Name}#{monster.EntityId} source={source ?? "unknown"} mana={oldMana / 256f:F2}->{mana / 256f:F2}/{monster.MaxManaWire / 256f:F2} ticks={ticks} cooldown={cooldown} factor={ResolveMonsterManaRegenFactor(monster)}");
+        Debug.LogError($"[MON-MANA-REGEN] {monster.Name}#{monster.EntityId} source={source ?? "unknown"} mana={oldMana / 256f:F2}->{mana / 256f:F2}/{monster.MaxManaWire / 256f:F2} ticks={ticks} cooldown={cooldown} factor={regenFactor}");
     }
 
-    private uint ApplyMonsterVitalsRegen(Monster monster, uint tick, string source)
+    public void AdvanceMonsterUnitUpdateForEntity(uint entityId)
     {
-        uint hp = ApplyMonsterHealthRegen(monster, tick, source);
-        ApplyMonsterManaRegen(monster, tick, source);
-        return hp;
+        if (!_activeMonsters.TryGetValue(entityId, out var monster) || monster == null
+            || !monster.RegenClock.TryAdvance(_combatTick, out int ticks, includeFirstTick: true))
+            return;
+
+        AdvanceMonsterAttributeModifierTick(monster);
+        AdvanceMonsterCowardiceModifierTick(monster);
+        AdvanceMonsterAuraModifierTick(monster);
+        if ((monster.UnitFlags & 0x400) == 0 || ticks == 0)
+            return;
+
+        const string source = "Unit::update@0x5093E0";
+        ApplyMonsterHealthRegen(monster, ticks, source);
+        ApplyMonsterManaRegen(monster, ticks, source);
     }
 
     private uint GetRuntimeMonsterHPWire(Monster monster, string source = null)

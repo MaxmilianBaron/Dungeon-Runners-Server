@@ -41,17 +41,9 @@ public partial class GameServer
                     : endpoint.Address.ToString();
                 Debug.LogError($"[GAME-PORT] Connection from {remoteIP}:{endpoint.Port}");
 
-                string queueUser = QueueConnection.CheckAndConsumeQueueIP(remoteIP);
-                if (queueUser != null)
-                {
-                    Debug.LogError($"[QUEUE]  Queue connection from {remoteIP} for {queueUser} on GAME port");
-                }
-
                 int connId = _nextConnId++;
                 NetworkStream stream = client.GetStream();
                 var conn = new RRConnection(connId, client, stream);
-                if (queueUser != null)
-                    conn.LoginName = queueUser;
                 _connections.Add(conn);
                 Debug.Log($"Client {connId} connected from {client.Client.RemoteEndPoint}");
                 ServerRuntime.RunRoutine(this, HandleClientCoroutine(conn));
@@ -62,11 +54,6 @@ public partial class GameServer
 
     private IEnumerator HandleClientCoroutine(RRConnection conn)
     {
-        if (conn.LoginName != null)
-        {
-            LoadAccountFlags(conn.LoginName);
-        }
-
         while (_isRunning && conn.IsConnected && conn.Client.Connected)
         {
             try
@@ -84,15 +71,15 @@ public partial class GameServer
             yield return null;
         }
         Debug.Log($"Client {conn.ConnId} disconnected");
-        QueueConnection.PlayerDisconnected();
+        LoginHandoffs.Shared.LeaveGame(conn.ConnId);
         bool disconnectSnapshotOwned = false;
         uint disconnectCharacterId = conn.CharSqlId;
         if (conn.LoginAdmitted)
         {
-            bool hasSelectedCharacter = disconnectCharacterId != 0
-                || (!string.IsNullOrWhiteSpace(conn.LoginName) && _activeCharacter.ContainsKey(conn.LoginName));
-            if (!hasSelectedCharacter)
+            if (!ShouldCaptureDisconnectCharacter(conn))
             {
+                if (conn.IsRestoringCharacter)
+                    Debug.LogError($"[SAVE] phase=spawn-interrupted characterId={disconnectCharacterId} state=retain-persisted");
                 disconnectSnapshotOwned = true;
             }
             else if (TryCaptureDisconnectCharacterSnapshot(conn, out PendingDisconnectedCharacterSave pendingSave)
@@ -207,6 +194,7 @@ public partial class GameServer
         _encounterObjectSentByConn.Remove(conn.ConnId);
         _monsterSpawnSentByConn.Remove(conn.ConnId);
         CancelTradeOnDisconnect(conn);
+        CloseConnectionEntityIds(conn);
         _users.Remove(conn.ConnId);
         _connections.Remove(conn.ConnId);
 

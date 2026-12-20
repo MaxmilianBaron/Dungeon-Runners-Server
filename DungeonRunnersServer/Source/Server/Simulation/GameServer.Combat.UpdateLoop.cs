@@ -169,7 +169,7 @@ namespace DungeonRunners.Networking
         // The autosave list can outlive a zone transition. Only a spawned character
         // has completed inventory initialization. Zone and disconnect saves are separate.
         internal static bool CanAutoSave(RRConnection conn) =>
-            conn is { IsConnected: true, IsSpawned: true } && !string.IsNullOrEmpty(conn.LoginName);
+            conn is { IsConnected: true, IsSpawned: true, IsRestoringCharacter: false } && !string.IsNullOrEmpty(conn.LoginName);
 
         private void ProcessSimulationMaintenance(uint tickIndex)
         {

@@ -577,7 +577,7 @@ public partial class GameServer
         private static void ClearUseTarget(RRConnection conn)
         {
             if (conn == null) return;
-            conn.PickupAfterWeapon = null;
+            conn.ActivationAfterWeapon = null;
             conn.EndSkillApproach();
             conn.HasActiveUseTarget = false;
             conn.ActiveUseTargetTerminal = false;
@@ -973,11 +973,11 @@ public partial class GameServer
                     }
                 }
                 Debug.LogError($"[CONTROL] UseTarget slot target={conn.ActiveUseTargetId} tick={simulationTick} state=weapon-complete sourceFunction=UseTarget::States@0x00548370 state=0x18->4");
-                var pickup = conn.PickupAfterWeapon;
+                var activation = conn.ActivationAfterWeapon;
                 StopPlayerUseTargetActionSlot(conn, "UseTarget::States-weapon-complete", TargetActionEnd.Completed);
-                if (pickup is { } pending && pending.Generation == conn.MovementGeneration
+                if (activation is { } pending && pending.Generation == conn.MovementGeneration
                     && !conn.Knockback.BlocksActions)
-                    CompletePickupMovement(conn, pending.X, pending.Y);
+                    CompleteActivationMovement(conn, pending.X, pending.Y);
                 return;
             }
             if (conn.ActiveUseTargetRemoved)
@@ -1871,7 +1871,7 @@ public partial class GameServer
                             GCClass = skillGcClass,
                             DFCClass = "ActiveSkill",
                             Name = skillGcClass,
-                            Id = AllocateGeneralEntityId()
+                            Id = AllocateZoneEntityId(conn)
                         };
                         manip.AddChild(newSkill);
                         if (_playerSkillSlots.TryGetValue(connKey, out var slotMap))

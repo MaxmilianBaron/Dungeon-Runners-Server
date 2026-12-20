@@ -51,10 +51,6 @@ public partial class CombatRuntime
         _componentToEntityMap.Remove(monster.ModifiersId);
         _componentToEntityMap.Remove(monster.UnitId);
         _monsterRuntimeDamageCommitted.Remove(entityId);
-        _monsterHPRegenLastTick.Remove(entityId);
-        _monsterHPRegenCooldownTicks.Remove(entityId);
-        _monsterManaRegenLastTick.Remove(entityId);
-        _monsterManaRegenCooldownTicks.Remove(entityId);
         _monsterStateTraceSignatures.Remove(entityId);
         _meleeBehaviorContexts.Remove(entityId);
         if (destroyRoomOwnedSubEntities && !deferRoomOwnedSubEntities)

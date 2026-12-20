@@ -397,20 +397,11 @@ namespace DungeonRunners.Networking
                 byte subtype = reader.ReadByte();
                 uint oneTimeKey = reader.ReadUInt32();
 
-                Debug.Log($"OneTimeKey: 0x{oneTimeKey:X8}");
-
-                if (!GlobalSessions.TryConsume(oneTimeKey, out var user) || string.IsNullOrEmpty(user))
+                if (!LoginHandoffs.Shared.TryEnterGame(oneTimeKey, conn.ConnId, out string user))
                 {
-                    if (conn.LoginName != null)
-                    {
-                        user = conn.LoginName;
-                        Debug.LogError($"[QUEUE] Accepting queue connection for {user} (no OneTimeKey needed)");
-                    }
-                    else
-                    {
-                        Debug.LogError($"Invalid OneTimeKey 0x{oneTimeKey:X8}");
-                        return;
-                    }
+                    Debug.LogWarning($"[LOGIN] rejected conn={conn.ConnId} reason=invalid-handoff");
+                    conn.Disconnect();
+                    return;
                 }
 
                 BeginInitialLoginAdmission(conn, user);
@@ -783,17 +774,17 @@ namespace DungeonRunners.Networking
                 playerObject.Id = savedChar.id;
 
                 var avatar = GCObjectFactory.LoadCharacterSelectionAvatar(savedChar);
-                avatar.Id = AllocateGeneralEntityId();
+                avatar.Id = AllocateZoneEntityId(conn);
 
                 foreach (var child in avatar.Children)
                 {
-                    child.Id = AllocateGeneralEntityId();
+                    child.Id = AllocateZoneEntityId(conn);
                     if (child.Children != null)
                     {
                         foreach (var grandchild in child.Children)
                         {
                             if (grandchild.Id == 0)
-                                grandchild.Id = AllocateGeneralEntityId();
+                                grandchild.Id = AllocateZoneEntityId(conn);
                         }
                     }
                 }
@@ -801,7 +792,7 @@ namespace DungeonRunners.Networking
                 playerObject.AddChild(avatar);
 
                 var procModifierObject = GCObjectFactory.NewProcModifier();
-                procModifierObject.Id = AllocateGeneralEntityId();
+                procModifierObject.Id = AllocateZoneEntityId(conn);
                 playerObject.AddChild(procModifierObject);
 
                 var writer = new LEWriter();

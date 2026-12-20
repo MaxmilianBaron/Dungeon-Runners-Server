@@ -62,7 +62,7 @@ namespace DungeonRunners.Combat
 
         private IEnumerable<CombatTarget> GetCombatTargetsInEntityOrder()
         {
-            foreach (uint entityId in _entityOrder)
+            foreach (uint entityId in _entityUpdates)
                 if (!IsSummonInitializationPending(entityId) && TryGetCombatTarget(entityId, out CombatTarget target))
                     yield return target;
         }
@@ -98,14 +98,14 @@ namespace DungeonRunners.Combat
                         TargetEntityId = target.EntityId, damageWire, source,
                         Before = playerHPBefore, After = target.PlayerState.CurrentHPWire
                     }, sourceMonster?.EntityId);
-                RecordMonsterCombatParticipation(sourceMonster, target.EntityId, playerHPBefore - target.PlayerState.CurrentHPWire);
+                RecordMonsterCombatParticipation(sourceMonster, target.EntityId, HealthWire.Lost(playerHPBefore, target.PlayerState.CurrentHPWire));
                 return;
             }
             Monster victim = target?.Monster;
             if (victim == null || !victim.IsAlive || damageWire == 0)
                 return;
             uint before = PeekRuntimeMonsterHPWire(victim);
-            uint after = damageWire >= before ? 0 : before - damageWire;
+            uint after = HealthWire.AfterDamage(before, damageWire);
             NotifyMonsterOnAttackedAdmission(victim, sourceMonster?.EntityId ?? 0, source);
             RecordMonsterCombatParticipation(victim, sourceMonster?.EntityId ?? 0, before - after);
             RecordMonsterCombatParticipation(sourceMonster, victim.EntityId, before - after);

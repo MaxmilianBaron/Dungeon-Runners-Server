@@ -240,109 +240,6 @@ public partial class CombatRuntime
             return DamageResolver.ResolveMonsterAttackRating(monster);
         }
 
-        private static uint ApplyDamageTakenModWire(uint damageWire, int damageTakenModPercent)
-        {
-            if (damageWire == 0) return 0;
-            if (damageTakenModPercent < 1) return 0;
-            ulong scaled = (ulong)damageWire * (uint)damageTakenModPercent / 100u;
-            return scaled >= uint.MaxValue ? uint.MaxValue : (uint)scaled;
-        }
-
-        private static int ResolveMonsterDamageTypeTakenMod(Monster monster, int damageTypeId)
-        {
-            if (monster == null) return 100;
-            return damageTypeId switch
-            {
-                3 => monster.FireDamageTakenModPercent + monster.GetActiveAttributeModifierValue("FIRE_DAMAGE_TAKEN_MOD"),
-                4 => monster.IceDamageTakenModPercent + monster.GetActiveAttributeModifierValue("ICE_DAMAGE_TAKEN_MOD"),
-                5 => monster.PoisonDamageTakenModPercent + monster.GetActiveAttributeModifierValue("POISON_DAMAGE_TAKEN_MOD"),
-                6 => monster.ShadowDamageTakenModPercent + monster.GetActiveAttributeModifierValue("SHADOW_DAMAGE_TAKEN_MOD"),
-                7 => monster.DivineDamageTakenModPercent + monster.GetActiveAttributeModifierValue("DIVINE_DAMAGE_TAKEN_MOD"),
-                _ => 100
-            };
-        }
-
-        private sealed class DamageQueryResult
-        {
-            public uint AdjustedDamageWire;
-            public int DamageTakenMod = 100;
-            public int DamageTypeMod = 100;
-            public string ResultName = "NONE";
-            public uint ResistRaw;
-            public int ResistChanceWire;
-        }
-
-        private enum DamageResistResult
-        {
-            None = 0,
-            Immune = 1,
-            Resisted = 2,
-            Vulnerable = 3
-        }
-
-        private static bool PassesMonsterSpellEffectResistance(
-            Monster source, Monster target, bool hostile, SpellEffectResistance resistance, string effectPath)
-        {
-            if (!hostile || resistance.DamageTypeId == 0 || ReferenceEquals(source, target))
-                return true;
-
-            DamageResistResult result = CheckMonsterDamageResist(
-                target, 3, resistance.DamageTypeId, resistance.ScaleF32, source.Level, out _, out _, effectPath);
-            return result is not (DamageResistResult.Immune or DamageResistResult.Resisted);
-        }
-
-        public bool ResolveSpellDamageResistance(Monster monster, int damageTypeId, int attackerLevel, string source, out bool vulnerable)
-        {
-            DamageResistResult result = CheckMonsterDamageResist(monster, 3, damageTypeId, 0x100, attackerLevel, out _, out _, source);
-            vulnerable = result == DamageResistResult.Vulnerable;
-            return result != DamageResistResult.Immune && result != DamageResistResult.Resisted;
-        }
-
-        private static DamageQueryResult ApplyDamageQueryWire(uint damageWire, Monster monster, int damageTypeId, byte damageKind, string source, int attackerLevel, bool spellEffectResistResolved = false, bool spellEffectVulnerable = false)
-        {
-            var result = new DamageQueryResult
-            {
-                AdjustedDamageWire = damageWire,
-                DamageTakenMod = monster != null ? monster.DamageTakenModPercent : 100,
-                DamageTypeMod = ResolveMonsterDamageTypeTakenMod(monster, damageTypeId),
-                ResultName = "NONE"
-            };
-
-            result.AdjustedDamageWire = ApplyDamageTakenModWire(result.AdjustedDamageWire, result.DamageTakenMod);
-            if (damageTypeId >= 3 && damageTypeId <= 7 && result.DamageTypeMod != 100)
-            {
-                if (result.DamageTypeMod < 1)
-                {
-                    result.AdjustedDamageWire = 0;
-                    result.ResultName = "TYPE_ABSORB";
-                    return result;
-                }
-                result.AdjustedDamageWire = ApplyDamageTakenModWire(result.AdjustedDamageWire, result.DamageTypeMod);
-            }
-
-            if (result.AdjustedDamageWire == 0 || monster == null)
-                return result;
-
-            if (spellEffectResistResolved)
-            {
-                result.ResultName = spellEffectVulnerable ? "VULNERABLE" : "NONE";
-                return result;
-            }
-
-            DamageResistResult resist = CheckMonsterDamageResist(monster, damageKind, damageTypeId, 0x100, attackerLevel, out int resistChanceWire, out uint resistRaw, source);
-            result.ResistChanceWire = resistChanceWire;
-            result.ResistRaw = resistRaw;
-            result.ResultName = resist.ToString().ToUpperInvariant();
-            if (resist == DamageResistResult.Immune || resist == DamageResistResult.Resisted)
-            {
-                result.AdjustedDamageWire = 0;
-                return result;
-            }
-            if (resist == DamageResistResult.Vulnerable)
-                result.AdjustedDamageWire = ClampWireAdd(result.AdjustedDamageWire, result.AdjustedDamageWire);
-            return result;
-        }
-
         public bool ApplySpellKnockDownEffectToMonster(MersenneTwister rng, Monster target, int attackerLevel, int strength, int chanceWire, string marker, uint sourceEntityId = 0, bool useWeaponImpactPosition = false, (int X, int Y)? effectSourcePosition = null)
         {
             if (target == null || !target.IsAlive)
@@ -398,221 +295,6 @@ public partial class CombatRuntime
                 resist += (int)(((long)(diff - 0x500) * 0x500) >> 8);
             if (resist < 0x500) resist = 0x500;
             return resist;
-        }
-
-        private static int ResolveResistanceChanceWire(int resistWire, int fixedScale, int attackerLevel,
-            int defenderLevel, bool applySpellLevels, bool avatar)
-        {
-            // Unit::CheckDamageResist truncates the scaled rating before multiplying by 75.
-            attackerLevel = Math.Max(1, attackerLevel);
-            long scaledResist = ((long)resistWire * fixedScale) >> 8;
-            long ratio = (scaledResist << 8) / (attackerLevel * 0x0D00);
-            int chance = (int)((ratio * 0x4B00L) >> 8);
-            int cap = avatar ? 0x5A00 : 0x6400;
-            if (applySpellLevels && chance < 0x6400)
-            {
-                chance += (defenderLevel - attackerLevel) * 0x500;
-                cap = 0x5A00;
-                if (chance > 0 && chance < 0x500)
-                    chance = 0x500;
-            }
-            return avatar ? Math.Clamp(chance, -0x6400, cap) : Math.Min(chance, cap);
-        }
-
-        private static DamageResistResult CheckMonsterDamageResist(Monster monster, byte damageKind, int damageTypeId, int fixedScale, int attackerLevel, out int resistChanceWire, out uint resistRaw, string source)
-        {
-            resistChanceWire = 0;
-            resistRaw = 0;
-            if (monster?.Slots == null)
-                return DamageResistResult.None;
-
-            if (unchecked(monster.Slots.Get(UnitSlot.DamageImmunity) + monster.GetActiveAttributeModifierValue("DAMAGE_IMMUNITY")) > 0)
-            {
-                resistChanceWire = 0x6400;
-                Debug.LogError($"[DAMAGE-RESIST] target={monster.Name}#{monster.EntityId} result=IMMUNE chance=100.00 raw=0x00000000 damageKind={damageKind} damageTypeId={damageTypeId} source={source ?? "unknown"} sourceFunction=Unit::CheckDamageResist@0x0050B660");
-                return DamageResistResult.Immune;
-            }
-
-            int resistWire = monster.Slots.Get(UnitSlot.DamageResist) * 0x100;
-            if (damageKind == 3)
-                resistWire += monster.Slots.Get(UnitSlot.MagicResist) * 0x100;
-            resistWire += ResolveMonsterDamageTypeResist(monster, damageTypeId) * 0x100;
-
-            resistChanceWire = ResolveResistanceChanceWire(resistWire, fixedScale, attackerLevel, monster.Level,
-                applySpellLevels: damageKind == 3 && monster.UnitDescIsAlive, avatar: false);
-            if (resistChanceWire >= 0x6400)
-                return DamageResistResult.Immune;
-
-            MersenneTwister rng = monster.Rng;
-            if (rng == null)
-            {
-                Debug.LogError($"[DAMAGE-RESIST] target={monster.Name}#{monster.EntityId} result=NO_RNG chance={resistChanceWire / 256f:F2} raw=0x00000000 damageKind={damageKind} damageTypeId={damageTypeId} source={source ?? "unknown"} reason=missing-unit-owned-rng sourceFunction=Unit::CheckDamageResist@0x0050B660");
-                return DamageResistResult.None;
-            }
-
-            resistRaw = RngLedger.Generate(rng, "unitOwnedCombat", "Unit::CheckDamageResist", $"{monster.Name}#{monster.EntityId}");
-            int roll = (int)(resistRaw % 0x6400);
-            DamageResistResult result;
-            if (resistChanceWire < 0)
-                result = roll < -resistChanceWire ? DamageResistResult.Vulnerable : DamageResistResult.None;
-            else
-                result = roll < resistChanceWire ? DamageResistResult.Resisted : DamageResistResult.None;
-            Debug.LogError($"[DAMAGE-RESIST] target={monster.Name}#{monster.EntityId} result={result.ToString().ToUpperInvariant()} chance={resistChanceWire / 256f:F2} roll={roll / 256f:F2} raw=0x{resistRaw:X8} damageKind={damageKind} damageTypeId={damageTypeId} source={source ?? "unknown"} rngPos={rng.CallsSinceReseed} sourceFunction=Unit::CheckDamageResist@0x0050B660");
-            return result;
-        }
-
-        private static int ResolveMonsterDamageTypeResist(Monster monster, int damageTypeId)
-        {
-            if (monster?.Slots == null) return 0;
-            return damageTypeId switch
-            {
-                0 => monster.Slots.Get(UnitSlot.CrushingResist),
-                1 => monster.Slots.Get(UnitSlot.PiercingResist),
-                2 => monster.Slots.Get(UnitSlot.SlashingResist),
-                3 => monster.Slots.Get(UnitSlot.FireResist),
-                4 => monster.Slots.Get(UnitSlot.IceResist),
-                5 => monster.Slots.Get(UnitSlot.PoisonResist),
-                6 => monster.Slots.Get(UnitSlot.ShadowResist),
-                7 => monster.Slots.Get(UnitSlot.DivineResist),
-                _ => 0
-            };
-        }
-
-
-        private static DamageQueryResult ApplyPlayerDamageQueryWire(uint damageWire, CombatTarget target, Monster attacker, int damageTypeId, byte damageKind, string source, int attackerLevel, MersenneTwister rng, bool resistable)
-        {
-            if (target?.Monster != null)
-                return ApplyDamageQueryWire(damageWire, target.Monster, damageTypeId, damageKind, source, attackerLevel,
-                    spellEffectResistResolved: !resistable);
-            PlayerState state = target?.PlayerState;
-            var result = new DamageQueryResult
-            {
-                AdjustedDamageWire = damageWire,
-                DamageTakenMod = state != null ? state.DamageTakenMod : 100,
-                DamageTypeMod = ResolvePlayerDamageTypeTakenMod(state, damageTypeId),
-                ResultName = "NONE"
-            };
-
-            if (state != null && state.HasAnyDamageImmunity)
-            {
-                result.AdjustedDamageWire = 0;
-                result.ResultName = "IMMUNE";
-                result.ResistChanceWire = 0x6400;
-                Debug.LogError($"[DAMAGE-RESIST] target={target.Name}#{target.EntityId} result=IMMUNE chance=100.00 raw=0x00000000 damageKind={damageKind} damageTypeId={damageTypeId} source={source ?? "unknown"} sourceFunction=Unit::CheckDamageResist@0x0050B660 target=Avatar");
-                return result;
-            }
-
-            result.AdjustedDamageWire = ApplyDamageTakenModWire(result.AdjustedDamageWire, result.DamageTakenMod);
-            if (damageTypeId >= 3 && damageTypeId <= 7 && result.DamageTypeMod != 100)
-            {
-                if (result.DamageTypeMod < 1)
-                {
-                    result.AdjustedDamageWire = 0;
-                    result.ResultName = "TYPE_ABSORB";
-                    return result;
-                }
-                result.AdjustedDamageWire = ApplyDamageTakenModWire(result.AdjustedDamageWire, result.DamageTypeMod);
-            }
-
-            if (result.AdjustedDamageWire == 0 || target == null)
-                return result;
-
-            if (!resistable)
-                return result;
-
-            DamageResistResult resist = CheckPlayerDamageResist(target, attacker, damageKind, damageTypeId, 0x100, attackerLevel, rng, out int resistChanceWire, out uint resistRaw, source);
-            result.ResistChanceWire = resistChanceWire;
-            result.ResistRaw = resistRaw;
-            result.ResultName = resist.ToString().ToUpperInvariant();
-            if (resist == DamageResistResult.Immune || resist == DamageResistResult.Resisted)
-            {
-                result.AdjustedDamageWire = 0;
-                return result;
-            }
-            if (resist == DamageResistResult.Vulnerable)
-                result.AdjustedDamageWire = ClampWireAdd(result.AdjustedDamageWire, result.AdjustedDamageWire);
-            return result;
-        }
-
-        private static DamageResistResult CheckPlayerDamageResist(CombatTarget target, Monster attacker, byte damageKind, int damageTypeId, int fixedScale, int attackerLevel, MersenneTwister rng, out int resistChanceWire, out uint resistRaw, string source)
-        {
-            resistChanceWire = 0;
-            resistRaw = 0;
-            PlayerState state = target?.PlayerState;
-            if (state == null)
-                return DamageResistResult.None;
-
-            int resistWire = GetEquipmentStatSum(state, "DAMAGE_RESIST", "DAMAGERESIST") * 0x100;
-            if (damageKind == 3)
-                resistWire += GetEquipmentStatSum(state, "MAGIC_DAMAGE_RESIST", "MAGIC_RESIST", "MAGICDAMAGERESIST", "MAGICRESIST") * 0x100;
-            resistWire += ResolvePlayerDamageTypeResist(state, damageTypeId) * 0x100;
-
-            resistChanceWire = ResolveResistanceChanceWire(resistWire, fixedScale, attackerLevel, target.Level,
-                applySpellLevels: damageKind == 3 && attacker != null, avatar: true);
-
-            if (rng == null)
-            {
-                Debug.LogError($"[DAMAGE-RESIST] target={target.Name}#{target.EntityId} result=NO_RNG chance={resistChanceWire / 256f:F2} raw=0x00000000 damageKind={damageKind} damageTypeId={damageTypeId} source={source ?? "unknown"} reason=missing-world-rng sourceFunction=Unit::CheckDamageResist@0x0050B660 target=Avatar attacker={attacker?.Name ?? "unknown"}#{attacker?.EntityId ?? 0}");
-                return DamageResistResult.None;
-            }
-
-            resistRaw = RngLedger.Generate(rng, "unitOwnedCombat", "Unit::CheckDamageResist", $"{target.Name}#{target.EntityId}");
-            int roll = (int)(resistRaw % 0x6400);
-            DamageResistResult result;
-            if (resistChanceWire < 0)
-                result = roll < -resistChanceWire ? DamageResistResult.Vulnerable : DamageResistResult.None;
-            else
-                result = roll < resistChanceWire ? DamageResistResult.Resisted : DamageResistResult.None;
-            Debug.LogError($"[DAMAGE-RESIST] target={target.Name}#{target.EntityId} result={result.ToString().ToUpperInvariant()} chance={resistChanceWire / 256f:F2} roll={roll / 256f:F2} raw=0x{resistRaw:X8} damageKind={damageKind} damageTypeId={damageTypeId} source={source ?? "unknown"} rngPos={rng.CallsSinceReseed} sourceFunction=Unit::CheckDamageResist@0x0050B660 target=Avatar attacker={attacker?.Name ?? "unknown"}#{attacker?.EntityId ?? 0}");
-            return result;
-        }
-
-        private static int ResolvePlayerDamageTypeResist(PlayerState state, int damageTypeId)
-        {
-            int authoredModifier = damageTypeId switch
-            {
-                0 => state?.GetActiveAttributeModifierValue("CRUSHING_DAMAGE_RESIST") ?? 0,
-                1 => state?.GetActiveAttributeModifierValue("PIERCING_DAMAGE_RESIST") ?? 0,
-                2 => state?.GetActiveAttributeModifierValue("SLASHING_DAMAGE_RESIST") ?? 0,
-                3 => state?.GetActiveAttributeModifierValue("FIRE_DAMAGE_RESIST") ?? 0,
-                4 => state?.GetActiveAttributeModifierValue("ICE_DAMAGE_RESIST") ?? 0,
-                5 => state?.GetActiveAttributeModifierValue("POISON_DAMAGE_RESIST") ?? 0,
-                6 => state?.GetActiveAttributeModifierValue("SHADOW_DAMAGE_RESIST") ?? 0,
-                7 => state?.GetActiveAttributeModifierValue("DIVINE_DAMAGE_RESIST") ?? 0,
-                _ => 0
-            };
-            return authoredModifier + (damageTypeId switch
-            {
-                0 => GetEquipmentStatSum(state, "CRUSHING_DAMAGE_RESIST", "CRUSHINGDAMAGERESIST"),
-                1 => GetEquipmentStatSum(state, "PIERCING_DAMAGE_RESIST", "PIERCINGDAMAGERESIST"),
-                2 => GetEquipmentStatSum(state, "SLASHING_DAMAGE_RESIST", "SLASHINGDAMAGERESIST"),
-                3 => GetEquipmentStatSum(state, "FIRE_DAMAGE_RESIST", "FIREDAMAGERESIST"),
-                4 => GetEquipmentStatSum(state, "ICE_DAMAGE_RESIST", "ICEDAMAGERESIST", "COLD_DAMAGE_RESIST", "COLDDAMAGERESIST"),
-                5 => GetEquipmentStatSum(state, "POISON_DAMAGE_RESIST", "POISONDAMAGERESIST"),
-                6 => GetEquipmentStatSum(state, "SHADOW_DAMAGE_RESIST", "SHADOWDAMAGERESIST"),
-                7 => GetEquipmentStatSum(state, "DIVINE_DAMAGE_RESIST", "DIVINEDAMAGERESIST"),
-                _ => 0
-            });
-        }
-
-        private static int ResolvePlayerDamageTypeTakenMod(PlayerState state, int damageTypeId)
-        {
-            int mod = damageTypeId switch
-            {
-                3 => GetEquipmentStatSum(state, "FIRE_DAMAGE_TAKEN_MOD", "FIREDAMAGETAKENMOD"),
-                4 => GetEquipmentStatSum(state, "ICE_DAMAGE_TAKEN_MOD", "ICEDAMAGETAKENMOD", "COLD_DAMAGE_TAKEN_MOD", "COLDDAMAGETAKENMOD"),
-                5 => GetEquipmentStatSum(state, "POISON_DAMAGE_TAKEN_MOD", "POISONDAMAGETAKENMOD"),
-                6 => GetEquipmentStatSum(state, "SHADOW_DAMAGE_TAKEN_MOD", "SHADOWDAMAGETAKENMOD"),
-                7 => GetEquipmentStatSum(state, "DIVINE_DAMAGE_TAKEN_MOD", "DIVINEDAMAGETAKENMOD"),
-                _ => 0
-            };
-            return 100 + mod;
-        }
-
-        private static int DamageResistLogCode(DamageQueryResult query)
-        {
-            if (query == null || query.ResultName == "NONE") return 0;
-            return query.ResultName == "VULNERABLE" ? 3 : 1;
         }
 
         private static int GetEquipmentStatSum(PlayerState state, params string[] keys)
@@ -903,21 +585,8 @@ public partial class CombatRuntime
                 }
                 else
                 {
-                    ApplyCombatTargetQueriedDamage(monster, target, adjustedDamageWire, source ?? marker);
-                    HandlePlayerMeleeDefense(monster, target, rng, false, adjustedDamageWire);
-                    uint newHPWire = target.CurrentHPWire;
-                    target.IsAlive = newHPWire > 0;
-                    uint appliedDamageWire = currentHPWire - newHPWire;
-                    uint effectRaw = ConsumeOnApplyDamageEffectRng(rng, "monster", monster, target, currentHPWire, newHPWire, appliedDamageWire, source ?? marker ?? "Weapon::applyDamage");
-                    DispatchMonsterHitProcs(monster, target, MonsterUsesProjectileWeapon(monster) ? "RANGED" : "MELEE", damageResult.DamageTypeId, adjustedDamageWire, source ?? marker ?? "Weapon::applyDamage");
-                    DispatchCombatTargetDamageEvent(target, rng, target.EntityId, target.Name, source ?? marker ?? "Weapon::applyDamage");
-                    if (currentHPWire > newHPWire)
-                        ApplyMonsterOnDamageCallback(monster, currentHPWire - newHPWire, source ?? marker);
-                    if (newHPWire == 0)
-                    {
-                        TryCommitCombatTargetDeathEvent(target, source ?? marker ?? "Weapon::applyDamage");
-                        RemovePlayerDamageModifiersForTarget(target.EntityId, source ?? marker ?? "monster-damage-death");
-                    }
+                    var (newHPWire, effectRaw) = ApplyMonsterWeaponHit(monster, target, rng, damageResult.DamageTypeId,
+                        currentHPWire, adjustedDamageWire, source ?? marker, isSkill: false);
                     Debug.LogError($"[{marker}] {monster.Name}#{monster.EntityId}->{target.Name} HIT source={source} damageWire={adjustedDamageWire} preQueryWire={damageWire} hpWire={currentHPWire}->{newHPWire}/{target.MaxHPWire} rangeWire=[{minDamage},{maxDamage}] avgWire={averageDamage} ar={attackRating} dr={defenseRating} levels={attackerLevel}->{defenderLevel} hitThreshold={hitThreshold} rngPos={rng.CallsSinceReseed} anim={monster.AttackAnimationIndex} use=0x{monster.AttackUseRaw:X8} sound=0x{monster.AttackSoundRaw:X8} soundGate=0x{monster.AttackSoundGateRaw:X8} soundRepeat=0x{monster.AttackSoundRepeatRaw:X8} hit=0x{hitRaw:X8}/{hitRoll} block=0x{blockRaw:X8}/{blockRoll}/{blockChance} dmgRaw=0x{damageRaw:X8} distF32={distF32} result={query.ResultName}");
                     Debug.LogError($"[CLIENT-DAMAGE-CONTRACT] source={source ?? marker ?? "monster"} target={target.Name}#{target.EntityId} weaponClassId={damageResult.WeaponClassId} damageTypeId={damageResult.DamageTypeId} rawRollWire={damageWire} preQueryWire={damageWire} damageTakenMod={query.DamageTakenMod:F2} typeMod={query.DamageTypeMod:F2} postQueryWire={adjustedDamageWire} hp={currentHPWire}->{newHPWire}/{target.MaxHPWire} resist={query.ResultName} resistRaw=0x{query.ResistRaw:X8} resistChance={query.ResistChanceWire / 256f:F2} clientTick={_combatTick} target=Avatar");
                     Debug.LogError($"[PLAYER-DAMAGE] source=monster attacker={monster.Name}#{monster.EntityId} target={target.Name}#{target.EntityId} result=HIT damageWire={adjustedDamageWire} preQueryWire={damageWire} hp={currentHPWire}->{newHPWire}/{target.MaxHPWire} marker={marker} source={source} hitRaw=0x{hitRaw:X8} blockRaw=0x{blockRaw:X8} damageRaw=0x{damageRaw:X8} effectRaw=0x{effectRaw:X8} rngSeed=0x{runtime.Seed:X8} rngPos={rng.CallsSinceReseed}");
@@ -1228,22 +897,9 @@ public partial class CombatRuntime
                 }
                 else
                 {
-                    ApplyCombatTargetQueriedDamage(monster, target, adjustedDamageWire, source ?? marker);
-                    HandlePlayerMeleeDefense(monster, target, rng, false, adjustedDamageWire);
-                    uint afterHP = target.CurrentHPWire;
-                    target.IsAlive = afterHP > 0;
+                    var (afterHP, effectRaw) = ApplyMonsterWeaponHit(monster, target, rng, damageResult.DamageTypeId,
+                        beforeHP, adjustedDamageWire, source ?? marker, isSkill: true);
                     hpShifted = afterHP != beforeHP;
-                    uint appliedDamageWire = beforeHP - afterHP;
-                    uint effectRaw = ConsumeOnApplyDamageEffectRng(rng, "monster-skill", monster, target, beforeHP, afterHP, appliedDamageWire, source ?? marker ?? "SpellWeaponDamageEffect");
-                    DispatchMonsterHitProcs(monster, target, MonsterUsesProjectileWeapon(monster) ? "RANGED" : "MELEE", damageResult.DamageTypeId, adjustedDamageWire, source ?? marker ?? "SpellWeaponDamageEffect");
-                    DispatchCombatTargetDamageEvent(target, rng, target.EntityId, target.Name, source ?? marker ?? "SpellWeaponDamageEffect");
-                    if (beforeHP > afterHP)
-                        ApplyMonsterOnDamageCallback(monster, beforeHP - afterHP, source ?? marker ?? "SpellWeaponDamageEffect");
-                    if (afterHP == 0)
-                    {
-                        TryCommitCombatTargetDeathEvent(target, source ?? marker ?? "SpellWeaponDamageEffect");
-                        RemovePlayerDamageModifiersForTarget(target.EntityId, source ?? marker ?? "SpellWeaponDamageEffect");
-                    }
                     bool modifierApplied = effect.DamageModifier != null && target.CurrentHPWire > 0 && ApplyPlayerDamageModifierFromMonster(monster, target, effect.DamageModifier, source ?? marker ?? "SpellWeaponDamageEffect");
                     Debug.LogError($"[SPELL-WEAPON-DAMAGE] {monster.Name}#{monster.EntityId}->{target.Name} HIT skill={effect.SkillPath} effect={effect.WeaponEffectPath} damageWire={adjustedDamageWire} preQueryWire={damageWire} hpWire={beforeHP}->{afterHP}/{target.MaxHPWire} arMod={effect.AttackRatingMod} ar={baseAttackRating}->{damageInput.AttackRating} dmgMod={baseDamageMod}->{damageInput.DamageMod} hit=0x{damageResult.HitRaw:X8}/{damageResult.HitRoll} block=0x{damageResult.BlockRaw:X8}/{damageResult.BlockRoll}/{damageResult.BlockChance} dmgRaw=0x{damageResult.DamageRaw:X8} effectRaw=0x{effectRaw:X8} modifierApplied={modifierApplied} distF32={distF32} rngPos={rng.CallsSinceReseed} result={query.ResultName} sourceFunction=Weapon::applyDamage@0x00597E50");
                     Debug.LogError($"[CLIENT-DAMAGE-CONTRACT] source={source ?? marker ?? "SpellWeaponDamageEffect"} target={target.Name}#{target.EntityId} weaponClassId={damageResult.WeaponClassId} damageTypeId={damageResult.DamageTypeId} rawRollWire={damageWire} preQueryWire={damageWire} damageTakenMod={query.DamageTakenMod:F2} typeMod={query.DamageTypeMod:F2} postQueryWire={adjustedDamageWire} hp={beforeHP}->{afterHP}/{target.MaxHPWire} resist={query.ResultName} resistRaw=0x{query.ResistRaw:X8} resistChance={query.ResistChanceWire / 256f:F2} clientTick={_combatTick} target=Avatar");
@@ -1264,6 +920,32 @@ public partial class CombatRuntime
 
             ConsumeWeaponStunActionRng(rng, monster, target, effect, marker, source);
             return hpShifted;
+        }
+
+        // A weapon skill uses a different hit query, but shares the same reaction and proc order.
+        private (uint HPAfterDefense, uint EffectRaw) ApplyMonsterWeaponHit(
+            Monster monster, CombatTarget target, MersenneTwister rng, int damageTypeId,
+            uint before, uint damage, string source, bool isSkill)
+        {
+            ApplyCombatTargetQueriedDamage(monster, target, damage, source);
+            HandlePlayerMeleeDefense(monster, target, rng, false, damage);
+            uint after = target.CurrentHPWire;
+            target.IsAlive = after > 0;
+            uint lost = HealthWire.Lost(before, after);
+            string origin = source ?? (isSkill ? "SpellWeaponDamageEffect" : "Weapon::applyDamage");
+            uint effectRaw = ConsumeOnApplyDamageEffectRng(rng, isSkill ? "monster-skill" : "monster",
+                monster, target, before, after, lost, origin);
+            DispatchMonsterHitProcs(monster, target, MonsterUsesProjectileWeapon(monster) ? "RANGED" : "MELEE",
+                damageTypeId, damage, origin);
+            DispatchCombatTargetDamageEvent(target, rng, target.EntityId, target.Name, origin);
+            if (lost > 0)
+                ApplyMonsterOnDamageCallback(monster, lost, isSkill ? origin : source);
+            if (after == 0)
+            {
+                TryCommitCombatTargetDeathEvent(target, origin);
+                RemovePlayerDamageModifiersForTarget(target.EntityId, isSkill ? origin : source ?? "monster-damage-death");
+            }
+            return (after, effectRaw);
         }
 
         private bool TryResolveMonsterHitPointRegenSkillEffect(Monster monster, out MonsterHitPointRegenSkillEffect effect)

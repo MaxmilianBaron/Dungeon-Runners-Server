@@ -7,6 +7,8 @@ using DungeonRunners.Core;
 
 namespace DungeonRunners.Combat
 {
+    internal readonly record struct DirectWeaponHit(uint Tick, uint Before, uint After, ulong HealthRevision);
+
     public class WeaponUseRuntime
     {
         private static WeaponUseRuntime _instance;
@@ -631,7 +633,7 @@ namespace DungeonRunners.Combat
                 && TryGetPlayerCycle(playerEntityId, out _, out WeaponUseState cycle)
                 && cycle.Monster != null
                 && cycle.Monster.EntityId == targetEntityId
-                && cycle.LastDirectHitSimulationTick == simulationTick;
+                && cycle.LastDirectHit.Tick == simulationTick;
         }
 
         public bool WasDirectPlayerWeaponHitAppliedAtTick(uint playerEntityId, uint simulationTick)
@@ -639,14 +641,12 @@ namespace DungeonRunners.Combat
             return playerEntityId != 0
                 && simulationTick != 0
                 && TryGetPlayerCycle(playerEntityId, out _, out WeaponUseState cycle)
-                && cycle.LastDirectHitSimulationTick == simulationTick;
+                && cycle.LastDirectHit.Tick == simulationTick;
         }
 
-        public bool TryGetRecentDirectPlayerWeaponHit(uint playerEntityId, uint targetEntityId, uint simulationTick, uint maxAgeTicks, out uint hitTick, out uint previousHPWire, out uint newHPWire)
+        internal bool TryGetRecentDirectPlayerWeaponHit(uint playerEntityId, uint targetEntityId, uint simulationTick, uint maxAgeTicks, out DirectWeaponHit hit)
         {
-            hitTick = 0;
-            previousHPWire = 0;
-            newHPWire = 0;
+            hit = default;
             if (playerEntityId == 0
                 || targetEntityId == 0
                 || simulationTick == 0
@@ -654,14 +654,13 @@ namespace DungeonRunners.Combat
                 || cycle.Monster == null
                 || cycle.Monster.EntityId != targetEntityId
                 || IsProjectileRangedCycle(cycle)
-                || cycle.LastDirectHitSimulationTick == 0
-                || cycle.LastDirectHitSimulationTick > simulationTick
-                || simulationTick - cycle.LastDirectHitSimulationTick > maxAgeTicks)
+                || cycle.LastDirectHit.Tick == 0
+                || cycle.LastDirectHit.Tick > simulationTick
+                || simulationTick - cycle.LastDirectHit.Tick > maxAgeTicks
+                || cycle.LastDirectHit.Before <= cycle.LastDirectHit.After)
                 return false;
-            hitTick = cycle.LastDirectHitSimulationTick;
-            previousHPWire = cycle.LastDirectHitPreviousHPWire;
-            newHPWire = cycle.LastDirectHitNewHPWire;
-            return previousHPWire > newHPWire;
+            hit = cycle.LastDirectHit;
+            return true;
         }
 
         public void TickPlayerWeaponManipulatorChild(uint playerEntityId, uint simulationTick)
@@ -956,9 +955,7 @@ namespace DungeonRunners.Combat
             cycle.InstanceKey = ResolveCycleInstanceKey(cycle, monster, cycle.Connection, "BeginCycle");
             cycle.UseTargetUseNotBeforeTick = 0;
             cycle.TickCounter = 0;
-            cycle.LastDirectHitSimulationTick = 0;
-            cycle.LastDirectHitPreviousHPWire = 0;
-            cycle.LastDirectHitNewHPWire = 0;
+            cycle.LastDirectHit = default;
             ResetSwingRngState(cycle);
             cycle.LastSimulationTick = simulationTick;
             cycle.CycleStartTick = simulationTick;
@@ -1382,9 +1379,8 @@ namespace DungeonRunners.Combat
                         applied = CombatRuntime.Instance.ApplyPlayerWeaponDamageToMonsterWire(cycle.Monster, damageResult, $"WeaponUseState-HIT swing={cycle.SwingCount}", out oldHPWire, out newHPWire, out killed, out effectRaw, rng, "player-weapon", (uint)Math.Max(0, absoluteHitTick), playerEntityId);
                         if (applied)
                         {
-                            cycle.LastDirectHitSimulationTick = (uint)Math.Max(0, simulationTick);
-                            cycle.LastDirectHitPreviousHPWire = oldHPWire;
-                            cycle.LastDirectHitNewHPWire = newHPWire;
+                            cycle.LastDirectHit = new((uint)Math.Max(0, simulationTick), oldHPWire,
+                                newHPWire, cycle.Monster.HealthRevision);
                             CombatRuntime.Instance.NotifyMonsterDamagedByPlayer(cycle.Monster, playerEntityId, "damage");
                         }
                         cycle.ImpactSoundRaw = impactSoundRaw;
@@ -2612,9 +2608,7 @@ namespace DungeonRunners.Combat
         public int CycleStartTick;
         public bool ProcFired;
         public bool HitFired;
-        public uint LastDirectHitSimulationTick;
-        public uint LastDirectHitPreviousHPWire;
-        public uint LastDirectHitNewHPWire;
+        internal DirectWeaponHit LastDirectHit;
         public bool AttackSoundFired;
         public int RangedHitEventsFired;
         public int RangedSoundEventsFired;

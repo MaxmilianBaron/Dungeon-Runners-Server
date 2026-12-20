@@ -24,6 +24,7 @@ namespace DungeonRunners.Core
         public int BodyOffset { get; private set; }
 
         private short[] _walkHeights = Array.Empty<short>();
+        internal ReadOnlySpan<short> WalkHeights => _walkHeights;
         private List<VerticalRange>[] _blockBuckets = Array.Empty<List<VerticalRange>>();
         private bool _hasBlockExtents;
         private int _blockMinFixedX;
@@ -363,6 +364,7 @@ namespace DungeonRunners.Core
             return lowCompare != 0 ? lowCompare : left.HighZ.CompareTo(right.HighZ);
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
         public bool GetHeight(int xFixed8, int yFixed8, out int heightFixed8)
         {
             heightFixed8 = 0;

@@ -1061,22 +1061,9 @@ public partial class GameServer
             Monster monster = ResolveMonsterForComponent(componentId, ownerEntityId);
             if (monster != null)
             {
-                EntitySynchInfoAuthority.Instance.RegisterMonster(monster);
                 string monsterPacketName = $"{packetName} context={context} cid={componentId} sub=0x{subtype:X2} owner={monster.EntityId}";
-                CombatRuntime.EntitySynchInfoVisibilityCutoff hpCutoff = CombatRuntime.Instance.GetEntitySynchInfoValidationCutoff(context, monsterPacketName);
-                uint validationCutoffTick = hpCutoff.Tick;
-                string runtimeInstanceKey = !string.IsNullOrWhiteSpace(monster.InstanceKey) ? monster.InstanceKey : monster.ZoneName;
-                int rngPos = CombatRuntime.Instance.GetRoomRngPosForInstance(runtimeInstanceKey);
-                conn.EntitySchedulerMirror.ObserveSuffixCutoff(runtimeInstanceKey, validationCutoffTick, hpCutoff.IncludeSubEntityEffects, hpCutoff.Phase, monsterPacketName);
-                if (ShouldKeepMonsterComponentEntitySynchInfoEmpty(context, packetName))
-                {
-                    decision = EntitySynchInfoDecision.Empty(EntitySynchInfoOwner.Monster, monsterPacketName);
-                    return true;
-                }
-                CombatRuntime.Instance.TryResolveMonsterEntitySynchInfoHP(monster, context, monsterPacketName, hpCutoff, out uint monsterHPWire, out string monsterHPReason);
-                EntitySynchInfoAuthority.Instance.RecordMonsterOutboundHP(monster, monsterHPWire, monsterPacketName);
-                string provenance = $"{monsterHPReason}; visibleCutoffTick={validationCutoffTick}; cutoffPhase={hpCutoff.Phase}; includeSubEntity={hpCutoff.IncludeSubEntityEffects}; cutoffReason={hpCutoff.Reason}; lastEntity={hpCutoff.LastEntityTick}; lastSubEntity={hpCutoff.LastSubEntityTick}";
-                decision = EntitySynchInfoDecision.HP(EntitySynchInfoOwner.Monster, monsterHPWire, $"{monsterPacketName} {monsterHPReason}", monster.EntityId, componentId != 0 ? componentId : monster.BehaviorId, subtype, provenance, validationCutoffTick, runtimeInstanceKey, conn.EntitySchedulerMirror.SchedulerTick, conn.EntitySchedulerMirror.SubEntityPhase, rngPos, monsterHPReason);
+                decision = ResolveMonsterReplicationHP(conn, monster, componentId, subtype, context, monsterPacketName,
+                    includeHP: !ShouldKeepMonsterComponentEntitySynchInfoEmpty(context, packetName));
                 return true;
             }
 
