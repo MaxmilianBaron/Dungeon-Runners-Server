@@ -147,6 +147,11 @@ namespace DungeonRunners.Networking
 
         internal void EnterPlayerKnockback(RRConnection conn, int x, int y, int z)
         {
+            // A promoted cast and a push may enter on the same tick, before the avatar update.
+            // Complete the cast's movement transition before retiring the displaced generation.
+            if (conn.UsePositionActionMirrored && !conn.UsePositionWeaponAction
+                && conn.UsePositionActionApplyTick == _combatTick && !conn.UsePositionActionStoppedFollowClient)
+                StopIdleMovementForPositionCast(conn, _combatTick);
             byte before = conn.MovementGeneration;
             InterruptTargetForKnockback(conn, _combatTick);
             // Displacement starts a new movement generation even when a cast

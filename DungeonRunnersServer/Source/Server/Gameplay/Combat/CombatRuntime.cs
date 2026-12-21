@@ -688,21 +688,36 @@ namespace DungeonRunners.Combat
                         ClearMonsterCowardiceModifier(unit, "solo-room-return");
                         WanderSimulator.Instance.UnregisterEntity(unit.EntityId);
                         RegisterPendingWander(unit);
+                        RestoreSoloWander(unit);
                         continue;
                     }
                 }
                 if (unit.Behavior.IsIdleState)
                 {
-                    WanderSimulator.Instance.RestoreSoloDestination(unit);
+                    RestoreSoloWander(unit);
                     continue;
                 }
                 var context = BuildMeleeBehaviorContextForMonster(unit);
                 if (context != null && unit.Behavior.ResumeIdleAfterTargetLoss(context))
+                {
                     RegisterPendingWander(unit);
+                    RestoreSoloWander(unit);
+                }
             }
 
             _entityUpdates.MoveBeforeFirst(avatarId, id =>
                 _activeMonsters.TryGetValue(id, out var monster) && MatchesInstance(monster, instanceKey));
+        }
+
+        private static void RestoreSoloWander(Monster unit)
+        {
+            // The snapshot resumes Wander, but a stale combat state would freeze
+            // its timer on the server while the returning client advances it.
+            if (unit.Behavior.CurrentAction != Behavior.MonsterBehavior2.ActionSlot.Wander
+                || unit.AttackPending || unit.BehaviorAssistSourceEntityId != 0 || unit.AlertSourceEntityId != 0)
+                return;
+            unit.State = MonsterState.Idle;
+            WanderSimulator.Instance.RestoreSoloDestination(unit);
         }
 
         public List<uint> GetEntityOrderSnapshot()
@@ -1220,7 +1235,8 @@ namespace DungeonRunners.Combat
         public void CaptureMonsterFollowTargetStateForEntity(
             uint entityId,
             bool useUnitFollowClientActionTarget = false,
-            byte? actionTargetMoverMode = null)
+            byte? actionTargetMoverMode = null,
+            byte? ownerMoverMode = null)
         {
             if (!_players.TryGetValue(entityId, out CombatPlayer player) || player == null)
                 return;
@@ -1240,8 +1256,10 @@ namespace DungeonRunners.Combat
                 player.MonsterActionTargetPosFixedY = player.OwnerAckFollowClientPosFixedY;
                 player.MonsterActionTargetPosFixedZ = player.OwnerAckFollowClientPosFixedZ;
             }
-            if (actionTargetMoverMode.HasValue)
-                player.MonsterActionTargetMoverMode = actionTargetMoverMode.Value;
+            // A collision query must observe position and movement from the same queue.
+            player.MonsterActionTargetMoverMode = useUnitFollowClientActionTarget
+                ? actionTargetMoverMode ?? player.ClientSimulationMoverMode
+                : ownerMoverMode ?? player.OwnerAckFollowClientMoverMode;
         }
 
         public void TraverseAvatarMovementSampleFixed(uint entityId, int posFixedX, int posFixedY, int posFixedZ)

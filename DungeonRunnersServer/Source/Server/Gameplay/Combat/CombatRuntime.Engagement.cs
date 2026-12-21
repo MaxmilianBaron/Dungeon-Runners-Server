@@ -698,7 +698,7 @@ public partial class CombatRuntime
             return Math.Max(1, monster.Slots.Get(UnitSlot.Agility, 10));
         }
 
-        public MonsterModifierApplyResult AdvancePlayerDamageModifierRuntime(uint onlyTargetEntityId, uint simulationTick, string source, long? onlyOrder = null)
+        private MonsterModifierApplyResult AdvancePlayerDamageModifierRuntime(uint onlyTargetEntityId, uint simulationTick, string source, long onlyOrder, string key)
         {
             int nowTick = (int)simulationTick;
             var aggregate = new MonsterModifierApplyResult
@@ -707,164 +707,157 @@ public partial class CombatRuntime
             };
             if (_activePlayerDamageModifiers.Count == 0)
                 return aggregate;
-            var keys = _activePlayerDamageModifiers
-                .OrderBy(entry => entry.Value?.Order ?? long.MaxValue)
-                .Select(entry => entry.Key)
-                .ToList();
-            foreach (string key in keys)
+            if (!_activePlayerDamageModifiers.TryGetValue(key, out var mod) || mod == null)
+                return aggregate;
+            if (mod.Order != onlyOrder || (onlyTargetEntityId != 0 && mod.TargetEntityId != onlyTargetEntityId))
+                return aggregate;
+            if (!TryGetCombatTarget(mod.TargetEntityId, out var target) || target == null || !target.HasUnitState)
             {
-                if (!_activePlayerDamageModifiers.TryGetValue(key, out var mod) || mod == null)
-                    continue;
-                if ((onlyOrder.HasValue && mod.Order != onlyOrder.Value) || (onlyTargetEntityId != 0 && mod.TargetEntityId != onlyTargetEntityId))
-                    continue;
-                if (!TryGetCombatTarget(mod.TargetEntityId, out var target) || target == null || !target.HasUnitState)
+                _activePlayerDamageModifiers.Remove(key);
+                _playerModifierNetworkIds.Remove(key);
+                Debug.LogError($"[PLAYER-EFFECTMOD] remove target={mod.TargetEntityId} modifier={mod.ModifierKey} source={source ?? "unknown"} reason=missing-target sourceFunction=EffectMod::update@0x0055FE70");
+                return aggregate;
+            }
+            if (!target.IsAlive || target.CurrentHPWire == 0)
+            {
+                if (mod.RemoveOnDeath)
                 {
+                    RaisePlayerModifierRemove(null, target, key, mod.ModifierPath, mod.SkillPath, mod.EffectPath, source ?? "unknown", "ModifierDesc.RemoveOnDeath Modifiers::processRemoveModifier@0x00502390");
                     _activePlayerDamageModifiers.Remove(key);
-                    _playerModifierNetworkIds.Remove(key);
-                    Debug.LogError($"[PLAYER-EFFECTMOD] remove target={mod.TargetEntityId} modifier={mod.ModifierKey} source={source ?? "unknown"} reason=missing-target sourceFunction=EffectMod::update@0x0055FE70");
-                    continue;
+                    Debug.LogError($"[PLAYER-EFFECTMOD] remove target={target.Name}#{target.EntityId} modifier={mod.ModifierKey} source={source ?? "unknown"} reason=RemoveOnDeath sourceFunction=ModifierDesc.RemoveOnDeath");
                 }
-                if (!target.IsAlive || target.CurrentHPWire == 0)
+                return aggregate;
+            }
+            if (!_activeMonsters.TryGetValue(mod.SourceEntityId, out var sourceMonster) || sourceMonster == null)
+            {
+                RaisePlayerModifierRemove(null, target, key, mod.ModifierPath, mod.SkillPath, mod.EffectPath, source ?? "unknown", "EffectMod::update@0x0055FE70 Modifiers::processRemoveModifier@0x00502390");
+                _activePlayerDamageModifiers.Remove(key);
+                Debug.LogError($"[PLAYER-EFFECTMOD] remove target={target.Name}#{target.EntityId} modifier={mod.ModifierKey} source={source ?? "unknown"} reason=missing-source-monster sourceFunction=EffectMod::update@0x0055FE70");
+                return aggregate;
+            }
+            if (!MatchesInstance(sourceMonster, target.InstanceKey))
+            {
+                RaisePlayerModifierRemove(sourceMonster, target, key, mod.ModifierPath, mod.SkillPath, mod.EffectPath, source ?? "unknown", "EffectMod::update@0x0055FE70 Modifiers::processRemoveModifier@0x00502390");
+                _activePlayerDamageModifiers.Remove(key);
+                Debug.LogError($"[PLAYER-EFFECTMOD] remove target={target.Name}#{target.EntityId} modifier={mod.ModifierKey} source={source ?? "unknown"} reason=instance-mismatch sourceFunction=EffectMod::update@0x0055FE70");
+                return aggregate;
+            }
+
+            MersenneTwister modRng = GetRoomRngForMonster(sourceMonster);
+            if (modRng == null)
+            {
+                RuntimeEvidence.LogFallbackHit(
+                    "rng-instance",
+                    "player-effectmod-missing-instance-rng",
+                    $"target={target.EntityId} sourceMonster={sourceMonster.EntityId} source={source ?? "unknown"}",
+                    64);
+                Debug.LogError($"[PLAYER-EFFECTMOD] skip tick target={target.Name}#{target.EntityId} sourceMonster={sourceMonster.Name}#{sourceMonster.EntityId} source={source ?? "unknown"} reason=missing-instance-rng");
+                return aggregate;
+            }
+            bool expiredBeforeTick = mod.DurationTicks > 0 && nowTick >= mod.ExpireTick;
+            if (expiredBeforeTick && (mod.MaxTicks == 0 || mod.TicksApplied >= mod.MaxTicks || mod.NextTick > mod.ExpireTick))
+            {
+                RaisePlayerModifierRemove(sourceMonster, target, key, mod.ModifierPath, mod.SkillPath, mod.EffectPath, source ?? "unknown", "Modifiers::update@0x00501E50 Modifiers::removeModifierLocal@0x00501B50");
+                _activePlayerDamageModifiers.Remove(key);
+                Debug.LogError($"[PLAYER-EFFECTMOD] complete target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} ticks={mod.TicksApplied}/{mod.MaxTicks} hp={target.CurrentHPWire} reason=duration-expired expireTick={mod.ExpireTick} nowTick={nowTick} source={source ?? "unknown"} sourceFunction=Modifier::update@0x004FF1B0 EffectMod::update@0x0055FE70");
+                return aggregate;
+            }
+            if (nowTick < mod.NextTick)
+                return aggregate;
+
+            int dueTicksProcessed = 0;
+            while (dueTicksProcessed == 0 && nowTick >= mod.NextTick && mod.TicksApplied < mod.MaxTicks && mod.NextTick <= mod.ExpireTick && target.IsAlive && target.CurrentHPWire > 0)
+            {
+                dueTicksProcessed++;
+                int tickIndex = mod.TicksApplied + 1;
+                int chanceWire = Math.Clamp(mod.ChanceWire, 0, 0x6400);
+                uint chanceRaw = 0;
+                uint chanceRoll = 0;
+                if (chanceWire < 0x6400)
                 {
-                    if (mod.RemoveOnDeath)
+                    chanceRaw = RngLedger.Generate(modRng, "room", "EffectMod::applyEffect:SpellDamageEffect::CheckChance", $"{sourceMonster.Name}#{sourceMonster.EntityId}->{target.Name}#{target.EntityId}");
+                    chanceRoll = chanceRaw % 0x6464u;
+                    if (chanceRoll >= (uint)chanceWire)
                     {
-                        RaisePlayerModifierRemove(null, target, key, mod.ModifierPath, mod.SkillPath, mod.EffectPath, source ?? "unknown", "ModifierDesc.RemoveOnDeath Modifiers::processRemoveModifier@0x00502390");
-                        _activePlayerDamageModifiers.Remove(key);
-                        Debug.LogError($"[PLAYER-EFFECTMOD] remove target={target.Name}#{target.EntityId} modifier={mod.ModifierKey} source={source ?? "unknown"} reason=RemoveOnDeath sourceFunction=ModifierDesc.RemoveOnDeath");
+                        Debug.LogError($"[PLAYER-EFFECTMOD-TICK] target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} tick={tickIndex}/{mod.MaxTicks} result=MISS skill={mod.SkillPath} modifier={mod.ModifierPath} effect={mod.ModifierEffectPath} chanceWire={chanceWire} chanceRaw=0x{chanceRaw:X8} chanceRoll={chanceRoll} dueTick={mod.NextTick} nowTick={nowTick} rngAfter={modRng.CallsSinceReseed} sourceFunction=EffectMod::applyEffect@0x0055FF70 SpellDamageEffect::doEffect@0x0054FD20 SpellEffect::CheckChance@0x00545FF0");
+                        mod.TicksApplied++;
+                        aggregate.TicksApplied++;
+                        mod.NextTick += Math.Max(1, (int)mod.FrequencyTicks);
+                        continue;
                     }
-                    continue;
                 }
-                if (!_activeMonsters.TryGetValue(mod.SourceEntityId, out var sourceMonster) || sourceMonster == null)
+                int minDamage;
+                int maxDamage;
+                ComputeMonsterSpellDamageRange(sourceMonster, mod.DamageTypeId, mod.DamageModF32, mod.DamageVolatilityF32, out minDamage, out maxDamage);
+
+                uint damageRaw = 0;
+                if ((minDamage >> 8) != (maxDamage >> 8))
+                    damageRaw = RngLedger.Generate(modRng, "room", "EffectMod::applyEffect:SpellDamageEffect::damage", $"{sourceMonster.Name}#{sourceMonster.EntityId}->{target.Name}#{target.EntityId}");
+                int rawDamageWire = DamageResolver.RollSpellDamageRange(minDamage, maxDamage, damageRaw);
+                uint damageWire = (uint)Math.Max(0, rawDamageWire);
+                uint beforeHP = target.CurrentHPWire;
+                DamageQueryResult query = ApplyPlayerDamageQueryWire(damageWire, target, sourceMonster, mod.DamageTypeId, mod.DamageKind, source ?? "EffectMod::applyEffect", mod.SourceLevel, modRng, true);
+                uint adjustedDamageWire = query.AdjustedDamageWire;
+                uint afterHP = beforeHP;
+                uint effectRaw = 0;
+                bool applied = adjustedDamageWire > 0;
+
+                if (applied)
                 {
-                    RaisePlayerModifierRemove(null, target, key, mod.ModifierPath, mod.SkillPath, mod.EffectPath, source ?? "unknown", "EffectMod::update@0x0055FE70 Modifiers::processRemoveModifier@0x00502390");
+                    ApplyCombatTargetQueriedDamage(sourceMonster, target, adjustedDamageWire, source);
+                    afterHP = target.CurrentHPWire;
+                    target.IsAlive = afterHP > 0;
+                    uint appliedDamageWire = beforeHP > afterHP ? beforeHP - afterHP : 0u;
+                    int damageStunMod = ResolveSpellDamageStunMod(mod.DamageStunMod, sourceMonster.Slots?.Get(UnitSlot.StunMod, sourceMonster.StunMod) ?? sourceMonster.StunMod);
+                    effectRaw = ConsumeOnApplyDamageEffectRng(modRng, "monster-effectmod", sourceMonster, target, beforeHP, afterHP, appliedDamageWire, damageStunMod, source ?? "EffectMod::applyEffect");
+                }
+                if (applied)
+                    DispatchMonsterHitProcs(sourceMonster, target, mod.AttackType, mod.DamageTypeId, adjustedDamageWire, source ?? "EffectMod::applyEffect");
+                DispatchCombatTargetDamageEvent(target, modRng, target.EntityId, target.Name, source ?? "EffectMod::applyEffect");
+                if (mod.DamageKind != 3 && beforeHP > afterHP)
+                    ApplyMonsterOnDamageCallback(sourceMonster, beforeHP - afterHP, source ?? "EffectMod::applyEffect");
+                if (afterHP == 0)
+                    TryCommitCombatTargetDeathEvent(target, source ?? "EffectMod::target-death");
+
+                string resultName = applied ? "HIT" : query.ResultName;
+                Debug.LogError($"[PLAYER-EFFECTMOD-TICK] target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} tick={tickIndex}/{mod.MaxTicks} result={resultName} skill={mod.SkillPath} modifier={mod.ModifierPath} effect={mod.ModifierEffectPath} attackType={mod.AttackType} damageType={mod.DamageType} damageTypeId={mod.DamageTypeId} damageKind={mod.DamageKind} chanceWire={chanceWire} chanceRaw=0x{chanceRaw:X8} chanceRoll={chanceRoll} preQueryWire={damageWire} damageWire={adjustedDamageWire} hp={beforeHP}->{afterHP}/{target.MaxHPWire} range=[{minDamage},{maxDamage}] damageRaw=0x{damageRaw:X8} effectRaw=0x{effectRaw:X8} resist={DamageResistLogCode(query)} dueTick={mod.NextTick} nowTick={nowTick} rngAfter={modRng.CallsSinceReseed} sourceFunction=EffectMod::applyEffect@0x0055FF70 SpellDamageEffect::doEffect@0x0054FD20");
+                Debug.LogError($"[CLIENT-DAMAGE-CONTRACT] source={source ?? "EffectMod::applyEffect"} target={target.Name}#{target.EntityId} damageTypeId={mod.DamageTypeId} damageKind={mod.DamageKind} rawRollWire={damageWire} preQueryWire={damageWire} damageTakenMod={query.DamageTakenMod:F2} typeMod={query.DamageTypeMod:F2} postQueryWire={adjustedDamageWire} hp={beforeHP}->{afterHP}/{target.MaxHPWire} resist={query.ResultName} resistRaw=0x{query.ResistRaw:X8} resistChance={query.ResistChanceWire / 256f:F2} clientDamageTick={mod.NextTick} target=Avatar sourceFunction=Damage::apply@0x004F6580 Unit::onQueryApplyDamage@0x0050B9C0");
+                Debug.LogError($"[PLAYER-DAMAGE] source=monster-effectmod attacker={sourceMonster.Name}#{sourceMonster.EntityId} target={target.Name}#{target.EntityId} result={resultName} skill={mod.SkillPath} damageWire={adjustedDamageWire} preQueryWire={damageWire} hp={beforeHP}->{afterHP}/{target.MaxHPWire} marker=SPELL-MOD source={source} damageRaw=0x{damageRaw:X8} effectRaw=0x{effectRaw:X8} rngPos={modRng.CallsSinceReseed}");
+                uint resolvedAfterHP = afterHP;
+                if (applied)
+                {
+                    resolvedAfterHP = target.CurrentHPWire;
+                    target.IsAlive = resolvedAfterHP > 0;
+                }
+                if (applied)
+                    RaiseCombatTargetDamageResolved(sourceMonster, target, true, resolvedAfterHP, source != null ? $"EffectMod::applyEffect:{source}" : "EffectMod::applyEffect");
+
+                aggregate.DamageApplied |= applied;
+                aggregate.Died |= resolvedAfterHP == 0;
+                if (aggregate.TicksApplied == 0)
+                    aggregate.OldHPWire = beforeHP;
+                aggregate.NewHPWire = resolvedAfterHP;
+                mod.TicksApplied++;
+                aggregate.TicksApplied++;
+                mod.NextTick += Math.Max(1, (int)mod.FrequencyTicks);
+                if (resolvedAfterHP == 0)
+                {
+                    RemovePlayerDamageModifiersForTarget(target.EntityId, source ?? "EffectMod::target-death");
+                    break;
+                }
+            }
+
+            if (_activePlayerDamageModifiers.TryGetValue(key, out var afterMod))
+            {
+                bool targetDead = !target.IsAlive || target.CurrentHPWire == 0;
+                bool expired = afterMod.DurationTicks > 0 && nowTick >= afterMod.ExpireTick;
+                bool removeAfterTick = expired || (targetDead && afterMod.RemoveOnDeath);
+                if (removeAfterTick)
+                {
+                    string reason = targetDead && afterMod.RemoveOnDeath ? "RemoveOnDeath" : "duration-expired";
+                    RaisePlayerModifierRemove(sourceMonster, target, key, afterMod.ModifierPath, afterMod.SkillPath, afterMod.EffectPath, source ?? "unknown", reason == "RemoveOnDeath" ? "ModifierDesc.RemoveOnDeath Modifiers::processRemoveModifier@0x00502390" : "Modifiers::update@0x00501E50 Modifiers::removeModifierLocal@0x00501B50");
                     _activePlayerDamageModifiers.Remove(key);
-                    Debug.LogError($"[PLAYER-EFFECTMOD] remove target={target.Name}#{target.EntityId} modifier={mod.ModifierKey} source={source ?? "unknown"} reason=missing-source-monster sourceFunction=EffectMod::update@0x0055FE70");
-                    continue;
-                }
-                if (!MatchesInstance(sourceMonster, target.InstanceKey))
-                {
-                    RaisePlayerModifierRemove(sourceMonster, target, key, mod.ModifierPath, mod.SkillPath, mod.EffectPath, source ?? "unknown", "EffectMod::update@0x0055FE70 Modifiers::processRemoveModifier@0x00502390");
-                    _activePlayerDamageModifiers.Remove(key);
-                    Debug.LogError($"[PLAYER-EFFECTMOD] remove target={target.Name}#{target.EntityId} modifier={mod.ModifierKey} source={source ?? "unknown"} reason=instance-mismatch sourceFunction=EffectMod::update@0x0055FE70");
-                    continue;
-                }
-
-                MersenneTwister modRng = GetRoomRngForMonster(sourceMonster);
-                if (modRng == null)
-                {
-                    RuntimeEvidence.LogFallbackHit(
-                        "rng-instance",
-                        "player-effectmod-missing-instance-rng",
-                        $"target={target.EntityId} sourceMonster={sourceMonster.EntityId} source={source ?? "unknown"}",
-                        64);
-                    Debug.LogError($"[PLAYER-EFFECTMOD] skip tick target={target.Name}#{target.EntityId} sourceMonster={sourceMonster.Name}#{sourceMonster.EntityId} source={source ?? "unknown"} reason=missing-instance-rng");
-                    continue;
-                }
-                bool expiredBeforeTick = mod.DurationTicks > 0 && nowTick >= mod.ExpireTick;
-                if (expiredBeforeTick && (mod.MaxTicks == 0 || mod.TicksApplied >= mod.MaxTicks || mod.NextTick > mod.ExpireTick))
-                {
-                    RaisePlayerModifierRemove(sourceMonster, target, key, mod.ModifierPath, mod.SkillPath, mod.EffectPath, source ?? "unknown", "Modifiers::update@0x00501E50 Modifiers::removeModifierLocal@0x00501B50");
-                    _activePlayerDamageModifiers.Remove(key);
-                    Debug.LogError($"[PLAYER-EFFECTMOD] complete target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} ticks={mod.TicksApplied}/{mod.MaxTicks} hp={target.CurrentHPWire} reason=duration-expired expireTick={mod.ExpireTick} nowTick={nowTick} source={source ?? "unknown"} sourceFunction=Modifier::update@0x004FF1B0 EffectMod::update@0x0055FE70");
-                    continue;
-                }
-                if (nowTick < mod.NextTick)
-                    continue;
-
-                int dueTicksProcessed = 0;
-                while (dueTicksProcessed == 0 && nowTick >= mod.NextTick && mod.TicksApplied < mod.MaxTicks && mod.NextTick <= mod.ExpireTick && target.IsAlive && target.CurrentHPWire > 0)
-                {
-                    dueTicksProcessed++;
-                    int tickIndex = mod.TicksApplied + 1;
-                    int chanceWire = Math.Clamp(mod.ChanceWire, 0, 0x6400);
-                    uint chanceRaw = 0;
-                    uint chanceRoll = 0;
-                    if (chanceWire < 0x6400)
-                    {
-                        chanceRaw = RngLedger.Generate(modRng, "room", "EffectMod::applyEffect:SpellDamageEffect::CheckChance", $"{sourceMonster.Name}#{sourceMonster.EntityId}->{target.Name}#{target.EntityId}");
-                        chanceRoll = chanceRaw % 0x6464u;
-                        if (chanceRoll >= (uint)chanceWire)
-                        {
-                            Debug.LogError($"[PLAYER-EFFECTMOD-TICK] target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} tick={tickIndex}/{mod.MaxTicks} result=MISS skill={mod.SkillPath} modifier={mod.ModifierPath} effect={mod.ModifierEffectPath} chanceWire={chanceWire} chanceRaw=0x{chanceRaw:X8} chanceRoll={chanceRoll} dueTick={mod.NextTick} nowTick={nowTick} rngAfter={modRng.CallsSinceReseed} sourceFunction=EffectMod::applyEffect@0x0055FF70 SpellDamageEffect::doEffect@0x0054FD20 SpellEffect::CheckChance@0x00545FF0");
-                            mod.TicksApplied++;
-                            aggregate.TicksApplied++;
-                            mod.NextTick += Math.Max(1, (int)mod.FrequencyTicks);
-                            continue;
-                        }
-                    }
-                    int minDamage;
-                    int maxDamage;
-                    ComputeMonsterSpellDamageRange(sourceMonster, mod.DamageTypeId, mod.DamageModF32, mod.DamageVolatilityF32, out minDamage, out maxDamage);
-
-                    uint damageRaw = 0;
-                    if ((minDamage >> 8) != (maxDamage >> 8))
-                        damageRaw = RngLedger.Generate(modRng, "room", "EffectMod::applyEffect:SpellDamageEffect::damage", $"{sourceMonster.Name}#{sourceMonster.EntityId}->{target.Name}#{target.EntityId}");
-                    int rawDamageWire = DamageResolver.RollSpellDamageRange(minDamage, maxDamage, damageRaw);
-                    uint damageWire = (uint)Math.Max(0, rawDamageWire);
-                    uint beforeHP = target.CurrentHPWire;
-                    DamageQueryResult query = ApplyPlayerDamageQueryWire(damageWire, target, sourceMonster, mod.DamageTypeId, mod.DamageKind, source ?? "EffectMod::applyEffect", mod.SourceLevel, modRng, true);
-                    uint adjustedDamageWire = query.AdjustedDamageWire;
-                    uint afterHP = beforeHP;
-                    uint effectRaw = 0;
-                    bool applied = adjustedDamageWire > 0;
-
-                    if (applied)
-                    {
-                        ApplyCombatTargetQueriedDamage(sourceMonster, target, adjustedDamageWire, source);
-                        afterHP = target.CurrentHPWire;
-                        target.IsAlive = afterHP > 0;
-                        uint appliedDamageWire = beforeHP > afterHP ? beforeHP - afterHP : 0u;
-                        int damageStunMod = ResolveSpellDamageStunMod(mod.DamageStunMod, sourceMonster.Slots?.Get(UnitSlot.StunMod, sourceMonster.StunMod) ?? sourceMonster.StunMod);
-                        effectRaw = ConsumeOnApplyDamageEffectRng(modRng, "monster-effectmod", sourceMonster, target, beforeHP, afterHP, appliedDamageWire, damageStunMod, source ?? "EffectMod::applyEffect");
-                    }
-                    if (applied)
-                        DispatchMonsterHitProcs(sourceMonster, target, mod.AttackType, mod.DamageTypeId, adjustedDamageWire, source ?? "EffectMod::applyEffect");
-                    DispatchCombatTargetDamageEvent(target, modRng, target.EntityId, target.Name, source ?? "EffectMod::applyEffect");
-                    if (mod.DamageKind != 3 && beforeHP > afterHP)
-                        ApplyMonsterOnDamageCallback(sourceMonster, beforeHP - afterHP, source ?? "EffectMod::applyEffect");
-                    if (afterHP == 0)
-                        TryCommitCombatTargetDeathEvent(target, source ?? "EffectMod::target-death");
-
-                    string resultName = applied ? "HIT" : query.ResultName;
-                    Debug.LogError($"[PLAYER-EFFECTMOD-TICK] target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} tick={tickIndex}/{mod.MaxTicks} result={resultName} skill={mod.SkillPath} modifier={mod.ModifierPath} effect={mod.ModifierEffectPath} attackType={mod.AttackType} damageType={mod.DamageType} damageTypeId={mod.DamageTypeId} damageKind={mod.DamageKind} chanceWire={chanceWire} chanceRaw=0x{chanceRaw:X8} chanceRoll={chanceRoll} preQueryWire={damageWire} damageWire={adjustedDamageWire} hp={beforeHP}->{afterHP}/{target.MaxHPWire} range=[{minDamage},{maxDamage}] damageRaw=0x{damageRaw:X8} effectRaw=0x{effectRaw:X8} resist={DamageResistLogCode(query)} dueTick={mod.NextTick} nowTick={nowTick} rngAfter={modRng.CallsSinceReseed} sourceFunction=EffectMod::applyEffect@0x0055FF70 SpellDamageEffect::doEffect@0x0054FD20");
-                    Debug.LogError($"[CLIENT-DAMAGE-CONTRACT] source={source ?? "EffectMod::applyEffect"} target={target.Name}#{target.EntityId} damageTypeId={mod.DamageTypeId} damageKind={mod.DamageKind} rawRollWire={damageWire} preQueryWire={damageWire} damageTakenMod={query.DamageTakenMod:F2} typeMod={query.DamageTypeMod:F2} postQueryWire={adjustedDamageWire} hp={beforeHP}->{afterHP}/{target.MaxHPWire} resist={query.ResultName} resistRaw=0x{query.ResistRaw:X8} resistChance={query.ResistChanceWire / 256f:F2} clientDamageTick={mod.NextTick} target=Avatar sourceFunction=Damage::apply@0x004F6580 Unit::onQueryApplyDamage@0x0050B9C0");
-                    Debug.LogError($"[PLAYER-DAMAGE] source=monster-effectmod attacker={sourceMonster.Name}#{sourceMonster.EntityId} target={target.Name}#{target.EntityId} result={resultName} skill={mod.SkillPath} damageWire={adjustedDamageWire} preQueryWire={damageWire} hp={beforeHP}->{afterHP}/{target.MaxHPWire} marker=SPELL-MOD source={source} damageRaw=0x{damageRaw:X8} effectRaw=0x{effectRaw:X8} rngPos={modRng.CallsSinceReseed}");
-                    uint resolvedAfterHP = afterHP;
-                    if (applied)
-                    {
-                        resolvedAfterHP = target.CurrentHPWire;
-                        target.IsAlive = resolvedAfterHP > 0;
-                    }
-                    if (applied)
-                        RaiseCombatTargetDamageResolved(sourceMonster, target, true, resolvedAfterHP, source != null ? $"EffectMod::applyEffect:{source}" : "EffectMod::applyEffect");
-
-                    aggregate.DamageApplied |= applied;
-                    aggregate.Died |= resolvedAfterHP == 0;
-                    if (aggregate.TicksApplied == 0)
-                        aggregate.OldHPWire = beforeHP;
-                    aggregate.NewHPWire = resolvedAfterHP;
-                    mod.TicksApplied++;
-                    aggregate.TicksApplied++;
-                    mod.NextTick += Math.Max(1, (int)mod.FrequencyTicks);
-                    if (resolvedAfterHP == 0)
-                    {
-                        RemovePlayerDamageModifiersForTarget(target.EntityId, source ?? "EffectMod::target-death");
-                        break;
-                    }
-                }
-
-                if (_activePlayerDamageModifiers.TryGetValue(key, out var afterMod))
-                {
-                    bool targetDead = !target.IsAlive || target.CurrentHPWire == 0;
-                    bool expired = afterMod.DurationTicks > 0 && nowTick >= afterMod.ExpireTick;
-                    bool removeAfterTick = expired || (targetDead && afterMod.RemoveOnDeath);
-                    if (removeAfterTick)
-                    {
-                        string reason = targetDead && afterMod.RemoveOnDeath ? "RemoveOnDeath" : "duration-expired";
-                        RaisePlayerModifierRemove(sourceMonster, target, key, afterMod.ModifierPath, afterMod.SkillPath, afterMod.EffectPath, source ?? "unknown", reason == "RemoveOnDeath" ? "ModifierDesc.RemoveOnDeath Modifiers::processRemoveModifier@0x00502390" : "Modifiers::update@0x00501E50 Modifiers::removeModifierLocal@0x00501B50");
-                        _activePlayerDamageModifiers.Remove(key);
-                        Debug.LogError($"[PLAYER-EFFECTMOD] complete target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} ticks={afterMod.TicksApplied}/{afterMod.MaxTicks} hp={target.CurrentHPWire} reason={reason} expireTick={afterMod.ExpireTick} nowTick={nowTick} source={source ?? "unknown"} sourceFunction=EffectMod::update@0x0055FE70");
-                    }
+                    Debug.LogError($"[PLAYER-EFFECTMOD] complete target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} ticks={afterMod.TicksApplied}/{afterMod.MaxTicks} hp={target.CurrentHPWire} reason={reason} expireTick={afterMod.ExpireTick} nowTick={nowTick} source={source ?? "unknown"} sourceFunction=EffectMod::update@0x0055FE70");
                 }
             }
 
@@ -964,7 +957,7 @@ public partial class CombatRuntime
             return AdvanceMonsterModifierRuntime(rng, simulationTick, source, targetEntityId);
         }
 
-        private MonsterModifierApplyResult AdvanceMonsterModifierRuntime(MersenneTwister rng, uint simulationTick, string source, uint onlyTargetEntityId = 0, long? onlyOrder = null)
+        private MonsterModifierApplyResult AdvanceMonsterModifierRuntime(MersenneTwister rng, uint simulationTick, string source, uint onlyTargetEntityId = 0, long? onlyOrder = null, string onlyKey = null)
         {
             var aggregate = new MonsterModifierApplyResult
             {
@@ -976,10 +969,12 @@ public partial class CombatRuntime
             _advancingMonsterModifiers = true;
             try
             {
-                var keys = _activeMonsterModifiers
+                ReadOnlySpan<string> keys = onlyKey != null
+                    ? new ReadOnlySpan<string>(in onlyKey)
+                    : _activeMonsterModifiers
                     .OrderBy(entry => entry.Value?.Order ?? long.MaxValue)
                     .Select(entry => entry.Key)
-                    .ToList();
+                    .ToArray();
                 foreach (string key in keys)
                 {
                     if (!_activeMonsterModifiers.TryGetValue(key, out var mod) || mod == null)

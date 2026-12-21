@@ -14,9 +14,10 @@ namespace DungeonRunners.Networking
             string key = RoomRuntime.NormalizeInstanceKey(instanceKey);
             if (_states.Count == 0)
                 yield break;
-            foreach (uint entityId in CombatRuntime.Instance.GetEntityOrderSnapshot())
+            for (int index = 0; index < _states.Count; index++)
             {
-                if (_states.TryGetValue(entityId, out State state) && state.Initialized && state.FollowStarted && !state.UnSpawnActionActive && !state.UnSpawnRemovalPending
+                State state = _states.GetAt(index).Value;
+                if (state.Initialized && state.FollowStarted && !state.UnSpawnActionActive && !state.UnSpawnRemovalPending
                     && string.Equals(state.InstanceKey, key, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(RoomRuntime.NormalizeInstanceKey(state.Owner.RuntimeInstanceKey), key, StringComparison.OrdinalIgnoreCase))
                     yield return (state.EntityId, state.FixedX, state.FixedY, state.FixedZ);
@@ -46,9 +47,6 @@ namespace DungeonRunners.Networking
             StopFollowMover(state);
             state.FollowSpeedMod = FollowBaseSpeedMod;
             state.FollowState = -1;
-            state.FollowMoverMode = FollowMoverModeDirection;
-            state.FollowMoving = true;
-            state.FollowMoverAdmissionTick = uint.MaxValue;
             ChooseFleeDirection(state, rng, true);
             BlingGnomeRuntime.Instance.UpdateGnomeLockstepPose(state.Owner.ConnId, entityId, state.FixedX, state.FixedY, state.FixedZ, state.HeadingFixed);
             Debug.LogError($"[GNOME-FLEE] entity={entityId} tick={tick} heading={state.HeadingFixed} desired={state.FollowDirectionHeadingFixed} duration={state.FleeTicks} rngPos={rng.CallsSinceReseed}");
@@ -56,6 +54,10 @@ namespace DungeonRunners.Networking
 
         private static void ChooseFleeDirection(State state, MersenneTwister rng, bool reverse)
         {
+            // A gold search can stop movement without cancelling the fear timer.
+            state.FollowMoverMode = FollowMoverModeDirection;
+            state.FollowMoving = true;
+            state.FollowMoverAdmissionTick = uint.MaxValue;
             if (reverse)
                 state.HeadingFixed = FearEffect.NormalizeHeading(state.HeadingFixed + 180 * Fixed8);
             uint raw = RngLedger.Generate(rng, "room", reverse ? "Flee::initState" : "Flee::updateState", state.InstanceKey, state.EntityId);
@@ -69,7 +71,8 @@ namespace DungeonRunners.Networking
             {
                 StopFollowMover(state);
                 state.BehaviorSessionCounter++;
-                StartFollow(state, rng, tick, "Flee::terminate");
+                if (!state.RetrievePending)
+                    StartFollow(state, rng, tick, "Flee::terminate");
                 return;
             }
 

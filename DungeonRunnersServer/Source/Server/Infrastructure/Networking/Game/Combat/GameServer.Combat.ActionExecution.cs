@@ -404,6 +404,10 @@ public partial class GameServer
         }
     }
 
+    internal static bool CanCancelPositionAction(RRConnection conn, uint tick) =>
+        conn.UsePositionActionMirrored && (conn.UsePositionWeaponAction
+            || conn.UsePositionActionBusyUntilTick == 0 || tick >= conn.UsePositionActionBusyUntilTick - 1);
+
     private void ApplyPendingPlayerCancelActionInputs(uint simulationTick)
     {
         if (_pendingPlayerCancelActionInputs.Count == 0)
@@ -457,7 +461,11 @@ public partial class GameServer
                 conn,
                 0,
                 "CANCEL-ACTION-process-update");
-            bool stoppedUsePosition = conn.UsePositionActionMirrored;
+            // Releasing repeat input clears the queued cast. The current spell still owns
+            // movement until its last animation frame, including after projectile release.
+            bool stoppedUsePosition = CanCancelPositionAction(conn, simulationTick);
+            if (RngLedger.TraceHealthTicks && conn.UsePositionActionMirrored)
+                Console.WriteLine($"[HEALTH-CANCEL] tick={simulationTick} entity={conn.SpawnedAvatarId} cast={conn.UsePositionActionSessionId} stopped={stoppedUsePosition}");
             byte stoppedUsePositionSession = conn.UsePositionActionSessionId;
             uint peerUsePositionTerminationTick = simulationTick;
             if (stoppedUsePosition

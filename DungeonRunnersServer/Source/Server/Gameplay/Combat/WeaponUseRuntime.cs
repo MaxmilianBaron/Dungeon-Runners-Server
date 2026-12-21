@@ -2287,7 +2287,7 @@ namespace DungeonRunners.Combat
             return true;
         }
 
-        private static bool ResolveProjectileGroundZFixed(string zoneName, string instanceKey, int fixedX, int fixedY, int fallbackFixedZ, out int groundFixedZ, out string source)
+        internal static bool ResolveProjectileGroundZFixed(string zoneName, string instanceKey, int fixedX, int fixedY, int fallbackFixedZ, out int groundFixedZ, out string source, bool describe = true)
         {
             groundFixedZ = fallbackFixedZ;
             source = null;
@@ -2298,14 +2298,14 @@ namespace DungeonRunners.Combat
                 if (pathMap.TryGetHeightAtFixed(fixedX, fixedY, out int pathGroundFixedZ))
                 {
                     groundFixedZ = pathGroundFixedZ;
-                    source = $"PathMap:{pathMapKey}";
+                    if (describe) source = $"PathMap:{pathMapKey}";
                     return true;
                 }
             }
             if (WorldCollision.Instance.TryGetTerrainHeightWithinToleranceFixed(zoneName, instanceKey, fixedX, fixedY, fallbackFixedZ, PROJECTILE_HEIGHT_TOLERANCE_FIXED, out int groundZFixed, out source))
             {
                 groundFixedZ = groundZFixed;
-                source = $"WorldCollisionHeight:{source}";
+                if (describe) source = $"WorldCollisionHeight:{source}";
                 return true;
             }
             return false;

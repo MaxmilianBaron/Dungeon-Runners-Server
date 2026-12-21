@@ -31,22 +31,32 @@ namespace DungeonRunners.Combat
                 _playerModifierNetworkIds.Remove(networkKeys[i]);
         }
 
-        public void AdvanceMonsterModifiersChild(uint entityId, uint simulationTick)
+        public void AdvanceCombatModifiersChild(uint entityId, uint simulationTick)
         {
             if (_activeMonsterModifiers.Count == 0 && _activePlayerDamageModifiers.Count == 0 && _activePlayerAnchoredMonsterAuras.Count == 0)
                 return;
-            var entries = _activeMonsterModifiers.Values.Where(mod => mod.TargetEntityId == entityId).Select(mod => (mod.Order, Kind: 0))
-                .Concat(_activePlayerDamageModifiers.Values.Where(mod => mod.TargetEntityId == entityId).Select(mod => (mod.Order, Kind: 1)))
-                .Concat(_activePlayerAnchoredMonsterAuras.Values.Where(mod => mod.AnchorEntityId == entityId).Select(mod => (mod.Order, Kind: 2)))
-                .OrderBy(entry => entry.Order).ToArray();
-            foreach (var entry in entries)
+            // Snapshot before callbacks can remove or replace an effect. Orders are unique across all three stores.
+            ModifierSchedule schedule = default;
+#pragma warning disable DR0005 // Collection only. ModifierSchedule sorts by global application order before dispatch.
+            foreach (var (key, mod) in _activeMonsterModifiers)
+                if (mod.TargetEntityId == entityId)
+                    schedule.Add(mod.Order, ModifierKind.Monster, key);
+            foreach (var (key, mod) in _activePlayerDamageModifiers)
+                if (mod.TargetEntityId == entityId)
+                    schedule.Add(mod.Order, ModifierKind.PlayerDamage, key);
+            foreach (var (key, aura) in _activePlayerAnchoredMonsterAuras)
+                if (aura.AnchorEntityId == entityId)
+                    schedule.Add(aura.Order, ModifierKind.Aura, key);
+#pragma warning restore DR0005
+            for (int i = 0; i < schedule.Count; i++)
             {
-                if (entry.Kind == 0)
-                    AdvanceMonsterModifierRuntime(GetRoomRngForMonster(GetMonster(entityId)), simulationTick, "Modifiers::update", entityId, entry.Order);
-                else if (entry.Kind == 1)
-                    AdvancePlayerDamageModifierRuntime(entityId, simulationTick, "Modifiers::update", entry.Order);
+                var entry = schedule[i];
+                if (entry.Kind == ModifierKind.Monster)
+                    AdvanceMonsterModifierRuntime(GetRoomRngForMonster(GetMonster(entityId)), simulationTick, "Modifiers::update", entityId, entry.Order, entry.Key);
+                else if (entry.Kind == ModifierKind.PlayerDamage)
+                    AdvancePlayerDamageModifierRuntime(entityId, simulationTick, "Modifiers::update", entry.Order, entry.Key);
                 else
-                    AdvancePlayerAnchoredMonsterAurasForEntity(entityId, entry.Order);
+                    AdvanceAnchoredAura(entityId, entry.Order, entry.Key);
             }
         }
 

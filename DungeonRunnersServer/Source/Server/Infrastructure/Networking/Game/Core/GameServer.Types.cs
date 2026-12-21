@@ -1193,7 +1193,7 @@ namespace DungeonRunners.Networking
                         CombatRuntime.Instance.TickMonsterBehaviorForEntity(entityId);
                     using var monsterChildrenTrace = SimulationParityLedger.EnterOperationPhase("monster-children", monster.InstanceKey, entityId);
                     CombatRuntime.Instance.AdvanceMonsterManipulatorsForEntity(entityId);
-                    CombatRuntime.Instance.AdvanceMonsterModifiersChild(entityId, simulationTick);
+                    CombatRuntime.Instance.AdvanceCombatModifiersChild(entityId, simulationTick);
                     DrainPendingModifierKills();
                     CombatRuntime.Instance.AdvanceMonsterUnitUpdateForEntity(entityId);
                     CombatRuntime.Instance.AdvanceMonsterDeathLifecycleForEntity(entityId);
@@ -1215,8 +1215,7 @@ namespace DungeonRunners.Networking
                     TickPvpWeaponUse(entityId, simulationTick);
                     DrainWeaponUseStateKills("PlayerWeaponManipulator-child");
                     DrainPendingWeaponControlReleases("PlayerWeaponManipulator-child-release");
-                    CombatRuntime.Instance.AdvancePlayerAnchoredMonsterAurasForEntity(entityId);
-                    CombatRuntime.Instance.AdvancePlayerDamageModifierRuntime(entityId, simulationTick, "ClientEntityManager.updateEntities-player-modifiers");
+                    CombatRuntime.Instance.AdvanceCombatModifiersChild(entityId, simulationTick);
                     player.PlayerState?.AdvanceModifiersChild("ClientEntityManager.updateEntities-player-modifiers");
                     ProcessPendingSpellProjectilesForPlayerEntity(entityId, simulationTick);
                     ProcessPendingSpellsForPlayerEntity(entityId, simulationTick);
@@ -1240,7 +1239,8 @@ namespace DungeonRunners.Networking
                         playerConnection != null
                             && playerConnection.UsePositionActionMirrored
                             && !playerConnection.UsePositionActionStoppedFollowClient,
-                        playerConnection?.UnitFollowClientMoverMode);
+                        playerConnection?.UnitFollowClientMoverMode,
+                        playerConnection?.OwnerUnitBehaviorMoverMode);
                     if (player.PlayerState is { } state
                         && state.AdvanceEntitySynchInfoHPToTick(simulationTick, "ClientEntityManager.updateEntities-player-unit-update")
                         && playerConnection != null)
@@ -1527,13 +1527,16 @@ namespace DungeonRunners.Networking
                         effectAimFixedX,
                         effectAimFixedY,
                         pending.StepDistanceF32,
-                        out geometry);
+                        out geometry,
+                        pending.ActionAimFixedZ - actorFixedZ);
                 }
                 if (geometryResolved)
                 {
                     if (!pending.WeaponProjectileRuntime)
                     {
                         SetProjectileGeometry(ref pending, geometry, sourceFixedZ);
+                        if (RngLedger.TraceHealthTicks)
+                            Console.WriteLine($"[HEALTH-SPELL-LAUNCH] tick={nowTick} seq={pending.Sequence} actor={actorFixedX},{actorFixedY} source={sourceFixedX},{sourceFixedY} aim={effectAimFixedX},{effectAimFixedY} start={pending.StartFixedX},{pending.StartFixedY} velocity={pending.VelocityFixedX},{pending.VelocityFixedY} session={pending.ActionResponseSessionId} raw={actionAimFixedX},{actionAimFixedY},{pending.ActionAimFixedZ} burst={geometry.BurstSourceFixedX},{geometry.BurstSourceFixedY} destination={geometry.BurstTargetFixedX},{geometry.BurstTargetFixedY} z={actorFixedZ},{sourceFixedZ}");
                     }
                 }
                 else
@@ -1561,7 +1564,8 @@ namespace DungeonRunners.Networking
             int aimFixedX,
             int aimFixedY,
             int stepDistanceF32,
-            out SpellProjectileGeometry geometry)
+            out SpellProjectileGeometry geometry,
+            int aimHeightDeltaFixed = 0)
         {
             geometry = default;
             if (conn == null
@@ -1598,9 +1602,12 @@ namespace DungeonRunners.Networking
 
             geometry.BurstTargetFixedX = aimFixedX + MultiplySpellFixed8(geometry.BurstDirectionFixedX, spell.BurstDistanceF32);
             geometry.BurstTargetFixedY = aimFixedY + MultiplySpellFixed8(geometry.BurstDirectionFixedY, spell.BurstDistanceF32);
+            // Elevation shortens horizontal travel. The casting hand offset affects
+            // the launch position, not the height of the ground under the caster.
             if (!PathMap.TryBuildNativeRayDirectionFixed(
                     geometry.BurstTargetFixedX - geometry.BurstSourceFixedX,
                     geometry.BurstTargetFixedY - geometry.BurstSourceFixedY,
+                    aimHeightDeltaFixed,
                     out geometry.ProjectileDirectionFixedX,
                     out geometry.ProjectileDirectionFixedY,
                     out _))
@@ -2338,6 +2345,8 @@ namespace DungeonRunners.Networking
                     out _))
                     continue;
 
+                if (RngLedger.TraceHealthTicks)
+                    Console.WriteLine($"[HEALTH-SPELL-CONTACT] tick={CombatRuntime.Instance.CombatTick} seq={pending.Sequence} entity={candidate.EntityId} endpoint={segmentEndFixedX},{segmentEndFixedY} center={candidateFixedX},{candidateFixedY} radius={hitRadiusFixed}");
                 best = candidate;
                 break;
             }

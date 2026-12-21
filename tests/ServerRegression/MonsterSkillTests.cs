@@ -25,8 +25,63 @@ internal static class MonsterSkillTests
             throw new InvalidOperationException("Shadow Hound charge speed floor lost");
     }
 
+    internal static void TargetRange()
+    {
+        var range = new MonsterSkillRange(5 << 8, 3 << 8);
+        if (!range.Contains(-768, 0, 1024, out long distance) || distance != 25 << 8
+            || range.Contains(767, 0, 1024, out _) || range.Contains(768, 0, 1025, out _)
+            || !new MonsterSkillRange(0, -1).Contains(15, 15, 15, out _))
+            throw new InvalidOperationException("Skill range lost inclusive bounds or per-axis truncation");
+    }
+
+    internal static void TargetMovementSnapshot()
+    {
+        var runtime = new CombatRuntime();
+        var state = new DungeonRunners.Networking.PlayerState();
+        var player = runtime.RegisterPlayer(17, "demo", state, -47532, -54452, 2561, "room");
+        runtime.UpdatePlayerOwnerAckFollowClientStateFixed(17, -47532, -54452, 2561, false, UnitMover.StoppedMode);
+        runtime.UpdatePlayerUnitFollowClientStateFixed(17, -47000, -54000, 2560, true);
+        runtime.CaptureMonsterFollowTargetStateForEntity(17, true, UnitMover.FollowClientMode);
+        if (player.MonsterActionTargetMoverMode != UnitMover.FollowClientMode || player.MonsterActionTargetPosFixedX != -47000)
+            throw new InvalidOperationException("Moving target lost its follow position");
+        runtime.CaptureMonsterFollowTargetStateForEntity(17, false, UnitMover.FollowClientMode);
+        if (player.MonsterActionTargetMoverMode != UnitMover.StoppedMode || player.MonsterActionTargetPosFixedX != -47532)
+            throw new InvalidOperationException("A stationary target inherited a queued movement");
+        runtime.CaptureMonsterFollowTargetStateForEntity(17, false, UnitMover.StoppedMode, UnitMover.FollowClientMode);
+        if (player.MonsterActionTargetMoverMode != UnitMover.FollowClientMode)
+            throw new InvalidOperationException("Observer stop overrode an active owner movement");
+    }
+
+    internal static void TargetPriority()
+    {
+        int[] scores = [int.MinValue, -1, 0, 1, int.MaxValue];
+        uint[] ids = [1, 2, uint.MaxValue];
+        foreach (int score in scores)
+        foreach (int best in scores)
+        foreach (uint id in ids)
+        foreach (uint current in ids)
+        {
+            int order = best.CompareTo(score);
+            if (order == 0) order = id.CompareTo(current);
+            if (CombatRuntime.HasHigherTargetPriority(score, id, best, current) != (order < 0))
+                throw new InvalidOperationException("Target selection disagrees with aggro ordering");
+        }
+    }
+
     internal static void Selection()
     {
+        ModifierSchedule schedule = default;
+        schedule.Add(9, ModifierKind.PlayerDamage, "m9");
+        if (schedule.Count != 1 || schedule[0] != (9L, ModifierKind.PlayerDamage, "m9"))
+            throw new InvalidOperationException("Single effect was lost");
+        schedule.Add(3, ModifierKind.Aura, "m3");
+        schedule.Add(7, ModifierKind.Monster, "m7");
+        schedule.Add(12, ModifierKind.Aura, "m12");
+        if (schedule.Count != 4 || schedule[0] != (3L, ModifierKind.Aura, "m3")
+            || schedule[1] != (7L, ModifierKind.Monster, "m7") || schedule[2] != (9L, ModifierKind.PlayerDamage, "m9")
+            || schedule[3] != (12L, ModifierKind.Aura, "m12"))
+            throw new InvalidOperationException("Mixed effects lost application order");
+
         var skill = new MonsterActiveSkillRuntime
         {
             ManaCostWire = 32, DelayBeforeUseTicks = 1, SpellUse = "combat", SelfHealthPctF32 = 128

@@ -529,6 +529,10 @@ public partial class CombatRuntime
                 return UnitMover.StoppedMode;
             if (monster.MoveInDirectionHeadingInit)
                 return UnitMover.MoveInDirectionMode;
+            // Later units still see the step taken before a targeted skill retired the search.
+            if (monster.UnitMoverMovingThisFrame && monster.Behavior is
+                { AlternateAction: MonsterBehavior2.ActionSlot.SearchForAttack, PendingAction: MonsterBehavior2.ActionSlot.UseTarget })
+                return UnitMover.MoveToPointMode;
             if (monster.UnitMoverPathOwner != 0 || monster.RetiredWanderMoverActive
                 || (WanderSimulator.Instance.TryGetSnapshot(monster.EntityId, out WanderStateSnapshot wander) && wander.HasTarget))
                 return UnitMover.MoveToPointMode;
@@ -760,6 +764,8 @@ public partial class CombatRuntime
             monster.UnitMoverPathRetryCountdown = 0;
             monster.UnitMoverPathReadyTick = simulationTick;
             string waypointLedger = string.Join(";", fixedPath.Select((point, index) => $"{index}:{point.FixedX},{point.FixedY}"));
+            if (RngLedger.TraceHealthTicks)
+                Console.WriteLine($"[HEALTH-PATH] tick={simulationTick} entity={monster.EntityId} start={monster.PosFixedX},{monster.PosFixedY} path={waypointLedger}");
             Debug.LogError($"[MON-MOVETOPOINT-PATH] entity={monster.EntityId} owner={owner} request={requestId} tick={simulationTick} expanded={pathfinder.NodesExpanded} direct={pathfinder.DirectReach} reachedGoal={pathfinder.ReachedGoal} waypoints={fixedPath.Count} path='{waypointLedger}' result=ready sourceFunction=PathManager::UpdateRequests@0x004C3D40->UnitMover::OnPathRequestComplete@0x005369B0");
         }
 

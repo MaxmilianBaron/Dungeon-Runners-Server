@@ -9,7 +9,6 @@ using DungeonRunners.Combat.Behavior;
 using DungeonRunners.Utilities;
 using System.Linq;
 using System.IO;
-using System.Text;
 namespace DungeonRunners.Combat
 {
 public partial class CombatRuntime
@@ -387,6 +386,8 @@ public partial class CombatRuntime
         {
             TryPeekMonsterClientVisiblePositionFixed(monster, target.EntityId, out int actorFixedX, out int actorFixedY, out _);
             ResolveSearchForAttackTargetPositionFixed(target, out int targetFixedX, out int targetFixedY, out _);
+            if (RngLedger.TraceHealthTicks)
+                Console.WriteLine($"[HEALTH-SCORE] tick={SimulationClock.SimulationTick} entity={monster.EntityId} actor={actorFixedX},{actorFixedY} target={targetFixedX},{targetFixedY} candidate={candidateFixedX},{candidateFixedY} endpoint={endpointFixedX},{endpointFixedY} score={score} result={result}");
             Debug.LogError($"[MON-SEARCH-SCORE] entity={monster.EntityId} tick={_combatTick} unitState31B={monster.UnitState31B} stockState={monster.StockUnitState} checkUnitCollisions={monster.UnitState31B <= 5} actorFixed8=({actorFixedX},{actorFixedY}) targetFixed8=({targetFixedX},{targetFixedY}) candidateFixed8=({candidateFixedX},{candidateFixedY}) endpointFixed8=({endpointFixedX},{endpointFixedY}) score={score} result={result}");
         }
 
@@ -633,7 +634,8 @@ public partial class CombatRuntime
             string pathMapKey = ResolveMonsterPathMapKey(monster);
             if (!string.IsNullOrWhiteSpace(pathMapKey))
                 pathMap = PathMapCatalog.Instance.GetPathMap(pathMapKey);
-            var candidates = new List<(CombatTarget Player, long DistanceSquaredFixed8, int Aggro)>();
+            CombatTarget selected = null;
+            int bestAggro = int.MinValue;
             foreach (CombatTarget player in GetCombatTargetsInEntityOrder())
             {
                 if (player == null || !player.IsAlive || !player.HasUnitState || !HasActiveMonsterTargetFlags(player))
@@ -651,35 +653,24 @@ public partial class CombatRuntime
                 if (distanceSquaredFixed8 > rangeSqFixed8)
                     continue;
                 int aggro = ResolveUnitFinderPlayerAggro(monster, player, distanceSquaredFixed8);
-                candidates.Add((player, distanceSquaredFixed8, aggro));
+                // Only a higher priority reachable candidate can displace the current target.
+                if (selected != null && !HasHigherTargetPriority(aggro, player.EntityId, bestAggro, selected.EntityId))
+                    continue;
+                PathReachability reachability = pathMap?.GetReachabilityFixed(
+                    monsterFixedX, monsterFixedY, player.UnitFollowClientPosFixedX, player.UnitFollowClientPosFixedY)
+                    ?? PathReachability.Reachable;
+                if (RngLedger.TraceHealthTicks && monster.TargetId == 0)
+                    Console.WriteLine($"[HEALTH-SCAN] tick={SimulationClock.SimulationTick} entity={monster.EntityId} target={player.EntityId} point={monsterFixedX},{monsterFixedY},{monsterFixedZ} player={player.UnitFollowClientPosFixedX},{player.UnitFollowClientPosFixedY},{player.UnitFollowClientPosFixedZ} range={rangeFixed} path={reachability}");
+                if (reachability != PathReachability.Reachable)
+                    continue;
+                selected = player;
+                bestAggro = aggro;
             }
-            candidates.Sort((left, right) =>
-            {
-                int aggroCompare = right.Aggro.CompareTo(left.Aggro);
-                return aggroCompare != 0 ? aggroCompare : left.Player.EntityId.CompareTo(right.Player.EntityId);
-            });
-            var order = new StringBuilder();
-            CombatTarget selected = null;
-            foreach ((CombatTarget Player, long DistanceSquaredFixed8, int Aggro) candidate in candidates)
-            {
-                PathReachability reachability = pathMap != null
-                    ? pathMap.GetReachabilityFixed(monsterFixedX, monsterFixedY, candidate.Player.UnitFollowClientPosFixedX, candidate.Player.UnitFollowClientPosFixedY)
-                    : PathReachability.Reachable;
-                if (order.Length != 0)
-                    order.Append(',');
-                order.Append(candidate.Player.EntityId)
-                    .Append(':')
-                    .Append(candidate.Aggro)
-                    .Append(':')
-                    .Append(candidate.DistanceSquaredFixed8)
-                    .Append(':')
-                    .Append((int)reachability);
-                if (selected == null && reachability == PathReachability.Reachable)
-                    selected = candidate.Player;
-            }
-            Debug.LogError($"[MON-TARGET-SCAN] entity={monster.EntityId} tick={_combatTick} previous={monster.TargetId} selected={selected?.EntityId ?? 0} scanner=({monsterFixedX},{monsterFixedY},{monsterFixedZ}) range={rangeFixed} order={order} sourceFunction=MonsterBehavior2::UpdateTargets@0x0051CB50->UnitFinder2::findEnemies@0x00510F50->ResultSortByAggro@0x00510650");
             return selected;
         }
+
+        internal static bool HasHigherTargetPriority(int score, uint entityId, int bestScore, uint bestEntityId) =>
+            score > bestScore || (score == bestScore && entityId < bestEntityId);
 
         private static int ResolveUnitFinderPlayerAggro(Monster monster, CombatTarget player, long distanceSquaredFixed8)
         {

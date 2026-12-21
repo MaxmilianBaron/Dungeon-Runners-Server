@@ -128,15 +128,34 @@ namespace DungeonRunners.Core
                 };
                 for (int i = 0; i < Directions.Length; i++)
                 {
+                    if ((node.ConnectionFlags & (1 << i)) == 0) continue;
                     var (dx, dy) = Directions[i];
                     if (cells.Contains((node.GridX + dx, node.GridY + dy))
-                        || (i % 2 != 0 && cells.Contains((node.GridX + dx, node.GridY))
-                            && cells.Contains((node.GridX, node.GridY + dy))))
+                        || ((i & 1) != 0 && !HasOpenCorner(source, i, cells)))
                         node.ConnectionFlags &= (byte)~(1 << i);
                 }
                 map.SetNodeFixed(node, source.WorldFixedX, source.WorldFixedY, source.HeightFixed);
             }
             return map;
+        }
+
+        private bool HasOpenCorner(PathNode source, int diagonal, HashSet<(int x, int y)> cells)
+        {
+            var (dx, dy) = Directions[diagonal];
+            var target = GetNodeAt(source.GridX + dx, source.GridY + dy);
+            if (target == null) return false;
+            // A blocker can remove the only route around an existing terrain corner.
+            int before = (diagonal + 7) & 7;
+            int after = (diagonal + 1) & 7;
+            return Open(before, after) || Open(after, before);
+
+            bool Open(int first, int second)
+            {
+                var (x, y) = Directions[first];
+                return (source.ConnectionFlags & (1 << first)) != 0
+                    && (target.ConnectionFlags & (1 << (second ^ 4))) != 0
+                    && !cells.Contains((source.GridX + x, source.GridY + y));
+            }
         }
 
         public static PathMap CreateEmptyFixed(string zoneName, int minFixedX, int maxFixedX, int minFixedY, int maxFixedY)
@@ -1250,10 +1269,16 @@ namespace DungeonRunners.Core
         private const int FixedScale = 0x100;
 
         public static bool TryBuildNativeRayDirectionFixed(int dxFixed, int dyFixed, out int dirXFixed, out int dirYFixed, out int lengthFixed)
+            => TryBuildNativeRayDirectionFixed(dxFixed, dyFixed, 0, out dirXFixed, out dirYFixed, out lengthFixed);
+
+        internal static bool TryBuildNativeRayDirectionFixed(int dxFixed, int dyFixed, int dzFixed,
+            out int dirXFixed, out int dirYFixed, out int lengthFixed)
         {
             dirXFixed = 0;
             dirYFixed = 0;
-            lengthFixed = DungeonRunners.Combat.UnitMover.TableSquareRoot(NativeVectorLengthSquaredFixed(dxFixed, dyFixed));
+            uint squared = NativeVectorLengthSquaredFixed(dxFixed, dyFixed);
+            squared = unchecked(squared + (uint)(((long)dzFixed * dzFixed) >> 8));
+            lengthFixed = DungeonRunners.Combat.UnitMover.TableSquareRoot(squared);
             if (lengthFixed <= 0)
                 return false;
 

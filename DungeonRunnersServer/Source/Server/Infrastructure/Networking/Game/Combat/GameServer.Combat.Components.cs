@@ -573,6 +573,8 @@ public partial class GameServer
                             posX = posXByte0 | (posRemain[0] << 8) | (posRemain[1] << 16) | (posRemain[2] << 24);
                             posY = posRemain[3] | (posRemain[4] << 8) | (posRemain[5] << 16) | (posRemain[6] << 24);
                             posZ = posRemain[7] | (posRemain[8] << 8) | (posRemain[9] << 16) | (posRemain[10] << 24);
+                            if (componentIsPlayerOwned && RngLedger.TraceHealthTicks)
+                                Console.WriteLine($"[HEALTH-AIM] tick={_combatTick} session={actionSessionId} skill={manipulatorId} xyz={posX},{posY},{posZ}");
                         }
                         Debug.LogError($"[SPELL-0x51] action=usePosition session={actionSessionId} manipulator={manipulatorId} posFixed=({posX},{posY},{posZ})");
 

@@ -3340,7 +3340,7 @@ namespace DungeonRunners.Networking
                     InvalidateCharacterRuntimeState(conn, previousCharacterId);
                 _selectedCharacter[conn.LoginName] = character;
                 _activeCharacter.Remove(conn.LoginName);
-                conn.CharSqlId = character.Id;
+                conn.BeginCharacterSelection(character.Id);
                 Debug.Log($"Selected character: {character.Name} (ID={character.Id})");
 
                 Debug.Log("Character selected for spawning - will create fresh entities during spawn");

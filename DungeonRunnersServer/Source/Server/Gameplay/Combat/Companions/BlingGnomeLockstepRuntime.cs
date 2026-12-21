@@ -170,7 +170,7 @@ namespace DungeonRunners.Networking
         private static readonly BlingGnomeLockstepRuntime _instance = new BlingGnomeLockstepRuntime();
         public static BlingGnomeLockstepRuntime Instance => _instance;
 
-        private readonly Dictionary<uint, State> _states = new Dictionary<uint, State>();
+        private readonly OrderedDictionary<uint, State> _states = new();
         private readonly Dictionary<ushort, ItemAcquisition> _pendingItemAcquisitions = new Dictionary<ushort, ItemAcquisition>();
         private readonly Dictionary<ushort, uint> _retrieveItemOwners = new Dictionary<ushort, uint>();
         private readonly Dictionary<ushort, uint> _conversionItemOwners = new Dictionary<ushort, uint>();
@@ -529,13 +529,19 @@ namespace DungeonRunners.Networking
                 state.BraveryTicks--;
             bool fleeing = state.FleeTicks > 0;
             if (fleeing)
+            {
                 TickFear(state, rng, simulationTick);
+                if (state.FleeTicks == 0 && state.RetrievePending)
+                    _instance.PromotePendingRetrieve(server, state, simulationTick);
+            }
             else if (state.ConvertRequested || state.ConvertActive)
                 TickConversion(server, state, rng, simulationTick);
             if (state.RetrieveActive)
                 TickRetrieve(server, state, simulationTick);
             else if (!fleeing && !state.ConvertRequested && !state.ConvertActive && state.FollowStartedTick != simulationTick)
                 TickFollow(state, rng, simulationTick);
+            if (RngLedger.TraceHealthTicks && (state.FollowCounter + state.FollowRepeat == state.FollowDue || state.FidgetDue <= state.BlingCounter + 1))
+                Console.WriteLine($"[HEALTH-FOLLOW] tick={simulationTick} entity={state.EntityId} owner={OwnerFixedX(state)},{OwnerFixedY(state)} point={state.FixedX},{state.FixedY} mode={state.FollowMoverMode} state={state.FollowState} moving={OwnerMovingThisFrame(state)} animation={state.AnimationState}");
             state.Timers.DeliverMessages((server, state, rng, simulationTick), static (context, id, _) =>
             {
                 if (id == SearchMessage)
@@ -546,34 +552,20 @@ namespace DungeonRunners.Networking
             BlingGnomeRuntime.Instance.AdvanceGnomeUnit(state.EntityId);
         }
 
-        public void CaptureFollowTargetStates(uint simulationTick)
-        {
-            List<uint> entityOrder = CombatRuntime.Instance.GetEntityOrderSnapshot();
-            for (int index = 0; index < entityOrder.Count; index++)
-            {
-                if (!_states.TryGetValue(entityOrder[index], out State state))
-                    continue;
-                RRConnection owner = state.Owner;
-                if (owner == null)
-                    continue;
-                state.FollowTargetSnapshotTick = simulationTick;
-                state.FollowTargetSnapshotFixedX = OwnerFixedX(owner);
-                state.FollowTargetSnapshotFixedY = OwnerFixedY(owner);
-                state.FollowTargetSnapshotFixedZ = OwnerFixedZ(owner);
-                state.FollowTargetSnapshotHeadingFixed = OwnerHeadingFixed(owner);
-                state.FollowTargetSnapshotMovingThisFrame = OwnerMovingThisFrame(owner);
-            }
-        }
+        public void CaptureFollowTargetStates(uint simulationTick) =>
+            CaptureFollowTargets(simulationTick, null);
 
-        public void CaptureFollowTargetStateForOwnerEntity(uint ownerEntityId, uint simulationTick)
+        public void CaptureFollowTargetStateForOwnerEntity(uint ownerEntityId, uint simulationTick) =>
+            CaptureFollowTargets(simulationTick, ownerEntityId);
+
+        private void CaptureFollowTargets(uint simulationTick, uint? ownerEntityId)
         {
-            List<uint> entityOrder = CombatRuntime.Instance.GetEntityOrderSnapshot();
-            for (int index = 0; index < entityOrder.Count; index++)
+            // Registration mirrors the entity order. Snapshot only companions, without copying the room.
+            for (int index = 0; index < _states.Count; index++)
             {
-                if (!_states.TryGetValue(entityOrder[index], out State state))
-                    continue;
+                State state = _states.GetAt(index).Value;
                 RRConnection owner = state.Owner;
-                if (owner?.Avatar == null || (uint)owner.Avatar.Id != ownerEntityId)
+                if (owner == null || (ownerEntityId.HasValue && owner.Avatar?.Id != ownerEntityId.Value))
                     continue;
                 state.FollowTargetSnapshotTick = simulationTick;
                 state.FollowTargetSnapshotFixedX = OwnerFixedX(owner);
@@ -1791,29 +1783,32 @@ namespace DungeonRunners.Networking
             state.FidgetMessageOrder = ++state.NextOuterMessageOrder;
         }
 
+        private static void BeginGoldSearch(State state, ushort itemEntityId, GameServer.DroppedItemInfo item, uint simulationTick)
+        {
+            state.BehaviorSessionCounter++;
+            state.BlingState = 30;
+            state.BlingPreviousState = 5;
+            StopFollowMover(state);
+            state.FollowState = -1;
+            state.SearchRepeat = BlingRetrieveSearchRepeat;
+            state.Timers.ReplaceRepeatingMessage(SearchMessage, state.SearchRepeat);
+            if (state.FleeTicks > 0 || state.ConvertRequested || state.ConvertActive)
+                _instance.QueueRetrieve(state, itemEntityId, simulationTick);
+            else
+                _instance.StartRetrieve(state, itemEntityId, item, simulationTick);
+        }
+
         private static void DeliverSearch(GameServer server, State state, MersenneTwister rng, uint simulationTick)
         {
-            if (state.FleeTicks > 0)
-                return;
             if (state.BlingState == 5)
             {
                 if (!TryFindSearchableGold(server, state, out ushort itemEntityId, out GameServer.DroppedItemInfo item))
                     return;
-                state.BehaviorSessionCounter++;
-                state.BlingState = 30;
-                state.BlingPreviousState = 5;
-                StopFollowMover(state);
-                state.FollowState = -1;
-                state.SearchRepeat = BlingRetrieveSearchRepeat;
-                state.Timers.ReplaceRepeatingMessage(SearchMessage, state.SearchRepeat);
-                if (state.ConvertRequested || state.ConvertActive)
-                    _instance.QueueRetrieve(state, itemEntityId, simulationTick);
-                else
-                    _instance.StartRetrieve(state, itemEntityId, item, simulationTick);
+                BeginGoldSearch(state, itemEntityId, item, simulationTick);
                 Debug.LogError($"[RNG-BLING] entity={state.EntityId} tick={simulationTick} event=search-found item={itemEntityId} state=5->30 nextSearch={state.SearchDue} sourceFunction=BlingGnomeBehavior::SearchForBling@0x00516DB0->Behavior::doActionLocal@0x00515130");
                 return;
             }
-            if (state.BlingState != 30)
+            if (state.BlingState != 30 || state.FleeTicks > 0)
                 return;
             if (state.RetrieveActive || state.RetrievePending || state.ConvertRequested || state.ConvertActive)
                 return;

@@ -247,6 +247,15 @@ namespace DungeonRunners.Networking
         public uint CharSqlId { get; set; } = 0;
         // The committed character is authoritative until every spawn component is rebuilt.
         internal bool IsRestoringCharacter { get; set; }
+
+        internal void BeginCharacterSelection(uint characterId)
+        {
+            // A disconnect can arrive before the first spawn packet. At that point
+            // only the persisted inventory exists. Live zone transfers still save first.
+            if (Avatar == null && Player == null && !IsSpawned)
+                IsRestoringCharacter = true;
+            CharSqlId = characterId;
+        }
         public bool GroupConnectedSent { get; set; } = false;
         public int PlayerPosFixedZ { get => _playerPosFixedZ; set => _playerPosFixedZ = value; }
         public bool HasLivePlayerPosition { get; set; } = false;

@@ -97,14 +97,8 @@ public partial class GameServer
                 throw new ArgumentException(nameof(skillGcClass));
 
             GCTypeCodec.WriteTypeId(writer, skillGcClass);
-            writer.WriteUInt32(manipulatorId);
-            writer.WriteByte(skillLevel);
-            // ActiveSkill::readInit reads the remaining ticks after bit 0 of the init flags.
-            // A new avatar gets a new component and slot, but the learned skill retains its cooldown.
             uint remaining = RemainingActiveSkillCooldown(GetActiveSkillCooldownKey(owner, skillGcClass));
-            writer.WriteByte(remaining == 0 ? (byte)0 : (byte)1);
-            if (remaining != 0)
-                writer.WriteUInt16((ushort)Math.Min(remaining, ushort.MaxValue));
+            Combat.CombatPackets.WriteActiveSkillInit(writer, manipulatorId, skillLevel, remaining);
         }
 
         internal static void WritePassiveManipulatorChild(LEWriter writer, PassiveManipulator passive)

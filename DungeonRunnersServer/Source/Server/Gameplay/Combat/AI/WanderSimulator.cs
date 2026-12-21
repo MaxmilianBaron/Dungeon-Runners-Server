@@ -400,8 +400,8 @@ namespace DungeonRunners.Combat
 
                 case 1:
                     int rngBeforeTarget = roomRng?.CallsSinceReseed ?? -1;
-                    uint rawX = RngLedger.Generate(roomRng, "room", "Wander::target-x", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}");
-                    uint rawY = RngLedger.Generate(roomRng, "room", "Wander::target-y", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}");
+                    uint rawX = RngLedger.Generate(roomRng, "room", "Wander::target-x", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}", ws.EntityId);
+                    uint rawY = RngLedger.Generate(roomRng, "room", "Wander::target-y", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}", ws.EntityId);
                     LogVerboseWander($"[WANDER-RNG] entity={ws.EntityId} state=1 target rawX=0x{rawX:X8} rawY=0x{rawY:X8} rng={rngBeforeTarget}->{roomRng?.CallsSinceReseed ?? -1} stream=room");
                     if (ws.Monster != null && ws.Monster.WanderRangeF32 > 0)
                     {
@@ -478,7 +478,7 @@ namespace DungeonRunners.Combat
                 case 3:
                     {
                         int rngBeforeTimer = roomRng?.CallsSinceReseed ?? -1;
-                        uint raw = RngLedger.Generate(roomRng, "room", "Wander::timer", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}");
+                        uint raw = RngLedger.Generate(roomRng, "room", "Wander::timer", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}", ws.EntityId);
                         ws.InitialTimerInitialized = true;
                         uint decision = raw % 150;
                         ushort timer = (ushort)(decision + 90);
@@ -509,7 +509,7 @@ namespace DungeonRunners.Combat
 
                     {
                         int rngBeforeMoveCheck = roomRng?.CallsSinceReseed ?? -1;
-                        uint raw = RngLedger.Generate(roomRng, "room", "Wander::move-check", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}");
+                        uint raw = RngLedger.Generate(roomRng, "room", "Wander::move-check", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}", ws.EntityId);
                         uint roll = raw % 100;
                         Debug.LogError($"[WANDER-PHASE] entity={ws.EntityId} event=move-check tick={SimulationClock.SimulationTick} state={ws.State} raw=0x{raw:X8} roll={roll} timer={ws.Timer} rng={rngBeforeMoveCheck}->{roomRng?.CallsSinceReseed ?? -1}");
                         LogVerboseWander($"[WANDER-RNG] entity={ws.EntityId} state=4 move-check raw=0x{raw:X8} roll={roll} rng={rngBeforeMoveCheck}->{roomRng?.CallsSinceReseed ?? -1} stream=room");

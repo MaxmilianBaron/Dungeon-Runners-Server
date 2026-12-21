@@ -346,9 +346,14 @@ namespace DungeonRunners.Networking
 
         private void QueueRoomEntitySnapshots(List<RRConnection> participants, HashSet<uint> excludedEntityIds = null, bool includeMonsters = true, HashSet<uint> includedBlingEntityIds = null)
         {
+            if (participants.Count == 0)
+                return;
+            // Both passes and all viewers must observe the same entity order for this snapshot.
+            var entityOrder = CombatRuntime.Instance.GetEntityOrderSnapshot();
             foreach (RRConnection viewer in participants)
             {
-                foreach (uint entityId in CombatRuntime.Instance.GetEntityOrderSnapshot())
+                string instance = RoomRuntime.NormalizeInstanceKey(viewer.RuntimeInstanceKey);
+                foreach (uint entityId in entityOrder)
                 {
                     if (excludedEntityIds != null && excludedEntityIds.Contains(entityId))
                         continue;
@@ -358,7 +363,7 @@ namespace DungeonRunners.Networking
                     if (source == null || viewer == source || string.Equals(viewer.LoginName, source.LoginName, StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (!source.IsConnected || !source.IsSpawned
-                        || !string.Equals(RoomRuntime.NormalizeInstanceKey(source.RuntimeInstanceKey), RoomRuntime.NormalizeInstanceKey(viewer.RuntimeInstanceKey), StringComparison.OrdinalIgnoreCase))
+                        || !string.Equals(RoomRuntime.NormalizeInstanceKey(source.RuntimeInstanceKey), instance, StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (_remoteBehaviorIds.TryGetValue(viewer.LoginName, out Dictionary<string, ushort> behaviorMap)
                         && behaviorMap.ContainsKey(source.LoginName))
@@ -370,7 +375,7 @@ namespace DungeonRunners.Networking
                     QueueRemoteClientControl(viewer, source);
                     QueueActiveTargetActionSnapshot(viewer, source, 2);
                 }
-                foreach (uint entityId in CombatRuntime.Instance.GetEntityOrderSnapshot())
+                foreach (uint entityId in entityOrder)
                 {
                     if (excludedEntityIds != null && excludedEntityIds.Contains(entityId))
                         continue;
@@ -382,7 +387,7 @@ namespace DungeonRunners.Networking
                             continue;
                         Monster monster = CombatRuntime.Instance.GetMonster(entityId);
                         if (monster != null
-                            && string.Equals(RoomRuntime.NormalizeInstanceKey(monster.InstanceKey), RoomRuntime.NormalizeInstanceKey(viewer.RuntimeInstanceKey), StringComparison.OrdinalIgnoreCase))
+                            && string.Equals(RoomRuntime.NormalizeInstanceKey(monster.InstanceKey), instance, StringComparison.OrdinalIgnoreCase))
                             SendMonsterLiveSnapshotToClient(viewer, monster);
                         continue;
                     }
@@ -390,7 +395,7 @@ namespace DungeonRunners.Networking
                     {
                         if (string.Equals(
                             RoomRuntime.NormalizeInstanceKey(encounterInstanceKey),
-                            RoomRuntime.NormalizeInstanceKey(viewer.RuntimeInstanceKey),
+                            instance,
                             StringComparison.OrdinalIgnoreCase))
                             QueueDeferredEncounterObjectRootSnapshot(viewer, entityId, encounterInstanceKey);
                         continue;

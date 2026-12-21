@@ -129,6 +129,8 @@ namespace DungeonRunners.Combat
 
     public static class RngLedger
     {
+        internal static readonly bool TraceHealthTicks = Environment.GetEnvironmentVariable("DR_TRACE_HEALTH") == "1";
+
         private static bool VerboseRngLedgerDrawLogs => ServerDiagnostics.IsEnabled("verboseRngLogging");
 
         public sealed class Entry
@@ -268,6 +270,8 @@ namespace DungeonRunners.Combat
                     Value = value
                 });
             }
+            if (TraceHealthTicks && stream is "room" or "unitOwnedCombat")
+                Console.WriteLine($"[HEALTH-DRAW] tick={SimulationClock.SimulationTick} room={seed} rng={before}->{after} entity={entityId ?? attackerEntityId ?? 0} phase={phase}");
             if (VerboseRngLedgerDrawLogs)
             {
                 string valueText = value.HasValue ? $" value={value.Value}" : "";

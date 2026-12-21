@@ -623,31 +623,16 @@ namespace DungeonRunners.Combat
             WriteGCType(manipulators.Type, "manipulators", false);
             writer = manipulators.Initialize;
 
-            var manipulatorsToSend = new System.Collections.Generic.List<ManipulatorEntry>();
-
+            writer.WriteByte(checked((byte)monster.ManipulatorOrder.Count));
             foreach (var entry in monster.ManipulatorOrder)
             {
                 ManipulatorData manipulator = entry.Value;
                 uint id = GetManipulatorUInt(manipulator, "ID");
+                WriteGCType(writer, manipulator.gcType, true);
                 if (entry.Key == "primaryweapon")
-                {
-                    var weaponType = IsRangedManipulator(manipulator) ? ManipulatorType.RangedWeapon : ManipulatorType.MeleeWeapon;
-                    manipulatorsToSend.Add(new ManipulatorEntry(manipulator.gcType, id, weaponType));
-                }
+                    WriteMonsterWeaponInit(writer, id, IsRangedManipulator(manipulator));
                 else
-                {
-                    manipulatorsToSend.Add(new ManipulatorEntry(manipulator.gcType, id, ManipulatorType.ActiveSkill, manipulator.NativeSkillLevel));
-                }
-            }
-
-            writer.WriteByte((byte)manipulatorsToSend.Count);
-            Debug.LogError($"[SPAWN-PACKET] Writing {manipulatorsToSend.Count} manipulators");
-
-            foreach (var manip in manipulatorsToSend)
-            {
-                WriteGCType(writer, manip.GCType, true);
-                WriteMonsterManipulatorDataInit(writer, manip);
-                Debug.LogError($"[SPAWN-PACKET]   Manip: {manip.GCType} type={manip.Type} authoredId={manip.Id} clientDataInit=0x{GetMonsterManipulatorDataInitShape(manip)}");
+                    WriteMonsterSkillInit(writer, monster, manipulator, id);
             }
 
             ClientEntityRootRecord.Component modifiers = root.AddComponent((ushort)modifiersId, true);
@@ -795,23 +780,29 @@ namespace DungeonRunners.Combat
                 || manipulator.properties.ContainsKey("ProjectileSize");
         }
 
-        private static void WriteMonsterManipulatorDataInit(LEWriter writer, ManipulatorEntry manip)
+        internal static void WriteMonsterSkillInit(LEWriter writer, Monster monster, ManipulatorData manipulator, uint id)
         {
-            if (manip.Type == ManipulatorType.ActiveSkill)
-            {
-                writer.WriteUInt32(manip.Id);
-                writer.WriteByte(manip.SkillLevel);
-                writer.WriteByte(0x00);
-                return;
-            }
+            monster.ActiveSkillInstances.TryGetValue(manipulator, out var skill);
+            WriteActiveSkillInit(writer, id, manipulator.NativeSkillLevel, skill?.CooldownRemainingTicks ?? 0);
+        }
 
-            WriteMonsterItemReadDataNoModifiers(writer, manip.Id);
-            writer.WriteUInt16(0x0000);
+        internal static void WriteActiveSkillInit(LEWriter writer, uint id, byte level, uint remaining)
+        {
+            writer.WriteUInt32(id);
+            writer.WriteByte(level);
+            // ActiveSkill::readInit consumes remaining ticks only when bit zero is set.
+            writer.WriteByte(remaining == 0 ? (byte)0 : (byte)1);
+            if (remaining != 0)
+                writer.WriteUInt16((ushort)Math.Min(remaining, ushort.MaxValue));
+        }
 
-            if (manip.Type == ManipulatorType.MeleeWeapon)
-                writer.WriteByte(0x00);
-
-            writer.WriteUInt16(0x0000);
+        private static void WriteMonsterWeaponInit(LEWriter writer, uint id, bool ranged)
+        {
+            WriteMonsterItemReadDataNoModifiers(writer, id);
+            writer.WriteUInt16(0);
+            if (!ranged)
+                writer.WriteByte(0);
+            writer.WriteUInt16(0);
         }
 
         private static void WriteMonsterItemReadDataNoModifiers(LEWriter writer, uint itemId)
@@ -823,26 +814,6 @@ namespace DungeonRunners.Combat
             writer.WriteByte(0x00);
             writer.WriteByte(0x00);
             writer.WriteByte(0x00);
-        }
-
-        private static string GetMonsterManipulatorDataInitShape(ManipulatorEntry manip)
-        {
-            switch (manip.Type)
-            {
-                case ManipulatorType.ActiveSkill:
-                    return UInt32LEHex(manip.Id) + manip.SkillLevel.ToString("x2") + "00";
-                case ManipulatorType.MeleeWeapon:
-                    return UInt32LEHex(manip.Id) + "0000000000000000000000";
-                case ManipulatorType.RangedWeapon:
-                    return UInt32LEHex(manip.Id) + "00000000000000000000";
-                default:
-                    return "";
-            }
-        }
-
-        private static string UInt32LEHex(uint value)
-        {
-            return $"{value & 0xFF:X2}{(value >> 8) & 0xFF:X2}{(value >> 16) & 0xFF:X2}{(value >> 24) & 0xFF:X2}";
         }
 
         internal static string MapToBaseGCType(string gcType)
@@ -968,35 +939,6 @@ namespace DungeonRunners.Combat
             WriteResolvedEntitySynchInfo(writer, "PLAYER-MODIFIER-REMOVE", "Avatar", entitySynchInfo, true);
             writer.WriteByte(0x06);
             return writer.ToArray();
-        }
-
-        private struct ManipulatorEntry
-        {
-            public string GCType;
-            public uint Id;
-            public ManipulatorType Type;
-            public byte SkillLevel;
-
-            public ManipulatorEntry(string gcType, uint id, ManipulatorType type)
-            {
-                GCType = gcType;
-                Id = id;
-                Type = type;
-                SkillLevel = 0;
-            }
-
-            public ManipulatorEntry(string gcType, uint id, ManipulatorType type, byte skillLevel)
-                : this(gcType, id, type)
-            {
-                SkillLevel = skillLevel;
-            }
-        }
-
-        private enum ManipulatorType
-        {
-            MeleeWeapon,
-            RangedWeapon,
-            ActiveSkill
         }
     }
 }

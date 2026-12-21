@@ -341,6 +341,22 @@ static void ChargeBeforeFireBolt()
         "Charge failed to cancel only the unreleased position spell");
 }
 
+static void KnockbackOnCastEntry()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", UnitBehaviorId = 0x38f, IsSpawned = true, IsConnected = true,
+        MovementGeneration = 61, OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode,
+        UnitFollowClientClientControlEnabled = true, UsePositionActionMirrored = true,
+        UsePositionSpellSequence = 1, UsePositionActionApplyTick = 0,
+        Avatar = new DungeonRunners.Data.GCObject { Id = 997 }
+    };
+    conn.Knockback.Schedule(24, 90);
+    server.EnterPlayerKnockback(conn, 58022, 75011, 2559);
+    Check(conn.MovementGeneration == 63, "Cast entry and displacement must retire separate movement queues");
+}
+
 static void KnockbackMovementGeneration()
 {
     var server = new GameServer();
@@ -1722,6 +1738,33 @@ static extern ref byte SpawnPhase(MonsterBehavior2 behavior);
 [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_scanSub")]
 static extern ref int SearchPhase(MonsterBehavior2 behavior);
 
+static void CancelDuringPositionCast()
+{
+    var conn = new RRConnection(1, null, null) { UsePositionActionMirrored = true, UsePositionActionBusyUntilTick = 4965 };
+    Check(!GameServer.CanCancelPositionAction(conn, 4948), "Input release interrupted the active cast");
+    Check(GameServer.CanCancelPositionAction(conn, 4964), "Final frame kept movement locked");
+    conn.UsePositionWeaponAction = true;
+    Check(GameServer.CanCancelPositionAction(conn, 4948), "Weapon release was deferred");
+    conn.UsePositionActionMirrored = false;
+    Check(!GameServer.CanCancelPositionAction(conn, 4965), "Inactive action was terminated twice");
+}
+
+static void SearchMovementDuringTargetedCast()
+{
+    var runtime = new CombatRuntime();
+    var behavior = new MonsterBehavior2 { TopState = 11 };
+    SpawnPhase(behavior) = 100;
+    var context = DispatchProxy.Create<IMonsterBehaviorContext, LostSearchContext>();
+    var unit = new Monster { EntityId = 33186, Behavior = behavior, UnitMoverMovingThisFrame = true };
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.SearchForAttack), "Could not begin approach");
+    SearchPhase(behavior) = 0x12;
+    Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.UseTarget), "Could not queue targeted cast");
+    Check(runtime.GetMonsterUnitMoverMode(unit) == UnitMover.MoveToPointMode,
+        "A later scanner treated an interrupted moving unit as a stationary blocker");
+    unit.UnitMoverMovingThisFrame = false;
+    Check(runtime.GetMonsterUnitMoverMode(unit) == UnitMover.StoppedMode, "Movement leaked past the handoff");
+}
+
 static void RetreatDuringSelfCast()
 {
     // A lookout commits the retreat path before queuing its area fear.
@@ -1922,7 +1965,11 @@ static void ReturnDuringTemporaryFear()
         Check(WanderSimulator.Instance.TryGetSnapshot(unit.EntityId, out var idle)
             && idle.FixedX == 258945 && idle.FixedY == 241046, "Solo return sent a stale pre-fear position");
         var generation = behavior.ActionGeneration;
+        unit.State = MonsterState.Attacking;
+        runtime.PrepareSoloRoomSnapshot(4763, "another-room");
+        Check(unit.State == MonsterState.Attacking, "Changed another room's combat state");
         runtime.PrepareSoloRoomSnapshot(4763, key);
+        Check(unit.State == MonsterState.Idle, "Stale combat state froze the transmitted wander timer");
         Check(behavior.ActionGeneration == generation && calls == room.RoomRng.CallsSinceReseed,
             "Preparing the idle snapshot consumed randomness or restarted the action");
     }
@@ -2423,6 +2470,33 @@ static void DeathControlPayload()
     Check(WriteDeathControl(server, owner, writer, 1089, false, "PLAYER-DEATH-CONTROL", 0), "Death control dropped");
     Check(writer.ToArray().AsSpan().SequenceEqual(new byte[] { 0x35, 0x41, 0x04, 0x64, 0, 0x02, 0, 0, 0, 0 }),
         "Death control must release control and carry zero HP");
+}
+
+static void MonsterSkillReentry()
+{
+    var monster = new Monster();
+    var proc = new ManipulatorData { NativeSkillLevel = 3 };
+    var skill = new MonsterActiveSkillRuntime { CooldownTicks = 12000 };
+    monster.ActiveSkillInstances.Add(proc, skill);
+    byte[] Init(ManipulatorData child)
+    {
+        var writer = new DungeonRunners.Utilities.LEWriter();
+        CombatPackets.WriteMonsterSkillInit(writer, monster, child, 42);
+        return writer.ToArray();
+    }
+
+    byte[] ready = [42, 0, 0, 0, 3, 0];
+    Check(Init(proc).SequenceEqual(ready), "Fresh skill has a cooldown");
+    skill.StartCooldown();
+    skill.AdvanceCooldown(4707);
+    byte[] cooling = [42, 0, 0, 0, 3, 1, 0xdf, 0x2e];
+    Check(Init(proc).SequenceEqual(cooling) && Init(proc).SequenceEqual(cooling),
+        "Reentry omitted or consumed the champion's remaining cooldown");
+    Check(Init(new ManipulatorData { NativeSkillLevel = 3 }).SequenceEqual(ready),
+        "Cooldown leaked to a different manipulator");
+    skill.CooldownRemainingTicks = 1;
+    skill.AdvanceCooldown(4708);
+    Check(Init(proc).SequenceEqual(ready), "Expired cooldown changed the next child's offset");
 }
 
 static void ActiveSkillZoneCooldown()
@@ -3184,6 +3258,10 @@ static void PartialLoginDisconnect()
 static void InterruptedSpawnPersistence()
 {
     var server = new GameServer();
+    var selected = new RRConnection(2, null, null) { LoginName = "demo" };
+    selected.BeginCharacterSelection(12);
+    Check(selected.CharSqlId == 12 && !server.ShouldCaptureDisconnectCharacter(selected),
+        "Character selection attempted to save an uninitialized inventory");
     var conn = new RRConnection(1, null, null) { LoginName = "demo", CharSqlId = 12 };
     Check(server.ShouldCaptureDisconnectCharacter(conn), "Lost the previous zone before restoration began");
     conn.IsRestoringCharacter = true;
@@ -3255,6 +3333,8 @@ var cases = new (string Name, Action Run)[]
     (nameof(GnomeRetrieveTiming), GnomeRetrieveTiming),
     (nameof(TargetDeathDuringCast), TargetDeathDuringCast),
     (nameof(PickupDuringTargetApproach), PickupDuringTargetApproach),
+    (nameof(CancelDuringPositionCast), CancelDuringPositionCast),
+    (nameof(SearchMovementDuringTargetedCast), SearchMovementDuringTargetedCast),
     (nameof(RetreatDuringSelfCast), RetreatDuringSelfCast),
     (nameof(ReturnWithProjectilesInFlight), ReturnWithProjectilesInFlight),
     (nameof(StunBeforeWargCounterattack), StunBeforeWargCounterattack),
@@ -3283,6 +3363,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(DepartedSearchTarget), DepartedSearchTarget),
     (nameof(ChargeBeforeFireBolt), ChargeBeforeFireBolt),
     (nameof(CastEndsDuringKnockback), CastEndsDuringKnockback),
+    (nameof(KnockbackOnCastEntry), KnockbackOnCastEntry),
     (nameof(KnockbackMovementGeneration), KnockbackMovementGeneration),
     (nameof(Knockback), Knockback),
     (nameof(ShoutBeforeDeath), ShoutBeforeDeath),
@@ -3305,6 +3386,9 @@ var cases = new (string Name, Action Run)[]
     (nameof(DungeonErrorReturn), DungeonErrorReturn),
     (nameof(DepartingActivationTarget), DepartingActivationTarget),
     (nameof(ActivationWithUnreadMovement), ActivationWithUnreadMovement),
+    (nameof(MonsterSkillTests.TargetRange), MonsterSkillTests.TargetRange),
+    (nameof(MonsterSkillTests.TargetMovementSnapshot), MonsterSkillTests.TargetMovementSnapshot),
+    (nameof(MonsterSkillTests.TargetPriority), MonsterSkillTests.TargetPriority),
     (nameof(MonsterSkillTests.Selection), MonsterSkillTests.Selection),
     (nameof(MonsterSkillTests.ResourceChecks), MonsterSkillTests.ResourceChecks),
     (nameof(MonsterSkillTests.Targets), MonsterSkillTests.Targets),
@@ -3336,6 +3420,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(AutoSave), AutoSave),
     (nameof(InterruptedSpawnPersistence), InterruptedSpawnPersistence),
     (nameof(DeathControlPayload), DeathControlPayload),
+    (nameof(MonsterSkillReentry), MonsterSkillReentry),
     (nameof(ActiveSkillZoneCooldown), ActiveSkillZoneCooldown),
 };
 foreach (var scenario in cases)

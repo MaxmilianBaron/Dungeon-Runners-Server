@@ -2515,6 +2515,8 @@ public partial class GameServer
                 out int rejectedRecords);
             if (rejectedRecords > 0)
             {
+                if (RngLedger.TraceHealthTicks)
+                    Console.WriteLine($"[HEALTH-MOVE] tick={simulationTick} entity={conn.SpawnedAvatarId} generation={conn.MovementGeneration} rejected={rejectedRecords} accepted={movementSamples.Count}");
                 Debug.LogError($"[OWNER-ACK-FOLLOWCLIENT] state=reject-generation conn={conn.ConnId} expectedSession=0x{conn.MovementGeneration:X2} observedRecords={observedRecords} rejectedRecords={rejectedRecords} acceptedRecords={movementSamples.Count} tick={simulationTick} clientEntityUpdateSerial={clientEntityUpdateSerial} sourceFunction=UnitBehavior::processUpdate@0x00520020->UnitMover::ReadUpdate@0x005356A0");
             }
             if (movementSamples.Count == 0)
@@ -2986,6 +2988,8 @@ public partial class GameServer
 
         private int ResetOwnerFollowClientGeneration(RRConnection conn)
         {
+            if (RngLedger.TraceHealthTicks)
+                Console.WriteLine($"[HEALTH-RESET] tick={SimulationClock.SimulationTick} entity={conn.SpawnedAvatarId} generation={conn.MovementGeneration} retries={conn.OwnerFollowClientRetries} xy={conn.OwnerAckFollowClientPosFixedX},{conn.OwnerAckFollowClientPosFixedY} queued={conn.OwnerAckFollowClientMovementSamples.Count}");
             conn.OwnerAckFollowClientMovementSamples.Clear();
             conn.OwnerAckFollowClientAppliedOrdinal = conn.OwnerAckFollowClientReceivedOrdinal;
             if (ResolveCanonicalUnitFollowClientViewer(conn) == null)

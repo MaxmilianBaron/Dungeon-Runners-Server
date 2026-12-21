@@ -48,6 +48,109 @@ internal static class PlayerSkillCatalog
         Console.WriteLine("PASS ReorderedHealthSamples");
     }
 
+    private static void FireBoltLaunchGeometry()
+    {
+        const string room = "dungeon01_level01", key = "dungeon01_level01_inst10451";
+        var scene = DungeonMazeSpawner.GenerateSnapshot(room, 775196855u, 1089877371u, key, generatorLevel: 13);
+        var maps = DungeonRunners.Core.PathMapCatalog.Instance;
+        maps.RegisterInstancePathMap(key, scene.PathMap ?? throw new InvalidOperationException("Missing bolt path map"));
+        try
+        {
+            var conn = new RRConnection(1, null, null) { RuntimeInstanceKey = key, CurrentZoneName = room };
+            var spell = SpellDatabase.GetSpell("skills.generic.FireBolt");
+            void CheckFlight(int x, int y, int handX, int handY, int aimX, int aimY,
+                int targetX, int targetY, int radius, int firstStep, ReadOnlySpan<long> samples,
+                int aimHeight = 0, int separation = 2816)
+            {
+                if (!GameServer.TryResolveSpellProjectileGeometryFixed(conn, conn.RuntimeInstanceKey, spell,
+                        x, y, handX, handY, aimX, aimY, 1706, out var flight, aimHeight))
+                    throw new InvalidOperationException("Missing Fire Bolt geometry");
+                for (int step = 1; step < firstStep + samples.Length; step++)
+                {
+                    int px = flight.ProjectileSourceFixedX + step * flight.ProjectileVelocityFixedX;
+                    int py = flight.ProjectileSourceFixedY + step * flight.ProjectileVelocityFixedY;
+                    if (step >= firstStep && CombatRuntime.ProjectileFinderDistanceSqFixed8(
+                            targetX, targetY, 0, px, py, separation) != samples[step - firstStep])
+                        throw new InvalidOperationException($"Fire Bolt drift at step {step} toward ({aimX},{aimY}), endpoint ({px},{py})");
+                    bool hit = WeaponUseRuntime.TestProjectilePointUnitCollisionFixed(px, py, targetX, targetY,
+                        WeaponUseRuntime.ProjectileCollisionRadiusF32(radius, spell.ProjectileSizeF32), out _);
+                    if (hit != (step == firstStep + samples.Length - 1))
+                        throw new InvalidOperationException($"Fire Bolt contact at step {step} toward ({aimX},{aimY})");
+                }
+            }
+            CheckFlight(44830, 152278, 44144, 154274, 45568, 140544,
+                45755, 140587, 1702, 1, [296570, 197933, 122109, 69097]);
+            CheckFlight(45839, 148995, 45873, 151103, 42240, 136192,
+                42296, 136303, 1280, 2, [280387, 185345, 113003, 63357]);
+            maps.UnregisterInstancePathMap(key);
+            var slopes = DungeonMazeSpawner.GenerateSnapshot(room, 3994773445u, 2037360372u, key, generatorLevel: 13);
+            maps.RegisterInstancePathMap(key, slopes.PathMap ?? throw new InvalidOperationException("Missing slopes"));
+            CheckFlight(34045, 139148, 35585, 137714, 30464, 144384,
+                30101, 140983, 1792, 1, [54168], 5439 - 2559);
+            CheckFlight(141801, -29960, 141115, -27964, 142592, -41216,
+                142016, -39225, 1792, 3, [30507], 7448 - 2652, 1343);
+            // A reconstructed aim consistent with all four observed distances.
+            maps.UnregisterInstancePathMap(key);
+            var recovery = DungeonMazeSpawner.GenerateSnapshot(room, 4039274971u, 3230730665u, key, generatorLevel: 13);
+            maps.RegisterInstancePathMap(key, recovery.PathMap ?? throw new InvalidOperationException("Missing recovery room"));
+            CheckFlight(42247, -29508, 42179, -31616, 46080, -12288,
+                46371, -12612, 1702, 4, [338294, 232219, 148545, 87270, 48395], 2880);
+            const string bossRoom = "dungeon00_level03_boss", bossKey = "dungeon00_level03_boss_inst10461";
+            var bossMap = DungeonRunners.Utilities.PathMapBuilder.BuildAuthoredStaticWorld(bossRoom)
+                ?? throw new InvalidOperationException("Missing boss room");
+            maps.RegisterInstancePathMap(bossKey, bossMap);
+            try
+            {
+                conn = new RRConnection(2, null, null) { RuntimeInstanceKey = bossKey, CurrentZoneName = bossRoom };
+                CheckFlight(92149, -292762, 91713, -294826, 97024, -282624,
+                    97622, -285544, 1920, 1, [153403, 93591, 56444]);
+            }
+            finally { maps.UnregisterInstancePathMap(bossKey); }
+            Console.WriteLine("PASS FireBoltLaunchGeometry");
+        }
+        finally
+        {
+            maps.UnregisterInstancePathMap(key);
+        }
+    }
+
+    private static void FireBoltContactAndRecovery()
+    {
+        var runtime = new CombatRuntime();
+        var target = new Monster
+        {
+            EntityId = 32881, UnitFlags = 0x400, MaxHPWire = 53248, CurrentHPWire = 53248
+        };
+        Monsters(runtime).Add(target.EntityId, target);
+        target.RegenClock.Anchor(runtime.CombatTick);
+        var spell = SpellDatabase.GetSpell("skills.generic.FireBolt");
+        int radius = WeaponUseRuntime.ProjectileCollisionRadiusF32(1702, spell.ProjectileSizeF32);
+        // Replay the flight separately from launch geometry. Distances include height,
+        // but contact uses the horizontal footprint of the target.
+        ReadOnlySpan<long> samples = [338294, 232219, 148545, 87270];
+        for (int step = 4; step <= 8; step++)
+        {
+            int x = 42958 + step * 339, y = -27876 + step * 1659;
+            if (step < 8 && CombatRuntime.ProjectileFinderDistanceSqFixed8(46371, -12612, 0, x, y, 2816) != samples[step - 4])
+                throw new InvalidOperationException($"Fire Bolt target distance at step {step}");
+            bool hit = WeaponUseRuntime.TestProjectilePointUnitCollisionFixed(x, y, 46371, -12612, radius, out _);
+            if (hit != (step == 8))
+                throw new InvalidOperationException($"Fire Bolt contact at step {step}");
+            SimulationClock.Advance();
+            if (hit) runtime.SetMonsterHPWire(target, 20480, committedDamage: true);
+            runtime.AdvanceMonsterUnitUpdateForEntity(target.EntityId);
+        }
+        for (int elapsed = 1; elapsed <= 300; elapsed++)
+        {
+            SimulationClock.Advance();
+            runtime.AdvanceMonsterUnitUpdateForEntity(target.EntityId);
+            uint expected = elapsed < 299 ? 20480u : elapsed == 299 ? 20516u : 20552u;
+            if (target.CurrentHPWire != expected)
+                throw new InvalidOperationException($"Fire Bolt recovery after {elapsed} ticks: {target.CurrentHPWire}");
+        }
+        Console.WriteLine("PASS FireBoltContactAndRecovery");
+    }
+
     private static void RegenerationAfterSoloReturn()
     {
         const string room = "dungeon01_level01_inst20";
@@ -685,6 +788,8 @@ internal static class PlayerSkillCatalog
             if ((int)stateType.GetField("FleeTicks")!.GetValue(follower)! != 0 ||
                 !followers.TryGetSnapshot(companion, out var end) || !end.FollowStarted)
                 throw new InvalidOperationException("Gnome did not resume following");
+
+            VerifyGoldSearchDuringFear(follower, key, companion);
         }
         finally
         {
@@ -693,6 +798,44 @@ internal static class PlayerSkillCatalog
             maps.UnregisterInstancePathMap(key);
         }
         Console.WriteLine("PASS LookoutFear");
+    }
+
+    private static void VerifyGoldSearchDuringFear(object follower, string key, uint companion)
+    {
+        const uint seed = 2665646737;
+        var maze = DungeonMazeSpawner.GenerateSnapshot("dungeon01_level01", 2855662923, seed, key, generatorLevel: 13);
+        var maps = DungeonRunners.Core.PathMapCatalog.Instance;
+        maps.UnregisterInstancePathMap(key);
+        maps.RegisterInstancePathMap(key, maze.PathMap ?? throw new InvalidOperationException("Missing fear path"));
+        var rng = new MersenneTwister(seed);
+        var followers = BlingGnomeLockstepRuntime.Instance;
+        void Set(string name, object value) => follower.GetType().GetField(name)!.SetValue(follower, value);
+        Set("FixedX", 40960);
+        Set("FixedY", 190859);
+        Set("FixedZ", 2560);
+        Set("HeadingFixed", 149 << 8);
+        Set("FleeTurnTicks", (byte)9);
+        Set("FleeTicks", 100);
+        Set("FleeAvoidCorners", true);
+        Set("FleeBlocked", false);
+        Set("FollowSpeedMod", 125);
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        var type = typeof(BlingGnomeLockstepRuntime);
+        type.GetMethod("BeginGoldSearch", flags)!.Invoke(null, [follower, (ushort)12, null, 3292u]);
+        var tickFear = type.GetMethod("TickFear", flags)!;
+        for (uint tick = 3293; tick <= 3347; tick++)
+        {
+            // Other units share the stream between direction changes.
+            int before = tick switch { 3301 => 324, 3316 => 335, 3331 => 343, 3346 => 363, _ => -1 };
+            while (rng.CallsSinceReseed < before) rng.Generate();
+            tickFear.Invoke(null, [follower, rng, tick]);
+            if (!followers.TryGetSnapshot(companion, out var pose) || !pose.RetrievePending
+                || (tick < 3301 && (pose.FixedX != 40960 || pose.FixedY != 190859))
+                || (tick == 3347 && (pose.FixedX, pose.FixedY, pose.HeadingFixed, rng.CallsSinceReseed)
+                    != (39464, 184319, 270 << 8, 364)))
+                throw new InvalidOperationException($"Gold search during fear at {tick}: {pose.FixedX},{pose.FixedY},{pose.HeadingFixed}, draws={rng.CallsSinceReseed}");
+        }
+        Console.WriteLine("PASS GoldSearchDuringFear");
     }
 
     private static void VerifyPortalAtWall()
@@ -934,6 +1077,16 @@ internal static class PlayerSkillCatalog
         Console.WriteLine("PASS DebuffResistance");
     }
 
+    private static void VerifyBlockedTerrainCorner()
+    {
+        var map = DungeonMazeSpawner.GenerateSnapshot("dungeon01_level02", 1748573618u, 3820899454u,
+            "dungeon01_level02_inst10008", generatorLevel: 13).PathMap;
+        if (map.GetNodeAtWorldFixed(147200, 144640)?.ConnectionFlags != 64
+            || map.GetNodeAtWorldFixed(149760, 147200)?.ConnectionFlags != 15)
+            throw new InvalidOperationException("Blocked corner still connects the upper passages");
+        Console.WriteLine("PASS BlockedTerrainCorner");
+    }
+
     private static void VerifyGuardShot()
     {
         const string room = "dungeon01_level01", key = "dungeon01_level01_inst10005";
@@ -965,6 +1118,39 @@ internal static class PlayerSkillCatalog
                 throw new InvalidOperationException($"Unexpected contact at step {step}, start ({shot.StartFixedX},{shot.StartFixedY}), velocity ({shot.VelocityFixedX},{shot.VelocityFixedY}), radius {hitRadius}");
         }
         Console.WriteLine("PASS GuardShot");
+
+        guard.WeaponProjectileSourceOffsetX = guard.WeaponProjectileSourceOffsetY = 0;
+        guard.AttackCommitTargetFixedInit = true;
+        guard.CollisionRadiusF32 = 1280;
+        guard.WeaponProjectileSpeedF32 = 240 * 256;
+        foreach (var (sx, sy, ax, ay, cx, cy, scale, vx, vy, steps, nextHit) in new[]
+        {
+            (-18802, 31306, -16580, 54997, -16580, 54997, 100, 23, 254, 10, true),
+            (-43409, 86084, -63794, 78507, -63794, 78507, 100, -239, -90, 9, true),
+            (-41264, 214947, -21396, 206157, -21396, 206157, 100, 233, -105, 9, true),
+            (48889, 157045, 42782, 153835, 42782, 155305, 133, -223, -125, 1, true),
+            (57221, 28567, 49911, 14080, 53243, 14534, 133, -118, -226, 6, false)
+        })
+        {
+            guard.PosFixedX = sx;
+            guard.PosFixedY = sy;
+            guard.SizeModPercent = scale;
+            guard.WeaponProjectileSizeF32 = scale == 100 ? 768 : 1536;
+            guard.AttackCommitTargetFixedX = ax;
+            guard.AttackCommitTargetFixedY = ay;
+            int dx = ax - sx, dy = ay - sy;
+            if (!StartShot(runtime, guard, target, UnitMover.IntSqrt((long)dx * dx + (long)dy * dy), "MON-DAMAGE", "ProcessMonsterAttacks"))
+                throw new InvalidOperationException("Missing boundary shot");
+            var boundary = Shots(runtime).Last();
+            if (boundary.VelocityFixedX != vx * 8 || boundary.VelocityFixedY != vy * 8)
+                throw new InvalidOperationException($"Shot at ({ax},{ay}) moved by {boundary.VelocityFixedX},{boundary.VelocityFixedY}");
+            bool Touches(int tick) => WeaponUseRuntime.TestProjectilePointUnitCollisionFixed(
+                boundary.StartFixedX + tick * boundary.VelocityFixedX, boundary.StartFixedY + tick * boundary.VelocityFixedY,
+                cx, cy, 1280 + boundary.ProjectileSizeF32, out _);
+            if (Touches(steps) || Touches(steps + 1) != nextHit)
+                throw new InvalidOperationException($"Unexpected contact for ({dx},{dy}) at step {steps}");
+        }
+        Console.WriteLine("PASS ProjectileContactBoundary");
     }
 
     private static void VerifyFlingerSearch()
@@ -2209,6 +2395,7 @@ internal static class PlayerSkillCatalog
         VerifyDebuffResistance();
         VerifyFireBoltDuringApproach();
         VerifyGuardShot();
+        VerifyBlockedTerrainCorner();
         VerifyFlingerSearch();
         VerifyNpcHealth();
         VerifyDungeonPreparation();
@@ -2309,6 +2496,8 @@ internal static class PlayerSkillCatalog
             throw new InvalidOperationException("Passive attribute and event registration");
         // This scenario advances the shared simulation clock past the fixed spawn fixtures.
         RegenerationAfterSoloReturn();
+        FireBoltContactAndRecovery();
+        FireBoltLaunchGeometry();
         Console.WriteLine($"PASS PlayerSkillCatalog ({names.Length - passives} active, {passives} passive)");
     }
 }

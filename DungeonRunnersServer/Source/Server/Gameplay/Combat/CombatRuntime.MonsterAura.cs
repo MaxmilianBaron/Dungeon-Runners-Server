@@ -336,63 +336,48 @@ namespace DungeonRunners.Combat
             return true;
         }
 
-        public void AdvancePlayerAnchoredMonsterAurasForEntity(uint anchorEntityId, long? onlyOrder = null)
+        private void AdvanceAnchoredAura(uint anchorEntityId, long order, string key)
         {
-            if (anchorEntityId == 0 || _activePlayerAnchoredMonsterAuras.Count == 0)
+            if (!_activePlayerAnchoredMonsterAuras.TryGetValue(key, out ActivePlayerAnchoredMonsterAura aura)
+                || aura?.Plan == null || aura.Order != order || aura.AnchorEntityId != anchorEntityId)
                 return;
-            var entries = new List<KeyValuePair<string, ActivePlayerAnchoredMonsterAura>>();
-            for (int index = 0; index < _activePlayerAnchoredMonsterAuraKeys.Count; index++)
+            TryGetCombatTarget(aura.AnchorEntityId, out CombatTarget anchor);
+            Monster sourceMonster = GetMonster(aura.SourceEntityId);
+            if (anchor == null || sourceMonster == null)
             {
-                string key = _activePlayerAnchoredMonsterAuraKeys[index];
-                if (_activePlayerAnchoredMonsterAuras.TryGetValue(key, out ActivePlayerAnchoredMonsterAura candidate)
-                    && candidate != null
-                    && candidate.AnchorEntityId == anchorEntityId && (!onlyOrder.HasValue || candidate.Order == onlyOrder.Value))
-                    entries.Add(new KeyValuePair<string, ActivePlayerAnchoredMonsterAura>(key, candidate));
+                RemovePlayerAnchoredMonsterAura(key, aura, anchor, sourceMonster, "owner-missing", "Modifier::deinit@0x004FF090");
+                return;
             }
-            entries.Sort((left, right) => left.Value.Order.CompareTo(right.Value.Order));
-            foreach (KeyValuePair<string, ActivePlayerAnchoredMonsterAura> entry in entries)
+            if (!MatchesInstance(sourceMonster, anchor.InstanceKey))
             {
-                if (!_activePlayerAnchoredMonsterAuras.TryGetValue(entry.Key, out ActivePlayerAnchoredMonsterAura aura)
-                    || aura?.Plan == null)
-                    continue;
-                TryGetCombatTarget(aura.AnchorEntityId, out CombatTarget anchor);
-                Monster sourceMonster = GetMonster(aura.SourceEntityId);
-                if (anchor == null || sourceMonster == null)
-                {
-                    RemovePlayerAnchoredMonsterAura(entry.Key, aura, anchor, sourceMonster, "owner-missing", "Modifier::deinit@0x004FF090");
-                    continue;
-                }
-                if (!MatchesInstance(sourceMonster, anchor.InstanceKey))
-                {
-                    RemovePlayerAnchoredMonsterAura(entry.Key, aura, anchor, sourceMonster, "instance-mismatch", "Modifier::deinit@0x004FF090");
-                    continue;
-                }
-                if ((!anchor.IsAlive || !anchor.HasUnitState || anchor.CurrentHPWire == 0)
-                    && aura.Plan.RemoveOnDeath)
-                {
-                    RemovePlayerAnchoredMonsterAura(entry.Key, aura, anchor, sourceMonster, "anchor-death", "ModifierDesc.RemoveOnDeath");
-                    continue;
-                }
-                if (!aura.Permanent)
-                {
-                    if (aura.RemainingTicks > 0)
-                        aura.RemainingTicks--;
-                    if (aura.RemainingTicks == 0)
-                    {
-                        RemovePlayerAnchoredMonsterAura(entry.Key, aura, anchor, sourceMonster, "duration-expired", "Modifier::update@0x004FF1B0");
-                        continue;
-                    }
-                }
-                if (aura.ScanCountdownTicks > 0)
-                    aura.ScanCountdownTicks--;
-                if (aura.ScanCountdownTicks != 0)
-                    continue;
-                List<CombatTarget> targets = CollectPlayerAnchoredMonsterAuraFriendTargets(anchor, aura.Plan.RangeF32);
-                Debug.LogError($"[MON-PLAYER-AURA-SCAN] source={sourceMonster.Name}#{sourceMonster.EntityId} anchor={anchor.Name}#{anchor.EntityId} skill={aura.SkillPath} aura={aura.Plan.AuraModifierPath} targetType={aura.Plan.TargetType} rangeF32={aura.Plan.RangeF32} targets={string.Join(",", targets.ConvertAll(target => target.EntityId.ToString()))} sourceFunction=AuraMod::update@0x0055EA40->AuraMod::applyModifier@0x0055EAC0->UnitFinder2::findFriends@0x00510E50");
-                foreach (CombatTarget target in targets)
-                    ApplyPlayerDamageModifierFromMonster(sourceMonster, target, aura.Plan.DamageEffect, "AuraMod::addModifier", true);
-                aura.ScanCountdownTicks = aura.Plan.ScanIntervalTicks;
+                RemovePlayerAnchoredMonsterAura(key, aura, anchor, sourceMonster, "instance-mismatch", "Modifier::deinit@0x004FF090");
+                return;
             }
+            if ((!anchor.IsAlive || !anchor.HasUnitState || anchor.CurrentHPWire == 0)
+                && aura.Plan.RemoveOnDeath)
+            {
+                RemovePlayerAnchoredMonsterAura(key, aura, anchor, sourceMonster, "anchor-death", "ModifierDesc.RemoveOnDeath");
+                return;
+            }
+            if (!aura.Permanent)
+            {
+                if (aura.RemainingTicks > 0)
+                    aura.RemainingTicks--;
+                if (aura.RemainingTicks == 0)
+                {
+                    RemovePlayerAnchoredMonsterAura(key, aura, anchor, sourceMonster, "duration-expired", "Modifier::update@0x004FF1B0");
+                    return;
+                }
+            }
+            if (aura.ScanCountdownTicks > 0)
+                aura.ScanCountdownTicks--;
+            if (aura.ScanCountdownTicks != 0)
+                return;
+            List<CombatTarget> targets = CollectPlayerAnchoredMonsterAuraFriendTargets(anchor, aura.Plan.RangeF32);
+            Debug.LogError($"[MON-PLAYER-AURA-SCAN] source={sourceMonster.Name}#{sourceMonster.EntityId} anchor={anchor.Name}#{anchor.EntityId} skill={aura.SkillPath} aura={aura.Plan.AuraModifierPath} targetType={aura.Plan.TargetType} rangeF32={aura.Plan.RangeF32} targets={string.Join(",", targets.ConvertAll(target => target.EntityId.ToString()))} sourceFunction=AuraMod::update@0x0055EA40->AuraMod::applyModifier@0x0055EAC0->UnitFinder2::findFriends@0x00510E50");
+            foreach (CombatTarget target in targets)
+                ApplyPlayerDamageModifierFromMonster(sourceMonster, target, aura.Plan.DamageEffect, "AuraMod::addModifier", true);
+            aura.ScanCountdownTicks = aura.Plan.ScanIntervalTicks;
         }
 
         private List<CombatTarget> CollectPlayerAnchoredMonsterAuraFriendTargets(CombatTarget anchor, int rangeF32)

@@ -13,11 +13,6 @@ namespace DungeonRunners.Combat
 {
 public partial class CombatRuntime
     {
-        private static int ResolveMonsterActiveSkillMinimumRangeF32(MonsterActiveSkillRuntime skill)
-        {
-            return skill != null ? skill.SpellUseMinimumRangeF32 : -1;
-        }
-
         private static bool IsMonsterSkillTargetUnitTypeAllowed(MonsterActiveSkillRuntime skill, CombatTarget target)
         {
             if (skill.TargetUnitTypes.Length == 0)
@@ -40,12 +35,7 @@ public partial class CombatRuntime
             var candidates = new List<(CombatTarget Player, long DistanceSquaredFixed8)>();
             if (monster == null || skill == null)
                 return candidates;
-            int scanRangeF32 = Math.Max(0, skill.SpellUseRangeF32);
-            long scanRangeSquaredFixed8 = ((long)scanRangeF32 * scanRangeF32) >> 8;
-            int minimumRangeF32 = ResolveMonsterActiveSkillMinimumRangeF32(skill);
-            long minimumRangeSquaredFixed8 = minimumRangeF32 > 0
-                ? ((long)minimumRangeF32 * minimumRangeF32) >> 8
-                : 0;
+            var range = new MonsterSkillRange(skill.SpellUseRangeF32, skill.SpellUseMinimumRangeF32);
             foreach (CombatTarget player in GetCombatTargetsInEntityOrder())
             {
                 if (player == null || !player.IsAlive || !player.HasUnitState)
@@ -60,11 +50,7 @@ public partial class CombatRuntime
                 long dx = (long)player.ClientSimulationPosFixedX - monsterFixedX;
                 long dy = (long)player.ClientSimulationPosFixedY - monsterFixedY;
                 long dz = (long)player.ClientSimulationPosFixedZ - monster.PosFixedZ;
-                long distanceSquaredFixed8 = ((dx * dx) >> 8) + ((dy * dy) >> 8) + ((dz * dz) >> 8);
-                if (distanceSquaredFixed8 > scanRangeSquaredFixed8)
-                    continue;
-                long distanceSquared2DFixed8 = ((dx * dx) >> 8) + ((dy * dy) >> 8);
-                if (minimumRangeF32 > 0 && distanceSquared2DFixed8 < minimumRangeSquaredFixed8)
+                if (!range.Contains(dx, dy, dz, out long distanceSquaredFixed8))
                     continue;
                 candidates.Add((player, distanceSquaredFixed8));
             }
@@ -83,12 +69,7 @@ public partial class CombatRuntime
             var candidates = new List<(Monster Monster, long DistanceSquaredFixed8)>();
             if (monster == null || skill == null)
                 return candidates;
-            int scanRangeF32 = Math.Max(0, skill.SpellUseRangeF32);
-            long scanRangeSquaredFixed8 = ((long)scanRangeF32 * scanRangeF32) >> 8;
-            int minimumRangeF32 = ResolveMonsterActiveSkillMinimumRangeF32(skill);
-            long minimumRangeSquaredFixed8 = minimumRangeF32 > 0
-                ? ((long)minimumRangeF32 * minimumRangeF32) >> 8
-                : 0;
+            var range = new MonsterSkillRange(skill.SpellUseRangeF32, skill.SpellUseMinimumRangeF32);
             foreach (Monster candidate in GetAllMonsters())
             {
                 if (candidate == null
@@ -105,11 +86,7 @@ public partial class CombatRuntime
                 long dx = (long)candidate.PosFixedX - monster.PosFixedX;
                 long dy = (long)candidate.PosFixedY - monster.PosFixedY;
                 long dz = (long)candidate.PosFixedZ - monster.PosFixedZ;
-                long distanceSquaredFixed8 = ((dx * dx) >> 8) + ((dy * dy) >> 8) + ((dz * dz) >> 8);
-                if (distanceSquaredFixed8 > scanRangeSquaredFixed8)
-                    continue;
-                long distanceSquared2DFixed8 = ((dx * dx) >> 8) + ((dy * dy) >> 8);
-                if (minimumRangeF32 > 0 && distanceSquared2DFixed8 < minimumRangeSquaredFixed8)
+                if (!range.Contains(dx, dy, dz, out long distanceSquaredFixed8))
                     continue;
                 candidates.Add((candidate, distanceSquaredFixed8));
             }
@@ -128,12 +105,7 @@ public partial class CombatRuntime
             var candidates = new List<(Monster Monster, long DistanceSquaredFixed8)>();
             if (monster == null || skill == null)
                 return candidates;
-            int scanRangeF32 = Math.Max(0, skill.SpellUseRangeF32);
-            long scanRangeSquaredFixed8 = ((long)scanRangeF32 * scanRangeF32) >> 8;
-            int minimumRangeF32 = ResolveMonsterActiveSkillMinimumRangeF32(skill);
-            long minimumRangeSquaredFixed8 = minimumRangeF32 > 0
-                ? ((long)minimumRangeF32 * minimumRangeF32) >> 8
-                : 0;
+            var range = new MonsterSkillRange(skill.SpellUseRangeF32, skill.SpellUseMinimumRangeF32);
             foreach (Monster candidate in GetAllMonsters())
             {
                 if (!IsMonsterFriendCorpseTarget(monster, candidate)
@@ -143,11 +115,7 @@ public partial class CombatRuntime
                 long dx = (long)candidate.PosFixedX - monster.PosFixedX;
                 long dy = (long)candidate.PosFixedY - monster.PosFixedY;
                 long dz = (long)candidate.PosFixedZ - monster.PosFixedZ;
-                long distanceSquaredFixed8 = ((dx * dx) >> 8) + ((dy * dy) >> 8) + ((dz * dz) >> 8);
-                if (distanceSquaredFixed8 > scanRangeSquaredFixed8)
-                    continue;
-                long distanceSquared2DFixed8 = ((dx * dx) >> 8) + ((dy * dy) >> 8);
-                if (minimumRangeF32 > 0 && distanceSquared2DFixed8 < minimumRangeSquaredFixed8)
+                if (!range.Contains(dx, dy, dz, out long distanceSquaredFixed8))
                     continue;
                 candidates.Add((candidate, distanceSquaredFixed8));
             }
