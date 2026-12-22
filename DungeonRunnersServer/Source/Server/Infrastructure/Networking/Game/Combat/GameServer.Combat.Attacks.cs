@@ -2127,7 +2127,7 @@ public partial class GameServer
             uint appliedDamageWire = oldHPWire > newHPWire ? oldHPWire - newHPWire : 0u;
             int damageStunMod = ResolveSpellDamageStunMod(spell, state);
             uint damageSourceEntityId = conn?.Avatar != null ? (uint)conn.Avatar.Id : 0u;
-            uint effectRaw = CombatRuntime.Instance.ConsumeSpellDamageReactionRng(
+            uint effectRaw = CombatRuntime.Instance.ResolvePlayerHitEvents(
                 rng,
                 "player-spell",
                 target,
@@ -2137,8 +2137,7 @@ public partial class GameServer
                 damageStunMod,
                 attackerLevel,
                 damageSourceEntityId,
-                tag);
-            CombatRuntime.Instance.DispatchPlayerDamageEvents(damageSourceEntityId, target, appliedDamageWire, spell.EffectId, tag);
+                tag, spell.EffectId);
             if (state != null && oldHPWire > newHPWire)
                 state.ApplyOnDamageCallback(oldHPWire - newHPWire, tag);
 

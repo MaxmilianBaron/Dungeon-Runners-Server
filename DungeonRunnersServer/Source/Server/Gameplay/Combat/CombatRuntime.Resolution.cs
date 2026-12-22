@@ -841,11 +841,11 @@ public partial class CombatRuntime
             target.IsAlive = after > 0;
             uint lost = HealthWire.Lost(before, after);
             string origin = source ?? (isSkill ? "SpellWeaponDamageEffect" : "Weapon::applyDamage");
+            DispatchCombatTargetDamageEvent(target, rng, target.EntityId, target.Name, origin);
             uint effectRaw = ConsumeOnApplyDamageEffectRng(rng, isSkill ? "monster-skill" : "monster",
                 monster, target, before, after, lost, origin);
             DispatchMonsterHitProcs(monster, target, MonsterUsesProjectileWeapon(monster) ? "RANGED" : "MELEE",
                 damageTypeId, damage, origin);
-            DispatchCombatTargetDamageEvent(target, rng, target.EntityId, target.Name, origin);
             if (lost > 0)
                 ApplyMonsterOnDamageCallback(monster, lost, isSkill ? origin : source);
             if (after == 0)

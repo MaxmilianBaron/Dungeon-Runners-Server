@@ -45,7 +45,7 @@ namespace DungeonRunners.Networking
 
         private bool TryReserveWorldEntityActivation(RRConnection conn, WorldEntityData entity)
         {
-            if (entity == null || entity.AllowMultiple)
+            if (entity == null || entity.CanRepeatActivation)
                 return true;
             string key = GetWorldEntityActivationStateKey(conn, entity);
             return !string.IsNullOrEmpty(key)
@@ -55,7 +55,7 @@ namespace DungeonRunners.Networking
 
         private bool CommitWorldEntityActivation(RRConnection conn, WorldEntityData entity)
         {
-            if (entity == null || entity.AllowMultiple)
+            if (entity == null || entity.CanRepeatActivation)
                 return true;
             string key = GetWorldEntityActivationStateKey(conn, entity);
             if (string.IsNullOrEmpty(key))
@@ -67,7 +67,7 @@ namespace DungeonRunners.Networking
 
         private void ReleaseWorldEntityActivation(RRConnection conn, WorldEntityData entity)
         {
-            if (entity == null || entity.AllowMultiple)
+            if (entity == null || entity.CanRepeatActivation)
                 return;
             string key = GetWorldEntityActivationStateKey(conn, entity);
             if (!string.IsNullOrEmpty(key))

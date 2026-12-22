@@ -322,11 +322,10 @@ public partial class CombatRuntime
                 int multiplierF32 = monster.AttackSpeedF32 > 0 ? monster.AttackSpeedF32 : 0x100;
                 int attackSpeedF32 = (int)Math.Min(int.MaxValue, ((long)authoredSpeedF32 * Math.Max(1, multiplierF32)) >> 8);
                 ushort attackSpeed = unchecked((ushort)Math.Max(0, GCDatabase.RoundFixed32ToInt(attackSpeedF32)));
-                ushort castSpeedMod = unchecked((ushort)(monster.Slots?.Get(UnitSlot.CastSpeedMod, 0) ?? 0));
-                int authoredAttackSpeedMod = monster.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD");
-                speed = unchecked((ushort)Math.Max(0, attackSpeed + castSpeedMod + authoredAttackSpeedMod));
-                if (speed == 0)
-                    return false;
+                speed = (ushort)SpellDatabase.ResolveCastSpeed(attackSpeed,
+                    monster.Slots?.Get(UnitSlot.CastSpeedMod, 0) ?? 0,
+                    monster.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD"),
+                    monster.GetActiveAttributeModifierValue("CAST_SPEED_MOD"));
             }
             return true;
         }
@@ -956,25 +955,6 @@ public partial class CombatRuntime
         private byte GetLevelForTier(string tier)
         {
             return DungeonRunners.Gameplay.ServerReconstructionPolicy.ResolveTierLevelOffset(tier);
-        }
-
-        private byte GetZoneBaseLevel(string zoneName)
-        {
-            if (string.IsNullOrEmpty(zoneName)) return 1;
-
-            string lower = zoneName.ToLower();
-
-            if (lower.Contains("tutorial")) return 1;
-
-            if (lower.StartsWith("dungeon") && lower.Length >= 9)
-            {
-                if (int.TryParse(lower.Substring(7, 2), out int dungeonNum))
-                {
-                    return (byte)(dungeonNum * 4);
-                }
-            }
-
-            return 1;
         }
 
         public Monster GetMonsterByBehaviorId(uint behaviorId)

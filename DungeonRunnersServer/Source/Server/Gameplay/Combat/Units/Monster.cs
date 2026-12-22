@@ -129,14 +129,14 @@ namespace DungeonRunners.Combat
         public int DefenseRatingF32;
         public int DamageImmunityPercent;
         public int DamageResistPercent;
-        public int CrushingResistPercent;
-        public int PiercingResistPercent;
-        public int SlashingResistPercent;
-        public int DivineResistPercent;
-        public int FireResistPercent;
-        public int IceResistPercent;
-        public int PoisonResistPercent;
-        public int ShadowResistPercent;
+        public int CrushingResistRating;
+        public int PiercingResistRating;
+        public int SlashingResistRating;
+        public int DivineResistRating;
+        public int FireResistRating;
+        public int IceResistRating;
+        public int PoisonResistRating;
+        public int ShadowResistRating;
         public int MagicDamageResistPercent;
         public int DivineDamageTakenModPercent = 100;
         public int FireDamageTakenModPercent = 100;
@@ -212,7 +212,7 @@ namespace DungeonRunners.Combat
         public int WalkSpeedF32;
         public int SpeedMod = 100;
         // UnitMover::CacheSpeedPerFrame applies the lower bound after speed modifiers.
-        internal int EffectiveSpeedMod => Math.Max(SpeedMod + GetActiveAttributeModifierValue("SPEEDMOD"),
+        internal int EffectiveSpeedMod => Math.Max(SpeedMod + CowardiceSpeedMod + GetActiveAttributeModifierValue("SPEEDMOD"),
             GetActiveAttributeModifierValue("MIN_SPEED_MOD"));
         public int BaseSpeedMod = 100;
         public int WanderRangeF32;
@@ -341,6 +341,10 @@ namespace DungeonRunners.Combat
         public string ActiveSkillCastModifierKey;
         public bool ActiveSkillCastModifierApplied;
         public string CowardiceModifierKey;
+        public int CowardiceTerminateWhenHitChance;
+        internal int CowardiceSpeedMod;
+        internal long ModifierSequence;
+        internal long CowardiceSequence;
         public string CowardiceSkillPath;
         public string CowardiceEffectPath;
         public uint CowardiceSourceEntityId;
@@ -562,6 +566,7 @@ namespace DungeonRunners.Combat
 
     public class MonsterAttributeModifier
     {
+        internal long Sequence;
         internal string RemoveEffectPath;
         public int TerminateWhenHitChance;
         public uint LocalId;

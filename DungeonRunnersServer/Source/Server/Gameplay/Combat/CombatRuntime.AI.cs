@@ -1163,6 +1163,9 @@ public partial class CombatRuntime
             if (monster == null)
                 return;
             ClearMonsterMoveToPointPath(monster, MONSTER_MOVE_TO_POINT_USE_TARGET);
+            // ActiveSkill::stop rearms cooldown only while the cast still has busy frames.
+            if (monster.ActiveSkillBusyTicksRemaining > 0)
+                monster.SelectedActiveSkill?.StartCooldown();
             if (monster.AttackPending && monster.UsePrimaryActiveSkillThisAttack
                 && !monster.AttackWeaponCycleFromUseTargetInterrupt && monster.AttackCommitTick <= 0)
                 CompleteMonsterActiveSkillOnlyCycle(monster);

@@ -1512,8 +1512,7 @@ namespace DungeonRunners.Networking
                     {
                         var actor = new SkillPoint(actorFixedX, actorFixedY, actorFixedZ);
                         var origin = new SkillPoint(sourceFixedX, sourceFixedY, sourceFixedZ);
-                        int heading = UnitMover.VectorToHeadingFixed(effectAimFixedX - sourceFixedX, effectAimFixedY - sourceFixedY);
-                        EnqueueBurst(pending, actor, origin, heading, nowTick);
+                        EnqueueBurst(pending, actor, origin, effectAimFixedX, effectAimFixedY, nowTick);
                         continue;
                     }
                     geometryResolved = TryResolveSpellProjectileGeometryFixed(
@@ -1565,7 +1564,8 @@ namespace DungeonRunners.Networking
             int aimFixedY,
             int stepDistanceF32,
             out SpellProjectileGeometry geometry,
-            int aimHeightDeltaFixed = 0)
+            int aimHeightDeltaFixed = 0,
+            int? burstHeadingFixed = null)
         {
             geometry = default;
             if (conn == null
@@ -1576,7 +1576,7 @@ namespace DungeonRunners.Networking
                 || spell.BurstCountMinF32 != spell.BurstCountMaxF32)
                 return false;
 
-            geometry.BurstHeadingFixed = UnitMover.VectorToHeadingFixed(aimFixedX - sourceFixedX, aimFixedY - sourceFixedY);
+            geometry.BurstHeadingFixed = burstHeadingFixed ?? UnitMover.VectorToHeadingFixed(aimFixedX - sourceFixedX, aimFixedY - sourceFixedY);
             HeadingVectorFixed(unchecked((uint)geometry.BurstHeadingFixed), out int headingVectorFixedX, out int headingVectorFixedY);
             if (!PathMap.TryBuildNativeRayDirectionFixed(
                     headingVectorFixedX,

@@ -4,6 +4,9 @@ namespace DungeonRunners.Combat
     {
         internal const byte DirectionTicks = 15;
 
+        internal static bool AvoidCorners(DungeonRunners.Data.GCNode description) =>
+            description.GetBool("AvoidCorners", true);
+
         // CowardiceModifier tests a one-based roll with a strict comparison.
         // Zero resistance skips the roll, while a value of one still consumes it.
         internal static bool IsResisted(MersenneTwister rng, uint entityId, string instanceKey, int resistance)

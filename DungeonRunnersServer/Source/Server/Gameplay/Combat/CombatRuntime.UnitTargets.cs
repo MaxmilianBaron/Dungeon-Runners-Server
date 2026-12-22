@@ -183,16 +183,38 @@ namespace DungeonRunners.Combat
         private static void DispatchCombatTargetDamageEvent(CombatTarget target, MersenneTwister rng, uint entityId, string name, string source)
         {
             target?.PlayerState?.DoAttributeModifierDamageEvent(rng, entityId, name, source);
-            if (target?.Monster?.AttributeModifiers == null)
+            Monster monster = target?.Monster;
+            if (monster == null)
                 return;
-            foreach (MonsterAttributeModifier modifier in target.Monster.AttributeModifiers)
+
+            bool BreaksOnHit(int chance)
             {
-                if (modifier == null || modifier.RemainingTicks <= 1 || modifier.TerminateWhenHitChance <= 0)
-                    continue;
+                if (chance <= 0) return false;
                 uint raw = RngLedger.Generate(rng, "room", "Modifier::doEvent@0x004FEB40:TerminateWhenHitChance", name, entityId);
-                if (raw % 100u + 1 <= modifier.TerminateWhenHitChance)
+                return raw % 100u + 1 <= chance;
+            }
+
+            // Visit the latest attachment first. Fear has separate movement state but
+            // participates in the same hit event as attribute modifiers.
+            bool fearPending = monster.CowardicePermanent || monster.CowardiceRemainingTicks > 1;
+            void CheckFear()
+            {
+                fearPending = false;
+                if (!BreaksOnHit(monster.CowardiceTerminateWhenHitChance)) return;
+                monster.CowardicePermanent = false;
+                monster.CowardiceRemainingTicks = 1;
+            }
+
+            var modifiers = monster.AttributeModifiers;
+            for (int i = (modifiers?.Count ?? 0) - 1; i >= 0; --i)
+            {
+                var modifier = modifiers[i];
+                if (modifier == null) continue;
+                if (fearPending && monster.CowardiceSequence > modifier.Sequence) CheckFear();
+                if (modifier.RemainingTicks > 1 && BreaksOnHit(modifier.TerminateWhenHitChance))
                     modifier.RemainingTicks = 1;
             }
+            if (fearPending) CheckFear();
         }
 
         private bool TryCommitCombatTargetDeathEvent(CombatTarget target, string source)

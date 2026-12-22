@@ -41,6 +41,7 @@ namespace DungeonRunners.Combat
             public int DurationTicks;
             public bool RemoveOnDeath;
             public bool AvoidCorners = true;
+            public int TerminateWhenHitChance;
             public bool GiveBravery;
             public int HitPointRegenBonus;
             public bool OverrideTable;
@@ -411,11 +412,6 @@ namespace DungeonRunners.Combat
                     reason = $"unsupported-cowardice-stack:{stackRule}";
                     return false;
                 }
-                if (modifierDesc.GetInt("TerminateWhenHitChance", 0) != 0)
-                {
-                    reason = "cowardice-terminate-when-hit-unimplemented";
-                    return false;
-                }
                 plan = new MonsterSelfEffectNode
                 {
                     Kind = MonsterSelfEffectNodeKind.Cowardice,
@@ -425,7 +421,8 @@ namespace DungeonRunners.Combat
                     PowerLevelF32 = powerLevelF32,
                     DurationTicks = durationTicks,
                     RemoveOnDeath = modifierDesc.GetBool("RemoveOnDeath", false),
-                    AvoidCorners = modifierDesc.GetBool("AvoidCorners", true),
+                    AvoidCorners = FearEffect.AvoidCorners(modifierDesc),
+                    TerminateWhenHitChance = modifierDesc.GetInt("TerminateWhenHitChance", 0),
                     GiveBravery = modifierDesc.GetBool("GiveBravery", true)
                 };
                 return true;
@@ -733,7 +730,7 @@ namespace DungeonRunners.Combat
                     plan.PowerLevelF32,
                     plan.DurationTicks,
                     plan.RemoveOnDeath,
-                    plan.AvoidCorners);
+                    plan.AvoidCorners, plan.TerminateWhenHitChance);
             if (plan.Kind == MonsterSelfEffectNodeKind.HitPointRegen)
             {
                 ApplyMonsterRegenBonusModifier(

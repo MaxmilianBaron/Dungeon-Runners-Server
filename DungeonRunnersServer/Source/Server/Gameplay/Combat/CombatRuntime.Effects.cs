@@ -12,9 +12,20 @@ using System.Text;
 namespace DungeonRunners.Combat
 {
 public partial class CombatRuntime
-    {        public uint ConsumeSpellDamageReactionRng(MersenneTwister rng, string actor, Monster target, uint oldHPWire, uint newHPWire, uint damageWire, int stunMod, int attackerLevel, uint sourceEntityId, string source)
+    {
+        internal uint ResolvePlayerHitEvents(MersenneTwister rng, string actor, Monster target,
+            uint oldHPWire, uint newHPWire, uint damageWire, int stunMod, int attackerLevel,
+            uint sourceEntityId, string source, string effectPath = null, bool hasDamagePosition = false,
+            int damagePositionFixedX = 0, int damagePositionFixedY = 0)
         {
-            return ConsumeOnApplyDamageEffectRng(rng, actor, target, oldHPWire, newHPWire, damageWire, stunMod, attackerLevel, sourceEntityId, source);
+            if (rng == null || target == null)
+                return 0;
+            // A break-on-hit roll precedes the surviving unit's reaction roll.
+            DispatchCombatTargetDamageEvent(target, rng, target.EntityId, target.Name, source);
+            uint reaction = ConsumeOnApplyDamageEffectRng(rng, actor, target, oldHPWire, newHPWire, damageWire,
+                stunMod, attackerLevel, sourceEntityId, source, hasDamagePosition, damagePositionFixedX, damagePositionFixedY);
+            OnPlayerHitEvent?.Invoke(sourceEntityId, target, damageWire, effectPath);
+            return reaction;
         }
 
         private uint ConsumeOnApplyDamageEffectRng(MersenneTwister rng, string actor, Monster attacker, CombatPlayer target, uint oldHPWire, uint newHPWire, uint damageWire, string source)

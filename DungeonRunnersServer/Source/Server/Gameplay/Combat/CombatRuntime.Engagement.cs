@@ -1079,10 +1079,9 @@ public partial class CombatRuntime
                                 sourceEntityId: mod.SourceEntityId);
                             uint appliedDamageWire = oldHPWire > newHPWire ? oldHPWire - newHPWire : 0u;
                             int damageStunMod = ResolveSpellDamageStunMod(mod.Spell.ProjectileModifierDamageStunMod, mod.SourceState.StunMod);
-                            uint effectRaw = applied
-                                ? ConsumeSpellDamageReactionRng(modRng, "player-spell-mod", monster, oldHPWire, newHPWire, appliedDamageWire, damageStunMod, mod.SourceState.Level, mod.SourceEntityId, source ?? "modifier-tick")
-                                : 0;
-                            DispatchPlayerDamageEvents(mod.SourceEntityId, monster, appliedDamageWire, mod.Spell.ProjectileModifierEffectId, source);
+                            uint effectRaw = ResolvePlayerHitEvents(modRng, "player-spell-mod", monster,
+                                oldHPWire, newHPWire, appliedDamageWire, damageStunMod, mod.SourceState.Level,
+                                mod.SourceEntityId, source ?? "modifier-tick", mod.Spell.ProjectileModifierEffectId);
                             if (applied)
                                 NotifyMonsterDamagedByPlayer(monster, mod.SourceEntityId, "modifier-tick");
                             string resultName = damage.Type.ToString().ToUpperInvariant();

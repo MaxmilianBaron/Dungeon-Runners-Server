@@ -123,14 +123,6 @@ public partial class CombatRuntime
         int damageTakenModPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "DamageTakenMod", 100 * 0x100));
         int damageImmunityPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "DamageImmunity", 0));
         int damageResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "DamageResist", 0));
-        int crushingResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "CrushingResist", 0));
-        int piercingResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "PiercingResist", 0));
-        int slashingResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "SlashingResist", 0));
-        int divineResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "DivineResist", creatureData.DivineResistF32));
-        int fireResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "FireResist", creatureData.FireResistF32));
-        int iceResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "IceResist", creatureData.IceResistF32));
-        int poisonResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "PoisonResist", creatureData.PoisonResistF32));
-        int shadowResistPercent = GCDatabase.RoundFixed32ToInt(GetAuthoredFixed32(authoredDesc, "ShadowResist", creatureData.ShadowResistF32));
         int magicResistF32 = GetAuthoredFixed32(authoredDesc, "MagicResist", GetAuthoredFixed32(authoredDesc, "MagicDamageResist", 0));
 
         string runtimeInstanceKey = !string.IsNullOrWhiteSpace(instanceKey) ? instanceKey : zoneName;
@@ -148,8 +140,10 @@ public partial class CombatRuntime
         SetCurrentRoomRuntime(spawnRuntime.InstanceKey, "SpawnMonster");
 
         byte tierLevel = GetLevelForTier(creatureDifficulty);
-        byte zoneBase = GetZoneBaseLevel(zoneName);
-        byte calculatedLevel = (byte)Math.Clamp((int)tierLevel + zoneBase + encounterLevelOffset, 1, 110);
+        var scaling = DungeonRunners.Gameplay.ZoneSpawner.Instance.ScalingFor(runtimeInstanceKey);
+        byte zoneBase = scaling?.Level ?? 1;
+        byte calculatedLevel = scaling?.MonsterLevel(encounterLevelOffset)
+            ?? (byte)Math.Clamp((long)tierLevel + zoneBase + encounterLevelOffset, 1, 110);
         if (summonData != null)
             calculatedLevel = (byte)Math.Clamp((int)summonLevel.Value, 1, 110);
         spawnManipulators = ApplyStockUnitSkillAdmission(spawnManipulators, calculatedLevel);
@@ -239,17 +233,17 @@ public partial class CombatRuntime
             DamageTakenModPercent = damageTakenModPercent,
             DamageImmunityPercent = damageImmunityPercent,
             DamageResistPercent = damageResistPercent,
-            CrushingResistPercent = crushingResistPercent,
-            PiercingResistPercent = piercingResistPercent,
-            SlashingResistPercent = slashingResistPercent,
+            CrushingResistRating = ResistanceRating(GetAuthoredFixed32(authoredDesc, "CrushingResist", 0), calculatedLevel),
+            PiercingResistRating = ResistanceRating(GetAuthoredFixed32(authoredDesc, "PiercingResist", 0), calculatedLevel),
+            SlashingResistRating = ResistanceRating(GetAuthoredFixed32(authoredDesc, "SlashingResist", 0), calculatedLevel),
             DefenseRatingF32 = authoredDesc?.GetFixed32("DefenseRating", 0x100) ?? 0x100,
             CritChanceF32 = authoredDesc?.GetFixed32("CriticalChance", 0x100) ?? 0x100,
             MagicCritChanceF32 = authoredDesc?.GetFixed32("MagicCriticalChance", 0x100) ?? 0x100,
-            DivineResistPercent = divineResistPercent,
-            FireResistPercent = fireResistPercent,
-            IceResistPercent = iceResistPercent,
-            PoisonResistPercent = poisonResistPercent,
-            ShadowResistPercent = shadowResistPercent,
+            DivineResistRating = ResistanceRating(GetAuthoredFixed32(authoredDesc, "DivineResist", creatureData.DivineResistF32), calculatedLevel),
+            FireResistRating = ResistanceRating(GetAuthoredFixed32(authoredDesc, "FireResist", creatureData.FireResistF32), calculatedLevel),
+            IceResistRating = ResistanceRating(GetAuthoredFixed32(authoredDesc, "IceResist", creatureData.IceResistF32), calculatedLevel),
+            PoisonResistRating = ResistanceRating(GetAuthoredFixed32(authoredDesc, "PoisonResist", creatureData.PoisonResistF32), calculatedLevel),
+            ShadowResistRating = ResistanceRating(GetAuthoredFixed32(authoredDesc, "ShadowResist", creatureData.ShadowResistF32), calculatedLevel),
             MagicDamageResistPercent = GCDatabase.RoundFixed32ToInt(magicResistF32),
             HealthRegenF32 = healthRegenF32,
             HasAuthoredHealthRegen = authoredDesc != null && authoredDesc.HasProperty("HealthRegen"),

@@ -113,13 +113,13 @@ namespace DungeonRunners.Combat
             int powerLevelF32,
             int durationTicks,
             bool removeOnDeath,
-            bool avoidCorners, uint playerSourceId = 0)
+            bool avoidCorners, int terminateWhenHitChance, uint playerSourceId = 0, int speedMod = 0)
         {
             if ((sourceMonster == null && playerSourceId == 0) || target == null || !target.IsAlive || durationTicks < 0)
                 return false;
             if (!ShouldReplaceCowardiceUniqueByType(target, powerLevelF32, durationTicks))
             {
-                Debug.LogError($"[MON-COWARDICE] target={target.Name}#{target.EntityId} source={sourceMonster.Name}#{sourceMonster.EntityId} result=rejected power={powerLevelF32}/{target.CowardicePowerLevelF32} duration={durationTicks}/{target.CowardiceRemainingTicks} modifier={modifierPath ?? "none"} sourceFunction=Modifiers::addModifierLocal@0x00501770");
+                Debug.LogError($"[MON-COWARDICE] target={target.Name}#{target.EntityId} source={sourceMonster?.Name}#{sourceMonster?.EntityId ?? playerSourceId} result=rejected power={powerLevelF32}/{target.CowardicePowerLevelF32} duration={durationTicks}/{target.CowardiceRemainingTicks} modifier={modifierPath ?? "none"} sourceFunction=Modifiers::addModifierLocal@0x00501770");
                 return true;
             }
             int fearResist = target.FearResist + target.GetActiveAttributeModifierValue("FEAR_RESIST");
@@ -138,19 +138,22 @@ namespace DungeonRunners.Combat
             target.CowardiceSourceEntityId = sourceMonster?.EntityId ?? playerSourceId;
             target.CowardicePowerLevelF32 = powerLevelF32;
             target.CowardiceRemainingTicks = durationTicks;
+            target.CowardiceTerminateWhenHitChance = terminateWhenHitChance;
+            int? previousSpeed = target.ActiveSkillCastModifierApplied || target.CowardiceSpeedMod != speedMod
+                ? ResolveMonsterMovementSpeedFixed(target) : null;
+            target.CowardiceSpeedMod = speedMod;
+            target.CowardiceSequence = ++target.ModifierSequence;
             target.CowardicePermanent = durationTicks == 0;
             target.CowardiceRemoveOnDeath = removeOnDeath;
             target.CowardiceAvoidCorners = avoidCorners;
             bool fleeAccepted = continueExistingFlee;
             if (!continueExistingFlee && target.Behavior != null)
             {
-                // Interrupting a charge removes its speed bonus before the mover runs.
-                // The mover uses the previous speed for this first step.
-                int? chargeSpeed = target.ActiveSkillCastModifierApplied ? ResolveMonsterMovementSpeedFixed(target) : null;
+                // The first step uses the speed cached before charge interruption or fear.
                 MeleeBehaviorContext targetContext = BuildMeleeBehaviorContextForMonster(target);
                 fleeAccepted = targetContext != null && target.Behavior.BeginFlee(targetContext);
                 if (fleeAccepted && target.FleeActionActive)
-                    target.FleeFirstMoveSpeedF32 = chargeSpeed;
+                    target.FleeFirstMoveSpeedF32 = previousSpeed;
             }
             Debug.LogError($"[MON-COWARDICE] target={target.Name}#{target.EntityId} source={sourceMonster?.Name}#{target.CowardiceSourceEntityId} result=applied power={powerLevelF32} duration={durationTicks} removeOnDeath={removeOnDeath} avoidCorners={avoidCorners} fleeAccepted={fleeAccepted} modifier={modifierPath ?? "none"} sourceFunction=SpellModEffect::doEffect@0x00554460->CowardiceModifier::init@0x00569220");
             return true;
@@ -178,6 +181,8 @@ namespace DungeonRunners.Combat
                 return;
             bool hadModifier = HasMonsterCowardiceModifier(monster) || !string.IsNullOrWhiteSpace(monster.CowardiceModifierKey);
             monster.CowardiceModifierKey = null;
+            monster.CowardiceTerminateWhenHitChance = 0;
+            monster.CowardiceSpeedMod = 0;
             monster.CowardiceSkillPath = null;
             monster.CowardiceEffectPath = null;
             monster.CowardiceSourceEntityId = 0;

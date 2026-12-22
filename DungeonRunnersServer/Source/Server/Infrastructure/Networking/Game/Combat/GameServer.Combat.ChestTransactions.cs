@@ -158,7 +158,7 @@ namespace DungeonRunners.Networking
                 return false;
             plan.QuestMutation = QuestManager.Instance.StageEntityActivation(conn, candidates);
             PlayerState chestState = GetPlayerState(conn.ConnId.ToString());
-            int chestLevel = chestState?.Level ?? 1;
+            int chestLevel = chestState?.Level ?? ResolveEntrantLevel(conn);
             var chestDrops = new List<LootDrop>();
             foreach (var (generator, count, slot) in chest.GetChestGenerators())
             {
@@ -473,7 +473,7 @@ namespace DungeonRunners.Networking
                 {
                     AddOrderedWorldEntityState(_activatedWorldEntities, _activatedWorldEntityOrder, activationKey);
                     QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest, acknowledged);
-                    if (!chest.AllowMultiple)
+                    if (!chest.CanRepeatActivation)
                         DespawnWorldEntityForInstance(conn, chest);
                     return;
                 }
@@ -523,7 +523,7 @@ namespace DungeonRunners.Networking
                 {
                     CommitWorldEntityActivation(conn, chest);
                     QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest, acknowledged);
-                    if (!chest.AllowMultiple)
+                    if (!chest.CanRepeatActivation)
                         DespawnWorldEntityForInstance(conn, chest);
                     return;
                 }
@@ -540,7 +540,7 @@ namespace DungeonRunners.Networking
                     Debug.LogError($"[QUEST-LOOT-TRACK] source=world-chest-gold characterId={GetCharSqlId(conn)} entity={chest.Id} gc='{chest.GCType}' quantity={plan.Gold} dbCommit=true instance='{RoomRuntime.NormalizeInstanceKey(GetInstanceZoneKey(conn))}'");
                 QueueCommittedWorldChestActivationPackets(conn, componentId, targetEntityId, responseId, sessionId, chest, acknowledged);
                 SendCommittedWorldChestDrops(conn, plan, false);
-                if (!chest.AllowMultiple || plan.RemoveEntity)
+                if (!chest.CanRepeatActivation || plan.RemoveEntity)
                     DespawnWorldEntityForInstance(conn, chest);
                 Debug.LogError($"[WORLD-ENTITY] Sent NCI activate (0x03/0x0A) for {chest.EntityType}: {chest.Label}");
             }

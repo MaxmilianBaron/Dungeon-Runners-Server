@@ -11,15 +11,6 @@ namespace DungeonRunners.Combat
         internal event Action<uint, Monster> OnPlayerWeaponSkillHit;
         public event Action<uint, Monster, uint, string> OnPlayerHitEvent;
 
-        public void DispatchPlayerDamageEvents(uint sourceEntityId, Monster target, uint damageWire, string effectPath, string source)
-        {
-            MersenneTwister rng = GetRoomRngForMonster(target);
-            if (target == null || rng == null)
-                return;
-            OnPlayerHitEvent?.Invoke(sourceEntityId, target, damageWire, effectPath);
-            DispatchCombatTargetDamageEvent(target, rng, target.EntityId, target.Name, source);
-        }
-
         public IReadOnlyList<Monster> SpawnFriendlySummons(CombatPlayer owner, SpellData spell, int skillLevel,
             int sourceFixedX, int sourceFixedY, int sourceFixedZ, int destinationFixedX, int destinationFixedY)
         {

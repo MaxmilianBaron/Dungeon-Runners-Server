@@ -60,6 +60,7 @@ public sealed class QuestActivateDropEntry
 [Serializable]
 public sealed class AuthoredZoneData
 {
+    public bool IsTown;
     public uint Id;
     public string Name;
     public string GcType;

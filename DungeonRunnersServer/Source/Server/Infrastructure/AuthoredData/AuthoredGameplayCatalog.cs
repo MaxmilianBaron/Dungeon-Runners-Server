@@ -315,6 +315,7 @@ public static class AuthoredGameplayCatalog
                 GcType = root.Node.CanonicalPath,
                 Label = effective.GetString("Label", name),
                 Private = effective.GetBool("Private", false),
+                IsTown = effective.GetBool("IsTown", false),
                 RespawnZone = effective.GetString("RespawnZone", "Town"),
                 RespawnSpawnPoint = effective.GetString("RespawnSpawnPoint", "Start"),
                 ExploredBitCount = effective.GetInt("ExploredBitCount", 0)

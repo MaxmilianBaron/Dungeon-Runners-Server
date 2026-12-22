@@ -47,8 +47,8 @@ namespace DungeonRunners.Combat
     {
         internal void ApplyPlayerSkillModifiers(Monster target, uint owner, SpellData spell, int level, MersenneTwister rng)
         {
-            // The area effect checks the school once per target, before applying its modifiers.
-            if (spell.PlayerEffects is { Kind: PlayerEffectKind.Debuff, Resistance: { DamageTypeId: > 0 } resistance })
+            // Check the enclosing spell school once per target, before modifier initialization.
+            if (spell.PlayerEffects is { Resistance: { DamageTypeId: > 0 } resistance })
             {
                 int casterLevel = GetPlayer(owner)?.PlayerState?.Level ?? 1;
                 var result = CheckMonsterDamageResist(target, 3, resistance.DamageTypeId, resistance.ScaleF32,
@@ -64,8 +64,11 @@ namespace DungeonRunners.Combat
                 int ticks = mod.ResolveDurationTicks(level);
                 if (mod.ModifierFamily == "CowardiceModifier")
                 {
+                    var values = PlayerEffectValues.Attributes(mod, level, power);
+                    values.TryGetValue("SPEEDMOD", out int speedMod);
                     ApplyMonsterCowardiceModifier(null, target, spell.SkillId, mod.EffectId, mod.ModifierId,
-                        power, ticks, mod.RemoveOnDeath, mod.Description.GetBool("AvoidCorners", false), owner);
+                        power, ticks, mod.RemoveOnDeath, FearEffect.AvoidCorners(mod.Description), mod.TerminateWhenHitChance,
+                        owner, speedMod);
                     continue;
                 }
                 var attributes = PlayerEffectValues.Attributes(mod, level, power);

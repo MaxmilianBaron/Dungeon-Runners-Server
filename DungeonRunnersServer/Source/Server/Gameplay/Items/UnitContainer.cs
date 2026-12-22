@@ -138,13 +138,12 @@ namespace DungeonRunners.Networking
 
             if (gcLower.Contains("townportal") || gcLower.Contains("permawaypointscroll"))
             {
-                var zoneDef = GCDatabase.Instance?.Resolve(conn.CurrentZoneName ?? "");
-                if (zoneDef != null && zoneDef.GetBool("IsTown"))
+                if (AuthoredGameplayCatalog.ZonesByName.TryGetValue(conn.CurrentZoneName ?? "", out var zoneDef) && zoneDef.IsTown)
                 {
                     Debug.LogError($"[USE-ITEM] item={item.GCClass} zone={conn.CurrentZoneName} reason=UsableInTown=false sourceFunction=ActiveItem::validateUse@0x00579190");
                     return;
                 }
-                string respawnZone = zoneDef?.GetString("RespawnZone", "town") ?? "town";
+                string respawnZone = zoneDef?.RespawnZone ?? "town";
                 if (!TryConsumeInventoryItem(connId, actualSlot, item, itemX, itemY, out int portalStack, out int remaining, out int portalWidth, out int portalHeight))
                     return;
                 if (!_server.SpawnTownPortalWithRemoval(conn, respawnZone.ToLowerInvariant(), componentId, clientItemId,

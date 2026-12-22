@@ -178,6 +178,7 @@ public partial class CombatRuntime
             }
         var runtime = new MonsterAttributeModifier
         {
+            Sequence = ++monster.ModifierSequence,
             LocalId = unchecked((uint)--monster.ModifierLocalIdGenerator),
             TerminateWhenHitChance = terminateWhenHitChance,
             SkillLevel = skillLevel,
@@ -196,9 +197,8 @@ public partial class CombatRuntime
             HitProc = hitProc?.CreateAttachment()
         };
         if (existingIndex >= 0)
-            monster.AttributeModifiers[existingIndex] = runtime;
-        else
-            monster.AttributeModifiers.Add(runtime);
+            monster.AttributeModifiers.RemoveAt(existingIndex);
+        monster.AttributeModifiers.Add(runtime);
         Debug.LogError($"[MON-ATTRMOD] {(existingIndex >= 0 ? "replace" : "add")} target={monster.Name}#{monster.EntityId} modifier={modifierPath} attributes={string.Join(",", canonical)} durationTicks={durationTicks} permanent={runtime.Permanent} power={powerLevel} stack={stackRule ?? ""} sourceFunction=SpellModEffect::doEffect@0x00554460 Modifiers::addModifierLocal@0x00501770");
         return true;
     }

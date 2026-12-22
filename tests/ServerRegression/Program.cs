@@ -20,6 +20,7 @@ if (args is ["--catalog", var serverRoot])
 {
     CatalogFixture.Run(serverRoot, () =>
     {
+        DungeonScalingTests.Run();
         EquipmentDefenseRating();
         Console.WriteLine("PASS EquipmentDefenseRating");
         FireBoltOverlappingTargets();
@@ -50,6 +51,14 @@ static void Check(bool value, string message)
 
 static void IncomingDamageStages()
 {
+    int rating = CombatRuntime.ResistanceRating(10 * 256, 14);
+    Check(rating == 17 && CombatRuntime.ResistanceRating(-10 * 256, 14) == -18
+        && CombatRuntime.ResistanceRating(40 * 256, 14) == 72
+        && CombatRuntime.ResistanceRating(60 * 256, 14) == 108,
+        "Level-scaled resistance lost fixed-point rounding");
+    int chance = CombatRuntime.ResolveResistanceChanceWire(rating * 256, 256, 14, 14, true, false);
+    Check(chance == 1725 && DamageQueryResult.ResolveResistanceRoll(chance, (int)(0x8FA2555F % 25600))
+        == DamageResistResult.Resisted, "Fire Mutant Hulk must resist before Stomp rolls damage");
     var elemental = DamageQueryResult.ApplyModifiers(263, 3, 73, 52);
     Check(elemental.AdjustedDamageWire == 99 && elemental.ResultName == "NONE",
         "Each fixed8 modifier must truncate before the next stage");
@@ -175,7 +184,23 @@ static void MonsterCooldown()
     skill.AdvanceCooldown(1388);
     skill.StartCooldown();
     Check(!skill.AdvanceCooldown(1388) && skill.CooldownRemainingTicks == 300, "Cast after child updated twice");
+
+    // Rend starts at 3663 and is interrupted at 3690. The next scan is at 3972.
+    var runtime = new CombatRuntime();
+    var warg = new Monster { SelectedActiveSkill = skill, ActiveSkillBusyTicksRemaining = 3,
+        ActiveSkillEffectPending = true, ActiveSkillUseCommittedThisAttack = true };
+    for (uint tick = 3663; tick < 3690; ++tick) skill.AdvanceCooldown(tick);
+    StopMonsterUse(runtime, warg);
+    for (uint tick = 3690; tick < 3972; ++tick) skill.AdvanceCooldown(tick);
+    Check(skill.CooldownRemainingTicks == 18 && warg.ActiveSkillBusyTicksRemaining == 0,
+        "Interrupted Rend became selectable before its new cooldown ended");
+    warg.SelectedActiveSkill = skill;
+    StopMonsterUse(runtime, warg);
+    Check(skill.CooldownRemainingTicks == 18, "Stopping an inactive skill restarted cooldown");
 }
+
+[UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ClearMonsterUseTargetAction")]
+static extern void StopMonsterUse(CombatRuntime runtime, Monster monster);
 
 [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_activeMonsters")]
 static extern ref Dictionary<uint, Monster> Monsters(CombatRuntime runtime);
@@ -999,12 +1024,14 @@ static void OverlappingKnockback()
 
 static void BurstGeometry()
 {
-    Check(GameServer.BurstDirection(10, 90 << 8, 1, 0) == 10, "Single projectile skew");
-    Check(GameServer.BurstDirection(0, 30 << 8, 3, 0) == 345 << 8, "Left burst wrap");
-    Check(GameServer.BurstDirection(0, 30 << 8, 3, 1) == 0, "Center ray");
-    Check(GameServer.BurstDirection(0, 30 << 8, 3, 2) == 15 << 8, "Right burst");
-    Check(Enumerable.Range(0, 12).Select(i => GameServer.BurstDirection(0, 350 << 8, 12, i)).Distinct().Count() == 12,
-        "Fire Ring reused a direction");
+    Check(ProjectileSpread.Direction(10 << 8, 90 << 8, 1, 0) == 10 << 8, "Single projectile skew");
+    Check(ProjectileSpread.Direction(0, 30 << 8, 3, 0) == 345 << 8, "Left burst wrap");
+    Check(ProjectileSpread.Direction(0, 30 << 8, 3, 1) == 0, "Center ray");
+    Check(ProjectileSpread.Direction(0, 30 << 8, 3, 2) == 15 << 8, "Right burst");
+    int[] ring = [185, 216, 247, 278, 309, 340, 11, 42, 73, 104, 135, 166];
+    for (int i = 0; i < ring.Length; ++i)
+        Check(ProjectileSpread.Direction(0, 350 << 8, ring.Length, i) == ring[i] << 8,
+            $"Ring of Fire ray {i} must use a truncated 31-degree step");
 }
 
 static void ManaShield()

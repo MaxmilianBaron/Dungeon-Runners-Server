@@ -1738,7 +1738,10 @@ namespace DungeonRunners.Networking
         public static bool IsPublicZone(string zoneName)
         {
             if (string.IsNullOrEmpty(zoneName)) return true;
-            string lower = zoneName.ToLower();
+            string key = zoneName.StartsWith("zone.", StringComparison.OrdinalIgnoreCase) ? zoneName[5..] : zoneName;
+            if (AuthoredGameplayCatalog.ZonesByName.TryGetValue(key, out var zone) && zone.IsTown)
+                return !zone.Private;
+            string lower = key.ToLowerInvariant();
             if (lower.Contains("town")) return true;
             if (lower.Contains("tutorial")) return true;
             if (lower.Contains("dew") || lower.Contains("valley")) return true;

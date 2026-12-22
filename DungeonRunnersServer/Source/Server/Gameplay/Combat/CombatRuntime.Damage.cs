@@ -92,8 +92,7 @@ namespace DungeonRunners.Combat
 
             int stunMod = ResolveWeaponDamageStunMod(damageResult);
             uint primaryAppliedWire = HealthWire.Lost(oldHPWire, newHPWire);
-            effectRaw = ConsumeOnApplyDamageEffectRng(effectRng, rngActor, monster, oldHPWire, newHPWire, primaryAppliedWire, stunMod, damageResult.AttackerLevel, sourceEntityId, baseSource, hasDamagePosition, damagePositionFixedX, damagePositionFixedY);
-            DispatchPlayerDamageEvents(sourceEntityId, monster, primaryAppliedWire, null, baseSource);
+            effectRaw = ResolvePlayerHitEvents(effectRng, rngActor, monster, oldHPWire, newHPWire, primaryAppliedWire, stunMod, damageResult.AttackerLevel, sourceEntityId, baseSource, null, hasDamagePosition, damagePositionFixedX, damagePositionFixedY);
 
 
             uint totalAppliedWire = primaryAppliedWire;
@@ -132,8 +131,7 @@ namespace DungeonRunners.Combat
                         continue;
 
                     uint appliedWire = HealthWire.Lost(addOldHPWire, addNewHPWire);
-                    uint addEffectRaw = ConsumeOnApplyDamageEffectRng(effectRng, rngActor, monster, addOldHPWire, addNewHPWire, appliedWire, stunMod, damageResult.AttackerLevel, sourceEntityId, addSource);
-                    DispatchPlayerDamageEvents(sourceEntityId, monster, appliedWire, null, addSource);
+                    uint addEffectRaw = ResolvePlayerHitEvents(effectRng, rngActor, monster, addOldHPWire, addNewHPWire, appliedWire, stunMod, damageResult.AttackerLevel, sourceEntityId, addSource);
 
                     totalAppliedWire = ClampWireAdd(totalAppliedWire, appliedWire);
                     newHPWire = addNewHPWire;

@@ -207,6 +207,7 @@ namespace DungeonRunners.Gameplay
         public bool AllowMultiple;
 
         public bool IsChest => EntityType == "chest";
+        internal bool CanRepeatActivation => AllowMultiple && !IsChest && !string.Equals(EntityType, "boss_chest", StringComparison.OrdinalIgnoreCase);
         public bool IsTeleporter => EntityType == "teleporter";
         public bool IsShrine => EntityType == "shrine";
         public bool IsGate => EntityType == "gate";

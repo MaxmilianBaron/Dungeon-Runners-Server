@@ -58,6 +58,7 @@ namespace DungeonRunners.Gameplay
             {
                 _layoutQuests.Remove(instanceKey);
                 _layoutGeneratorLevels.Remove(instanceKey);
+                _scaling.Remove(instanceKey);
                 _staticSnapshots.Remove(instanceKey);
             }
         }

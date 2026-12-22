@@ -416,6 +416,9 @@ internal static class PlayerSkillCatalog
         Name = "AdvanceMonsterAttributeModifierTick")]
     private static extern void TickAttributes(CombatRuntime runtime, Monster monster);
 
+    // These standalone combat captures predate instance scaling and used a base of 4 instead of 1.
+    private const int RecordedAlgernonOffset = 3;
+
     private static void VerifyBlademasterSpeedRecovery()
     {
         const string room = "dungeon01_level01", key = "blade-recovery";
@@ -424,7 +427,7 @@ internal static class PlayerSkillCatalog
         instance.Initialize(0xBB26BA63);
         runtime.SetNextClientEntityUpdateTick(Math.Max(4u, SimulationClock.SimulationTick));
         var blade = runtime.SpawnMonsterFixed("creatures.whiskers.blademaster.Basic.Champion",
-            56687, 40628, -2559, 3840, zoneName: room, encounterDifficultyF32: 0, instanceKey: key)
+            56687, 40628, -2559, 3840, zoneName: room, encounterLevelOffset: RecordedAlgernonOffset, encounterDifficultyF32: 0, instanceKey: key)
             ?? throw new InvalidOperationException("Missing Blademaster Champion");
         var state = new PlayerState();
         state.InitializeStats("Fighter", 7, "avatar.classes.FighterMale");
@@ -473,7 +476,7 @@ internal static class PlayerSkillCatalog
         runtime.GetRoomRuntime(key).Initialize(0xC651E56E);
         runtime.SetNextClientEntityUpdateTick(Math.Max(4u, SimulationClock.SimulationTick));
         var hero = runtime.SpawnMonsterFixed("creatures.whiskers.blademaster.Basic.Hero",
-            -43479, 45950, 2559, 0, zoneName: room, instanceKey: key,
+            -43479, 45950, 2559, 0, zoneName: room, encounterLevelOffset: RecordedAlgernonOffset, instanceKey: key,
             spawnGcTypeOverride: "world.dungeon01.mob.upper.raceA.base_hero3")
             ?? throw new InvalidOperationException("Missing elite Blademaster");
         hero.Behavior.TopState = 6; // Attacking
@@ -570,7 +573,7 @@ internal static class PlayerSkillCatalog
         if (!runtime.TryGetCombatTarget(player.EntityId, out var target))
             throw new InvalidOperationException("Missing target for guard");
         var guard = runtime.SpawnMonsterFixed("creatures.humanoid.humanmale.Basic.Crooked_Guard_Whisker",
-            134943, 178527, 2559, 8192, zoneName: room, instanceKey: key,
+            134943, 178527, 2559, 8192, zoneName: room, encounterLevelOffset: RecordedAlgernonOffset, instanceKey: key,
             spawnGcTypeOverride: "world.dungeon01.mob.upper.RaceA.base8")
             ?? throw new InvalidOperationException("Missing melee Crooked Guard");
         guard.TargetId = player.EntityId;
@@ -588,11 +591,102 @@ internal static class PlayerSkillCatalog
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
         Name = "ApplyMonsterCowardiceModifier")]
     private static extern bool ApplyFear(CombatRuntime runtime, Monster source, Monster target, string skill,
-        string effect, string modifier, int power, int ticks, bool removeOnDeath, bool avoidCorners, uint playerSource);
+        string effect, string modifier, int power, int ticks, bool removeOnDeath, bool avoidCorners, int terminateWhenHitChance, uint playerSource, int speedMod = 0);
 
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.StaticMethod,
         Name = "AdvanceMonsterUnitMoverFacing")]
     private static extern void FaceBeforeMove(CombatRuntime runtime, Monster target);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.StaticMethod,
+        Name = "DispatchCombatTargetDamageEvent")]
+    private static extern void DamageEvent(CombatRuntime runtime, CombatTarget target, MersenneTwister rng,
+        uint entityId, string name, string source);
+
+    private static void VerifyFearDamageEvents()
+    {
+        var target = new Monster { CowardiceRemainingTicks = 61 };
+        var rng = new MersenneTwister(713043127);
+        void Hit() => DamageEvent(null!, target, rng, 1, "Warg", "Fear Shot");
+        Hit();
+        if (rng.CallsSinceReseed != 0) throw new InvalidOperationException("Inactive break chance drew RNG");
+        target.CowardiceTerminateWhenHitChance = 5;
+        Hit(); // First roll is 1.
+        if (rng.CallsSinceReseed != 1 || target.CowardiceRemainingTicks != 1)
+            throw new InvalidOperationException("Fear break on hit");
+
+        // Fear Shot against a Warg, after hit, block, damage, fear, flee, resist and reaction.
+        rng.Seed(2837052097);
+        while (rng.CallsSinceReseed < 591) rng.Generate();
+        target.CowardiceRemainingTicks = 61;
+        Hit();
+        rng.Generate(); // Shadow resist
+        rng.Generate(); // Shadow reaction
+        Hit();
+        if (rng.CallsSinceReseed != 595 || target.CowardiceRemainingTicks != 61)
+            throw new InvalidOperationException("Physical and shadow damage checks");
+        target.CowardiceTerminateWhenHitChance = 100;
+        Hit();
+        Hit();
+        if (rng.CallsSinceReseed != 596 || target.CowardiceRemainingTicks != 1)
+            throw new InvalidOperationException("Pending fear removal drew RNG");
+        // Prospector hit by the second Divine tick. Rolls 97 and 4 must break only the slow.
+        rng.Seed(2356064095);
+        while (rng.CallsSinceReseed < 603) rng.Generate();
+        var slow = new MonsterAttributeModifier { Sequence = 1, RemainingTicks = 39, TerminateWhenHitChance = 10 };
+        target.AttributeModifiers = [slow];
+        target.CowardiceSequence = 2;
+        target.CowardiceRemainingTicks = 31;
+        target.CowardiceTerminateWhenHitChance = 5;
+        Hit();
+        if (rng.CallsSinceReseed != 605 || target.CowardiceRemainingTicks != 31 || slow.RemainingTicks != 1)
+            throw new InvalidOperationException("Fear of Gosh and Slow break order");
+        // A 10% slow on the Blademaster rolls 10, followed by a reaction roll of 69.
+        rng.Seed(1186709032);
+        while (rng.CallsSinceReseed < 318) rng.Generate();
+        var slowed = new Monster { AttributeModifiers = [new MonsterAttributeModifier
+            { RemainingTicks = 300, TerminateWhenHitChance = 10 }] };
+        uint reaction = new CombatRuntime().ResolvePlayerHitEvents(rng, "player-spell", slowed,
+            5000, 4000, 1000, 0, 14, 2152, "SPELL-AOE");
+        if (slowed.AttributeModifiers[0].RemainingTicks != 1 || reaction % 100 + 1 != 69 || rng.CallsSinceReseed != 320)
+            throw new InvalidOperationException("Righteous Stomp damage event order");
+        Console.WriteLine("PASS FearDamageEvents");
+
+        var chain = SpellDatabase.GetSpell("skills.generic.FearMeleeAttack").PlayerEffects.Secondary;
+        var fear = chain.ModifierEffects.Single(m => m.ModifierFamily == "CowardiceModifier");
+        if (chain.PlayerEffects.Resistance != new SpellEffectResistance(7, 256)
+            || PlayerEffectValues.Attributes(fear, 1, chain.ResolvePowerLevelF32(1)).GetValueOrDefault("SPEEDMOD") != -50)
+            throw new InvalidOperationException("Fear of Gosh school, speed or heading");
+        var lookout = new Monster { Rng = new MersenneTwister(2457264623), Level = 1,
+            SpeedMod = 125, MoveSpeedF32 = 60 << 8 };
+        while (lookout.Rng.CallsSinceReseed < 1699) lookout.Rng.Generate();
+        var combat = new CombatRuntime();
+        combat.ApplyPlayerSkillModifiers(lookout, 1, chain, 1, lookout.Rng);
+        if (lookout.Rng.CallsSinceReseed != 1700 || FearEffect.OffsetDegrees(lookout.Rng.Generate()) != 11
+            || lookout.EffectiveSpeedMod != 75)
+            throw new InvalidOperationException("Fear of Gosh must check Divine before selecting flee direction");
+        var shot = SpellDatabase.GetSpell("skills.generic.FearShot").ModifierEffects
+            .Single(m => m.ModifierFamily == "CowardiceModifier");
+        var runtime = new CombatRuntime();
+        const string key = "dungeon01_level01_inst33326";
+        var room = runtime.GetRoomRuntime(key);
+        room.Initialize(2931089850);
+        var stream = room.RoomRng;
+        while (stream.CallsSinceReseed < 422) stream.Generate();
+        var warg = new Monster
+        {
+            EntityId = 33326, InstanceKey = key, ZoneName = "dungeon01_level01", IsAlive = true,
+            PosFixedX = -2560, PosFixedY = 138578, HeadingFixed = 90 << 8,
+            FleeActionActive = true, FleeTouchingCorner = true, CowardiceRemainingTicks = 8,
+            CowardiceAvoidCorners = FearEffect.AvoidCorners(shot.Description)
+        };
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var context = typeof(CombatRuntime).GetMethod("BuildMeleeBehaviorContextForMonster", flags)!.Invoke(runtime, [warg]);
+        typeof(CombatRuntime).GetMethod("UpdateMonsterFleeAction", flags)!.Invoke(runtime, [warg, context]);
+        if (shot.TerminateWhenHitChance != 5 || stream.CallsSinceReseed != 423 || warg.FleeTouchingCorner ||
+            warg.HeadingFixed != 270 << 8 || warg.MoveInDirectionHeadingFixed != 257 << 8)
+            throw new InvalidOperationException("Fear Shot corner turn");
+        Console.WriteLine("PASS FearShotCornerTurn");
+    }
 
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
         Name = "ProcessMonsterFleeMovement")]
@@ -674,6 +768,36 @@ internal static class PlayerSkillCatalog
         Name = "TryApplyMonsterSelfActiveSkillEffect")]
     private static extern bool ApplySelfSkill(CombatRuntime runtime, Monster source, Monster target);
 
+    private static void VerifyFireRing()
+    {
+        const string room = "dungeon01_level01", key = "dungeon01_level01_inst906";
+        var scene = DungeonMazeSpawner.GenerateSnapshot(room, 0x2BFA68DB, 0x05DBCE31, key, generatorLevel: 14);
+        var maps = DungeonRunners.Core.PathMapCatalog.Instance;
+        maps.RegisterInstancePathMap(key, scene.PathMap ?? throw new InvalidOperationException("Missing ring room"));
+        try
+        {
+            var conn = new RRConnection(1, null, null) { RuntimeInstanceKey = key, CurrentZoneName = room };
+            var spell = SpellDatabase.GetSpell("skills.generic.FireRing");
+            const int x = 139534, y = 144625;
+            int hits = 0;
+            for (int i = 0; i < 12; ++i)
+            {
+                int heading = ProjectileSpread.Direction(0, spell.BurstArcMinF32, 12, i);
+                if (!GameServer.TryResolveSpellProjectileGeometryFixed(conn, key, spell,
+                    x, y, x, y, x, y, 512, out var ray, burstHeadingFixed: heading))
+                    throw new InvalidOperationException($"Missing ring ray {i}");
+                if (WeaponUseRuntime.TestProjectilePointUnitCollisionFixed(
+                    ray.ProjectileSourceFixedX + ray.ProjectileVelocityFixedX,
+                    ray.ProjectileSourceFixedY + ray.ProjectileVelocityFixedY,
+                    144156, 141175, WeaponUseRuntime.ProjectileCollisionRadiusF32(1971, spell.ProjectileSizeF32), out _))
+                    ++hits;
+            }
+            if (hits != 2) throw new InvalidOperationException($"Expected two Warg impacts, got {hits}");
+            Console.WriteLine("PASS FireRingFirstFrame");
+        }
+        finally { maps.UnregisterInstancePathMap(key); }
+    }
+
     private static void VerifyCloseFireBolt()
     {
         const string room = "dungeon01_level01", key = "dungeon01_level01_inst905";
@@ -718,7 +842,7 @@ internal static class PlayerSkillCatalog
             var rng = instance.RoomRng;
             Monster Spawn(string type, int x, int y, int z, int heading)
             {
-                var monster = runtime.SpawnMonsterFixed(type, x, y, z, heading, zoneName: room, instanceKey: key)
+                var monster = runtime.SpawnMonsterFixed(type, x, y, z, heading, zoneName: room, encounterLevelOffset: RecordedAlgernonOffset, instanceKey: key)
                     ?? throw new InvalidOperationException(type);
                 monster.UnitFlags = 0x400;
                 monster.Behavior = new MonsterBehavior2();
@@ -908,7 +1032,7 @@ internal static class PlayerSkillCatalog
                 MoveSpeedF32 = 75 << 8, SpeedMod = 100, TurnRateDegrees = 360, TurnBeforeMoving = true,
                 Behavior = new MonsterBehavior2(), UnitMoverMovingThisFrame = true
             };
-            if (!ApplyFear(runtime, lookout, unit, "Yelp", "Effect", "CowardiceModifier", 256, 241, true, true, 0)
+            if (!ApplyFear(runtime, lookout, unit, "Yelp", "Effect", "CowardiceModifier", 256, 241, true, true, 0, 0)
                 || !unit.FleeActionActive || unit.MoveInDirectionHeadingFixed != 51200 || rng.CallsSinceReseed != 531)
                 throw new InvalidOperationException($"Failed to start flight at {unit.MoveInDirectionHeadingFixed}, RNG {rng.CallsSinceReseed}");
             void Step(int x, int y, int angle)
@@ -1097,7 +1221,7 @@ internal static class PlayerSkillCatalog
         if (!runtime.TryGetCombatTarget(player.EntityId, out var target))
             throw new InvalidOperationException("Missing target for guard");
         var guard = runtime.SpawnMonsterFixed("creatures.humanoid.humanfemale.Basic.Crooked_Guard_Whisker",
-            46080, 124160, 2560, 83200, zoneName: room, instanceKey: key,
+            46080, 124160, 2560, 83200, zoneName: room, encounterLevelOffset: RecordedAlgernonOffset, instanceKey: key,
             spawnGcTypeOverride: "world.dungeon01.mob.upper.RaceA.base9")
             ?? throw new InvalidOperationException("Missing Crooked Guard");
         guard.TargetId = player.EntityId;
@@ -1689,6 +1813,8 @@ internal static class PlayerSkillCatalog
         var player = runtime.RegisterPlayer(1493, "ranger", state, -147148, -52467, 7680, key);
         if (!runtime.TryGetCombatTarget(player.EntityId, out var target))
             throw new InvalidOperationException("Missing target for Orok bolt");
+        // Preserve the recorded level-6 attacker against the level-8 target.
+        ZoneSpawner.Instance.FreezeScaling(key, DungeonScaling.Resolve(room, 6).Value);
         var caster = runtime.SpawnMonsterFixed("creatures.oroks.orokShaman.Poison.Grunt",
             -138240, -61440, 7680, zoneName: room, encounterDifficultyF32: 64, instanceKey: key)
             ?? throw new InvalidOperationException("Missing Orok Mystic");
@@ -1714,6 +1840,7 @@ internal static class PlayerSkillCatalog
         // The school check precedes damage and reaction. A resisted bolt stops after that check.
         VerifyImpact(67, 70, 15u << 8);
         VerifyImpact(78, 79, 0);
+        ZoneSpawner.Instance.ResetZone(key);
         Console.WriteLine("PASS OrokPoisonImpact");
     }
 
@@ -2194,6 +2321,9 @@ internal static class PlayerSkillCatalog
         Console.WriteLine("PASS WanderTurnOnAttack");
     }
 
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ApplyConversionRatioFixed8")]
+    private static extern uint GnomeGold(BlingGnomeRuntime _, uint value, int ratio);
+
     private static void VerifyEquipmentPrice()
     {
         var shield = new MerchantItemRuntimeData
@@ -2210,6 +2340,27 @@ internal static class PlayerSkillCatalog
         if (actual != 70)
             throw new InvalidOperationException($"Generated shield price {actual}, expected 70");
         var inventory = shield.CreateInventoryItem(shield.gcType, "Armor");
+        var axe = new GCObject
+        {
+            GCClass = "items.pal.1HAxePAL.Normal001", StoredLevel = 6, HasGeneratedItemState = true,
+            GeneratedItemModifiers = ["items.modpal.LevelPrefixModPAL.Weapon01.Mod1"]
+        };
+        var behavior = GCDatabase.Instance.Resolve("creatures.summon.blinggnome.base.BlingGnome_Summon.Behavior.Description");
+        int ratio = behavior.GetFixed32("ConversionRatio", 0);
+        if (ratio != 128 || GnomeGold(null, 1, ratio) != 1 || GnomeGold(null, 15, ratio) != 7)
+            throw new InvalidOperationException("Gnome conversion rounding");
+        // The fixed-point parser rounds the authored sell multiplier 0.20 up to 52/256.
+        if (GCDatabase.Instance.GetRequiredKnobFixed32("ItemSellValueModifier") != 52)
+            throw new InvalidOperationException("Unexpected sell multiplier");
+        foreach (var (item, expected) in new[] { (axe, (13u, 2u, 6u)), (inventory, (70u, 14u, 35u)) })
+        {
+            uint native = RPGSettings.CalculateNativeItemValue(item, 13, false);
+            uint gnome = GnomeGold(null, native, ratio);
+            if (!MerchantRuntime.TryGetSellPrice(item, 13, out uint sale)
+                || (native, sale, gnome) != expected)
+                throw new InvalidOperationException($"Item pricing {item.GCClass}: {native}/{sale}/{gnome}");
+            Console.WriteLine($"PASS Price {item.GCClass} value={native} merchant={sale} gnome={gnome}");
+        }
         inventory.GeneratedItemModifiers.Clear();
         if (shield.itemModifiers.Count != 3)
             throw new InvalidOperationException("Purchase mutated stock modifiers");
@@ -2365,6 +2516,7 @@ internal static class PlayerSkillCatalog
         VerifyProjectileKnockback();
         ChestActivationOnce();
         Console.WriteLine("PASS ChestActivationOnce");
+        VerifyFireRing();
         VerifyCloseFireBolt();
         ReorderedHealthSamples();
         LethalRendDuringUnitUpdate();
@@ -2376,6 +2528,29 @@ internal static class PlayerSkillCatalog
         MonsterCatalog.VerifyDarkAngelBolts();
         VerifyCharacterWrites();
         VerifyEquipmentPrice();
+        VerifyFearDamageEvents();
+        if (SpellDatabase.ResolveCastSpeed(100, 0, -20, -20) != 75 ||
+            SpellDatabase.ResolveCastSpeed(125, 0, -20, -20) != 85 ||
+            SpellDatabase.ResolveCastSpeed(125, 65531, 0, 0) != 120 ||
+            SpellDatabase.ResolveCastSpeed(125, 0, 0, 0) != 125)
+            throw new InvalidOperationException("Active cast speed modifiers");
+        Console.WriteLine("PASS ActiveCastSpeed");
+        var cleave = SpellDatabase.GetSpell("skills.generic.Cleave");
+        var sweep = new MeleeSweep(36698, 158389, 0, 13 << 8, cleave.ResolveWeaponEffectArcF32(1));
+        int scan = sweep.ScanRadius;
+        if (!sweep.TryContact(37323, 159636, out _, out _)
+            || !sweep.TryContact(39083, 155030, out _, out _)
+            || sweep.TryContact(36673, 153919, out _, out _))
+            throw new InvalidOperationException("Cleave rear boundary");
+        // Client captures with the same weapon. The outermost hit was 25.788 units away.
+        long radiusSquared = (long)scan * scan;
+        if (scan != 26 << 8 || radiusSquared < 5428L * 5428 + 2070L * 2070
+            || radiusSquared < 2138L * 2138 + 5753L * 5753
+            || radiusSquared < 4108L * 4108 + 5168L * 5168
+            || radiusSquared >= 6108L * 6108 + 2707L * 2707
+            || (sweep with { Reach = int.MaxValue }).ScanRadius != int.MaxValue)
+            throw new InvalidOperationException("Cleave weapon reach");
+        Console.WriteLine("PASS CleaveWeaponReach");
         VerifyGuardMelee();
         VerifySoulRendRating();
         VerifyLethalWeaponDamageAdds();

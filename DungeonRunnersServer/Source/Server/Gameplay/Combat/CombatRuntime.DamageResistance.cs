@@ -60,7 +60,12 @@ public partial class CombatRuntime
         return result;
     }
 
-    private static int ResolveResistanceChanceWire(int resistWire, int fixedScale, int attackerLevel,
+    // UnitDesc divides the fixed-point percentage before scaling by level.
+    // Division truncates toward zero, the final arithmetic shift rounds down.
+    internal static int ResistanceRating(int percentF32, byte level)
+        => (int)((long)(percentF32 / 100) * 13 * level >> 8);
+
+    internal static int ResolveResistanceChanceWire(int resistWire, int fixedScale, int attackerLevel,
         int defenderLevel, bool applySpellLevels, bool avatar)
     {
         // Unit::CheckDamageResist truncates the scaled rating before multiplying by 75.

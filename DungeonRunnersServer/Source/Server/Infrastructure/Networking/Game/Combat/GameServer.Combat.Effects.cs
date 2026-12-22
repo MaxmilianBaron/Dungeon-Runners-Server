@@ -522,13 +522,16 @@ public partial class GameServer
                 Debug.LogError($"[SPELL-0x52] action=aoeScan spell={spell.DisplayName} state=skipped reason=no-SpellAOEEffect");
                 return;
             }
-            int authoredRangeF32 = cleave ? Math.Max(state.WeaponRangeF32, spell.Range << 8) : spell.ResolveAoERadiusF32(skillLevel);
+            var sweep = cleave ? new MeleeSweep(pending.CastFixedX, pending.CastFixedY,
+                ResolveSpellSourceHeadingFixed(conn), CombatRuntime.Instance.ResolvePlayerMeleeRangeF32(state, null),
+                spell.ResolveWeaponEffectArcF32(skillLevel)) : default;
+            int authoredRangeF32 = cleave ? sweep.ScanRadius : spell.ResolveAoERadiusF32(skillLevel);
             if (authoredRangeF32 <= 0)
             {
                 Debug.LogError($"[SPELL-0x52] action=aoeScan spell={spell.DisplayName} state=skipped reason=no-authored-radius");
                 return;
             }
-            int rangeF32 = authoredRangeF32 > int.MaxValue - 0xA00
+            int rangeF32 = cleave ? sweep.ScanRadius : authoredRangeF32 > int.MaxValue - 0xA00
                 ? int.MaxValue
                 : authoredRangeF32 + 0xA00;
             pending.CastFixedZ = ResolveAreaHeight(spell, conn, pending.CastFixedX, pending.CastFixedY, pending.CastFixedZ);
@@ -538,6 +541,13 @@ public partial class GameServer
                 pending.CastFixedZ,
                 rangeF32,
                 pending.InstanceKey);
+            if (cleave && monstersInRange != null)
+            {
+                var map = ResolveUseTargetMovingPathMap(conn);
+                monstersInRange.RemoveAll(m =>
+                    !CombatRuntime.Instance.TryGetMonsterClientVisiblePositionFixed(m, 0, out int x, out int y)
+                    || !sweep.CanHit(map, x, y));
+            }
             int maxTargets = spell.ResolveNumTargets(skillLevel);
             string targets = monstersInRange != null
                 ? string.Join(",", monstersInRange.Take(maxTargets).Select(m => m.EntityId.ToString()))
@@ -873,7 +883,7 @@ public partial class GameServer
             return recipients;
         }
 
-        private List<LootGenerationProfile> BuildLootGenerationProfiles(IReadOnlyList<RRConnection> recipients)
+        private List<LootGenerationProfile> BuildLootGenerationProfiles(IReadOnlyList<RRConnection> recipients, DungeonScaling? scaling)
         {
             var profiles = new List<LootGenerationProfile>(recipients?.Count ?? 0);
             if (recipients == null)
@@ -884,7 +894,7 @@ public partial class GameServer
                 profiles.Add(new LootGenerationProfile
                 {
                     CharacterId = GetCharSqlId(recipient),
-                    PlayerLevel = Math.Clamp(recipientState?.Level ?? recipient.PlayerLevel, 1, 110),
+                    PlayerLevel = scaling?.Level ?? Math.Clamp(recipientState?.Level ?? recipient.PlayerLevel, 1, 110),
                     IsMember = !IsPlayerFree(recipient.LoginName),
                     UnitGcType = recipient.AvatarGcType,
                     ClassName = recipientState?.ClassName ?? recipient.ClassName ?? string.Empty
@@ -1082,7 +1092,7 @@ public partial class GameServer
             try
             {
                 List<RRConnection> lootRecipients = ResolvePartyLootRecipients(conn, monster, out Group lootGroup);
-                List<LootGenerationProfile> lootProfiles = BuildLootGenerationProfiles(lootRecipients);
+                List<LootGenerationProfile> lootProfiles = BuildLootGenerationProfiles(lootRecipients, ZoneSpawner.Instance.ScalingFor(monster.InstanceKey));
                 List<LootDrop> drops = new List<LootDrop>();
                 int recipientAssignments = 0;
                 if (lootProfiles.Count > 0)

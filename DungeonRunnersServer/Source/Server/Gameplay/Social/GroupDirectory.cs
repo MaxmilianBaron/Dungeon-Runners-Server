@@ -246,8 +246,9 @@ namespace DungeonRunners.Gameplay
 
             foreach (string zoneName in group.SpawnedZoneOrder)
             {
-                ZoneSpawner.Instance.ResetZone($"{zoneName}_{group.GroupId}");
+                ZoneSpawner.Instance.ResetZone($"{zoneName}_inst{group.GroupId}");
             }
+            group.DungeonLevels.Clear();
             group.SpawnedZones.Clear();
             group.SpawnedZoneOrder.Clear();
 
@@ -371,6 +372,7 @@ namespace DungeonRunners.Gameplay
         public uint InstanceSeed;
         public uint EntityManagerSeed;
         public ulong LootRecipientCursor;
+        internal readonly Dictionary<string, DungeonScaling> DungeonLevels = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> SpawnedZones = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public List<string> SpawnedZoneOrder = new List<string>();
         public bool IsOpen;

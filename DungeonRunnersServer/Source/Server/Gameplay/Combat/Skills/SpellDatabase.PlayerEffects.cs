@@ -94,8 +94,12 @@ namespace DungeonRunners.Combat
                 case "FearMeleeAttack" when spell.HasImmediateWeaponDamageEffect:
                 {
                     var chain = CompileImpact(spell, skill, WeaponImpact());
-                    return chain?.IsChainSpell == true && chain.ModifierEffects.Count == 2
-                        ? new(PlayerEffectKind.FearChain, chain) : null;
+                    if (chain?.IsChainSpell != true || chain.ModifierEffects.Count != 2) return null;
+                    var impact = ResolveAuthoredNodeReference(chain.ProjectileEffectId, skill);
+                    var school = impact?.EnumerateChildrenInOrder().Select(ResolveInheritedNode)
+                        .FirstOrDefault(n => n?.HasProperty("SpellSchool") == true);
+                    chain.PlayerEffects = new(PlayerEffectKind.Impact, Resistance: SpellEffectResistance.From(school));
+                    return new(PlayerEffectKind.FearChain, chain);
                 }
                 case "FearShot" when spell.HasImmediateWeaponDamageEffect && HasMod("CowardiceModifier"):
                     return new(PlayerEffectKind.Fear);

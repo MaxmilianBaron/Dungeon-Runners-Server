@@ -1347,9 +1347,14 @@ namespace DungeonRunners.Combat
         {
             if (spell == null || (spell.ProfessionTypeMask & 1) == 0)
                 return 100;
-            ushort attackSpeed = unchecked((ushort)(state?.AttackSpeed ?? 0));
-            ushort castSpeedMod = unchecked((ushort)(state?.CastSpeedMod ?? 0));
-            ushort speed = unchecked((ushort)(attackSpeed + castSpeedMod));
+            return ResolveCastSpeed(state?.AttackSpeed ?? 0, state?.CastSpeedMod ?? 0,
+                state?.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD") ?? 0,
+                state?.GetActiveAttributeModifierValue("CAST_SPEED_MOD") ?? 0);
+        }
+
+        internal static int ResolveCastSpeed(int attackSpeed, int castSpeed, int attackDelta, int castDelta)
+        {
+            ushort speed = unchecked((ushort)(attackSpeed + castSpeed + attackDelta + castDelta));
             return speed < 75 ? 75 : speed;
         }
 

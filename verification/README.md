@@ -12,7 +12,7 @@ Dafny 4.11.0 checks HP arithmetic. TLC 1.8.0 (Java 21) checks a bounded model of
 
 After editing `HealthWire.dfy`, run with `-Update`, review `HealthWire.cs`, then rerun without `-Update`.
 
-For per-tick comparison, start the server with `DR_TRACE_HEALTH=1`. Run `go run ./verification/healthtrace/main.go SERVER_LOG CLIENT_LOG ENTITY_ID` against client rows starting with `tick rngIndex hpWire`.
+For per-tick comparison, start the server with `DR_TRACE_HEALTH=1`. Run `go run ./verification/healthtrace/main.go SERVER_LOG CLIENT_LOG ENTITY_ID` against client rows starting with `tick rngIndex hpWire`. Use one continuous room visit. Ticks use the client clock. `Missing`, `MissingClient` and `MissingBoth` count gaps on the server, client or both. Any gap, conflict or mismatch fails verification. Differences count once per tick, including conflicting readings.
 
 ## Regression and benchmarks
 
