@@ -10,14 +10,26 @@ tools/target/release/dr-tools benchmark
 
 With a custom Cargo target directory, use its release binary instead. Commands below use `dr-tools` on PATH.
 
-## HP proofs
+## Windows package
+
+Stop the local server and close Build.exe. Run `dr-tools package` from the repository root to publish and replace both Windows x64 single-file executables.
+
+## Arithmetic and protocol proofs
 
 Set `TLA2TOOLS_JAR` to the TLA+ 1.8.0 JAR. Use Java 21 and Dafny 4.11.0 on PATH or set `DAFNY` to its executable.
 
-- `dr-tools verify` checks the arithmetic, generated C# and protocol model.
+- `dr-tools verify` checks the arithmetic, generated C# and all three protocol models.
 - After editing `HealthWire.dfy`, run `dr-tools generate`, review `HealthWire.cs` and rerun `dr-tools verify`.
 
-Dafny proves fixed-point rules including damage accounting and packet bounds. TLC checks one target, one pending hit, one respawn and delayed clock samples with the bounds in `HealthSync.cfg`. Test transport, scheduling and combat in game.
+Dafny verifies fixed-point multiplication, percentage stages, weapon and spell bounds, damage rolls and HP accounting. C# supplies the authored inputs and random draws.
+
+| TLC model | Scope |
+|---|---|
+| HealthSync | One pending hit, one respawn and delayed clock samples |
+| MovementSync | Two rooms, three target sessions, four ticks, cancellation and repeated activation |
+| CombatSync | Three pending impacts, two heals, interruption, duplicate delivery and one respawn |
+
+The models check bounded event ordering. Live tests cover actual scheduling, transport and client prediction.
 
 ## Trace comparison
 
@@ -27,4 +39,4 @@ Gaps on the server (`Missing`), client (`MissingClient`) or both (`MissingBoth`)
 
 ## Regression and performance
 
-`test` runs Rust tests and both C# regression suites. `benchmark` reports fixed-seed map medians and allocations. Compare only matching fingerprints. Windows x64 builds with Rust also compare terrain heights and masks against C# in alternating order. AVX2 enables native mask merging. Use separate output directories for managed-only and native builds.
+`test` runs Rust tests and both C# regression suites. `benchmark` reports fixed-seed map medians and allocations. Compare only matching fingerprints. Windows x64 builds with Rust also compare terrain heights, masks, navigation graphs and blocked edges against C# in alternating order. AVX2 enables native mask merging. Use separate output directories for managed-only and native builds.

@@ -550,7 +550,7 @@ namespace DungeonRunners.Utilities
             heightKnown[seedGridX, seedGridY] = true;
         }
 
-        private static void BuildNativeGraph(
+        internal static void BuildNativeGraph(
             PathMap pathMap,
             int seedFixedX,
             int seedFixedY,
@@ -563,15 +563,22 @@ namespace DungeonRunners.Utilities
             bool[,] inMazeFootprint,
             int[,] heightGridFixed,
             out int nativeConnectedCount,
-            out int inaccessibleCount)
+            out int inaccessibleCount,
+            bool useRust = true)
         {
+            int seedGridX = NativeWorldToNodeIndex((long)seedFixedX - minFixedX);
+            int seedGridY = NativeWorldToNodeIndex((long)seedFixedY - minFixedY);
+            if (useRust && TryBuildGrid(pathMap, seedGridX, seedGridY, minFixedX, minFixedY,
+                heightKnown, blocked, inMazeFootprint, heightGridFixed, out nativeConnectedCount))
+            {
+                inaccessibleCount = pathMap.NodeCount - pathMap.WalkableCount;
+                return;
+            }
             var nodes = new PathNode[gridW, gridH];
             var spaceParents = new byte[0xFD];
             byte spaceIdGeneration = 0;
             nativeConnectedCount = 0;
             inaccessibleCount = 0;
-            int seedGridX = NativeWorldToNodeIndex((long)seedFixedX - minFixedX);
-            int seedGridY = NativeWorldToNodeIndex((long)seedFixedY - minFixedY);
             PathNode seed = AddNativeNode(
                 nodes,
                 seedGridX,
@@ -594,7 +601,7 @@ namespace DungeonRunners.Utilities
 
             if (seed.SolidFlag != 0xFE)
             {
-                var queue = new Queue<PathNode>();
+                var queue = new Queue<PathNode>(Math.Min(1024, nodes.Length));
                 queue.Enqueue(seed);
                 while (queue.Count > 0)
                 {

@@ -7,6 +7,121 @@ module VerifiedHealth {
   newtype {:native "long"} Offset = n: int | -0x8000000000000000 <= n <= 0x7FFFFFFFFFFFFFFF
 
   class HealthWire {
+    static function AddDamage(a: Wire, b: Wire): Wire
+      ensures AddDamage(a,b) as int == (if (a as int) + (b as int) > 0xFFFFFFFF then 0xFFFFFFFF else (a as int) + (b as int))
+    { AfterHealing(a,b,0xFFFFFFFF) }
+
+    static function AddSigned(a: Signed, b: Signed): Signed
+      ensures AddSigned(a,b) as int ==
+        (var sum := (a as int) + (b as int);
+         if sum > 0x7FFFFFFF then 0x7FFFFFFF else if sum < -0x80000000 then -0x80000000 else sum)
+    {
+      var sum := (a as Offset) + (b as Offset);
+      if sum > 0x7FFFFFFF then 0x7FFFFFFF else if sum < -0x80000000 then -0x80000000 else sum as Signed
+    }
+
+    static lemma SignedProductFits(a: int, b: int)
+      requires -0x80000000 <= a <= 0x7FFFFFFF && -0x80000000 <= b <= 0x7FFFFFFF
+      ensures -0x3FFFFFFF80000000 <= a*b <= 0x4000000000000000
+    {
+      if a >= 0 && b >= 0 {
+        MulLe(a,0x80000000,b);
+      } else if a < 0 && b < 0 {
+        MulLe(-a,0x80000000,-b);
+        assert a*b == (-a)*(-b);
+      } else if a < 0 {
+        MulLe(-a,0x80000000,b);
+        assert a*b == -((-a)*b);
+      } else {
+        MulLe(-b,0x80000000,a);
+        assert a*b == -((-b)*a);
+      }
+    }
+
+    // Fixed8 multiplication is an arithmetic shift followed by unchecked narrowing.
+    // Bias by a multiple of 2^40 to keep division unsigned even for negative values.
+    static function FixedProduct(a: Signed, b: Signed): Signed
+      ensures FixedProduct(a,b) as int ==
+        (((a as int) * (b as int) / 256 + 0x80000000) % 0x100000000) - 0x80000000
+    {
+      SignedProductFits(a as int,b as int);
+      var p := (a as Offset) * (b as Offset);
+      var positive := ((p + 0x3FFFFFFF80000000) as Wide) + 0x80000000;
+      var bits := (positive / 256 + 0x80000000) % 0x100000000;
+      ((bits as Offset) - 0x80000000) as Signed
+    }
+
+    static function RoundDamage(value: Signed): Signed
+      ensures RoundDamage(value) as int ==
+        (((value as int) + 129 + 0x80000000) % 0x100000000 / 256) * 256 - 0x80000000
+    {
+      var biased := (((value as Offset) + 0x80000000) as Wide) + 129;
+      (((biased % 0x100000000 / 256 * 256) as Offset) - 0x80000000) as Signed
+    }
+
+    // Truncate toward zero at each percentage stage before the next modifier.
+    static function PercentStage(base: Signed, modF32: Signed): Signed
+      ensures PercentStage(base,modF32) as int ==
+        (var n := FixedProduct(base,modF32) as int; if n < 0 then -((-n) / 100) else n / 100)
+    {
+      var n := FixedProduct(base,modF32);
+      if n < 0 then -((((0 - (n as Offset)) as Wire) / 100) as Signed)
+      else ((n as Wire) / 100) as Signed
+    }
+
+    static function WeaponBase(levelBonusF32: Signed, weaponF32: Signed, modF32: Signed): Signed
+      ensures WeaponBase(levelBonusF32,weaponF32,modF32) ==
+        PercentStage(FixedProduct(levelBonusF32,weaponF32),modF32)
+    { PercentStage(FixedProduct(levelBonusF32,weaponF32),modF32) }
+
+    static function SpellBase(baseF32: Signed, spellF32: Signed, magicF32: Signed, modF32: Signed): Signed
+      ensures SpellBase(baseF32,spellF32,magicF32,modF32) ==
+        PercentStage(PercentStage(FixedProduct(baseF32,spellF32),magicF32),modF32)
+    { PercentStage(PercentStage(FixedProduct(baseF32,spellF32),magicF32),modF32) }
+
+    static function DamageBound(base: Signed, spread: Signed, upper: bool): Signed
+      ensures 256 <= DamageBound(base,spread,upper) <= 0x7FFFFF00
+      ensures DamageBound(base,spread,upper) as int % 256 == 0
+      ensures DamageBound(base,spread,upper) as int ==
+        (var n := (base as int) + (if upper then spread as int else -(spread as int));
+         var rounded := (n + 129 + 0x80000000) % 0x100000000 / 256 * 256 - 0x80000000;
+         if rounded < 256 then 256 else rounded)
+    {
+      var n := (base as Offset) + (if upper then spread as Offset else -(spread as Offset));
+      var bits := ((n + 0x180000000) as Wide) % 0x100000000;
+      var rounded := RoundDamage(((bits as Offset) - 0x80000000) as Signed);
+      if rounded < 256 then 256 else rounded
+    }
+
+    static function WholeHP(value: Signed): Wire
+      ensures 1 <= WholeHP(value) <= 0x7FFFFF
+      ensures WholeHP(value) as int == (if value < 256 then 1 else (value as int) / 256)
+    { if value < 256 then 1 else (value as Wire) / 256 }
+
+    static function SpellRoll(low: Signed, high: Signed, raw: Wire): Signed
+      ensures 256 <= SpellRoll(low,high,raw) <= 0x7FFFFF00
+      ensures SpellRoll(low,high,raw) as int % 256 == 0
+      ensures (SpellRoll(low,high,raw) as int) / 256 ==
+        (var lo := WholeHP(low) as int; var hi := WholeHP(high) as int;
+         if hi <= lo then lo else lo + (raw as int) % (hi - lo))
+    {
+      var lo := WholeHP(low);
+      var hi := WholeHP(high);
+      var hp := if hi <= lo then lo else lo + raw % (hi - lo);
+      (hp * 256) as Signed
+    }
+
+    static function WeaponRoll(low: Signed, high: Signed, raw: Wire): Signed
+      requires low <= high
+      requires (high as int) - (low as int) < 0xFFFFFFFF
+      ensures low <= WeaponRoll(low,high,raw) <= high
+      ensures WeaponRoll(low,high,raw) as int ==
+        (low as int) + (raw as int) % ((high as int) - (low as int) + 1)
+    {
+      var width := ((high as Offset) - (low as Offset) + 1) as Wire;
+      ((low as Offset) + ((raw % width) as Offset)) as Signed
+    }
+
     static function AfterDamage(hp: Wire, damage: Wire): Wire
       ensures AfterDamage(hp, damage) <= hp
       ensures (AfterDamage(hp, damage) == 0) <==> (damage >= hp)

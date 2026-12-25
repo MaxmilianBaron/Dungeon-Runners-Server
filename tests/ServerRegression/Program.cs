@@ -643,6 +643,7 @@ static void DepartingActivationTarget()
     try
     {
         TickTarget(server, 985, 2780);
+        TickTarget(server, 985, 2780); // Duplicate completion after cancellation.
         Check(!owner.UseTargetMovingActive && owner.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode
             && owner.UnitFollowClientMoverMode == UnitMover.FollowClientMode && owner.MovementGeneration == 9,
             "Leaving the room during Activate must restore player movement once");
@@ -3322,6 +3323,8 @@ var cases = new (string Name, Action Run)[]
     (nameof(ZoneEntityIdTests.RepeatedTransfers), ZoneEntityIdTests.RepeatedTransfers),
     (nameof(StationaryMonsterAfterRoomReturn), StationaryMonsterAfterRoomReturn),
     (nameof(GoldAfterRoomReturn), GoldAfterRoomReturn),
+    (nameof(DamageParity.GeneratedRules), DamageParity.GeneratedRules),
+    (nameof(NavigationTests.GraphParity), NavigationTests.GraphParity),
     (nameof(TerrainTests.MaskParity), TerrainTests.MaskParity),
     (nameof(TerrainTests.HeightParity), TerrainTests.HeightParity),
     (nameof(RandomSequence), RandomSequence),

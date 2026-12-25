@@ -1,5 +1,7 @@
 //! Fixed-point height sampling for a single collision surface.
 //! Coordinates use eight fractional bits. Match the rounding of GetHeight.
+mod blockers;
+mod navigation;
 use std::slice;
 
 #[repr(C)]

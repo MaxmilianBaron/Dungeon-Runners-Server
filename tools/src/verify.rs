@@ -47,22 +47,19 @@ fn verify_in(dir: &std::path::Path, update: bool) -> Result<()> {
     if !update && fs::read_to_string(TARGET)?.replace("\r\n", "\n") != code {
         return Err("HealthWire.cs differs. Review the proof and run dr-tools generate".into());
     }
-    for name in ["HealthSync.tla", "HealthSync.cfg"] {
-        fs::copy(PathBuf::from("verification").join(name), dir.join(name))?;
+    for model in ["HealthSync", "MovementSync", "CombatSync"] {
+        for ext in ["tla", "cfg"] {
+            let name = format!("{model}.{ext}");
+            fs::copy(PathBuf::from("verification").join(&name), dir.join(&name))?;
+        }
+        run(Command::new("java")
+            .current_dir(dir)
+            .args(["-XX:+UseParallelGC", "-Xmx512m", "-cp"])
+            .arg(&jar)
+            .args(["tlc2.TLC", "-workers", "1", "-cleanup", "-config"])
+            .arg(format!("{model}.cfg"))
+            .arg(model))?;
     }
-    run(Command::new("java")
-        .current_dir(dir)
-        .args(["-XX:+UseParallelGC", "-Xmx512m", "-cp"])
-        .arg(jar)
-        .args([
-            "tlc2.TLC",
-            "-workers",
-            "1",
-            "-cleanup",
-            "-config",
-            "HealthSync.cfg",
-            "HealthSync",
-        ]))?;
     if update {
         let staged = dir.join("HealthWire.cs");
         fs::write(&staged, code)?;

@@ -67,7 +67,7 @@
   </ItemGroup>
 
   <Target Name="BuildTerrain" BeforeTargets="PrepareForBuild" Condition="'$(UseRustTerrain)' == 'true'"
-          Inputs="Native\terrain.rs;$(MSBuildProjectFullPath)" Outputs="$(TerrainOutput)">
+          Inputs="Native\terrain.rs;Native\navigation.rs;Native\blockers.rs;$(MSBuildProjectFullPath)" Outputs="$(TerrainOutput)">
     <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(TerrainOutput)'))" />
     <Exec Command="&quot;$(TerrainCompiler)&quot; --edition=2024 -C opt-level=3 -C panic=abort -C overflow-checks=off -C strip=symbols --crate-type cdylib Native\terrain.rs -o &quot;$(TerrainOutput)&quot;" />
   </Target>

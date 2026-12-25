@@ -74,7 +74,7 @@ namespace DungeonRunners.Core
         public bool IsWalkable => SolidFlag < 0xFE;
     }
 
-    public class PathMap
+    public partial class PathMap
     {
         public string ZoneName { get; private set; }
         public int WorldOffsetFixedX => _worldOffsetFixedX;
@@ -114,29 +114,44 @@ namespace DungeonRunners.Core
         // A placed object cuts edges in the existing terrain graph. Flooding from
         // the entrance again would erase the room on the far side of the door.
         internal PathMap WithoutCells(HashSet<(int x, int y)> cells)
+            => WithoutCells(cells, true, out _);
+
+        internal PathMap WithoutCells(HashSet<(int x, int y)> cells, bool useRust, out bool accelerated)
         {
+            var edges = useRust ? CutBlockedEdges(cells) : null;
+            accelerated = edges != null;
+            int index = -1;
             var map = new PathMap { ZoneName = ZoneName };
             map.SetFixedBounds(_worldOffsetFixedX, _worldOffsetFixedY, _minWorldFixedX, _maxWorldFixedX,
                 _minWorldFixedY, _maxWorldFixedY);
+            map._nodeGrid.EnsureCapacity(NodeCount);
             foreach (var (key, source) in _nodeGrid)
             {
+                index++;
                 if (cells.Contains(key)) continue;
                 var node = new PathNode
                 {
                     GridX = source.GridX, GridY = source.GridY, SolidFlag = source.SolidFlag,
-                    ConnectionFlags = source.ConnectionFlags, VisitedDirectionFlags = source.VisitedDirectionFlags
+                    ConnectionFlags = accelerated ? edges[index] : OpenEdges(source, cells),
+                    VisitedDirectionFlags = source.VisitedDirectionFlags
                 };
-                for (int i = 0; i < Directions.Length; i++)
-                {
-                    if ((node.ConnectionFlags & (1 << i)) == 0) continue;
-                    var (dx, dy) = Directions[i];
-                    if (cells.Contains((node.GridX + dx, node.GridY + dy))
-                        || ((i & 1) != 0 && !HasOpenCorner(source, i, cells)))
-                        node.ConnectionFlags &= (byte)~(1 << i);
-                }
                 map.SetNodeFixed(node, source.WorldFixedX, source.WorldFixedY, source.HeightFixed);
             }
             return map;
+        }
+
+        private byte OpenEdges(PathNode node, HashSet<(int x, int y)> cells)
+        {
+            byte edges = node.ConnectionFlags;
+            for (int i = 0; i < Directions.Length; i++)
+            {
+                if ((edges & (1 << i)) == 0) continue;
+                var (dx, dy) = Directions[i];
+                if (cells.Contains((node.GridX + dx, node.GridY + dy))
+                    || ((i & 1) != 0 && !HasOpenCorner(node, i, cells)))
+                    edges &= (byte)~(1 << i);
+            }
+            return edges;
         }
 
         private bool HasOpenCorner(PathNode source, int diagonal, HashSet<(int x, int y)> cells)

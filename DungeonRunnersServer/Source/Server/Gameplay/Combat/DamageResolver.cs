@@ -100,8 +100,8 @@ namespace DungeonRunners.Combat
             result.TotalDamageF32 = result.DamageF32;
             foreach (WeaponDamageEvent add in result.DamageAdds)
             {
-                result.TotalDamageWire = ClampWireAdd(result.TotalDamageWire, add.DamageWire);
-                result.TotalDamageF32 = ClampIntAdd(result.TotalDamageF32, add.DamageF32);
+                result.TotalDamageWire = HealthWire.AddDamage(result.TotalDamageWire, add.DamageWire);
+                result.TotalDamageF32 = HealthWire.AddSigned(result.TotalDamageF32, add.DamageF32);
             }
             return result;
         }
@@ -156,20 +156,6 @@ namespace DungeonRunners.Combat
             if (value > int.MaxValue)
                 return int.MaxValue & ~0xFF;
             return (int)value;
-        }
-
-        private static uint ClampWireAdd(uint left, uint right)
-        {
-            ulong sum = (ulong)left + right;
-            return sum >= uint.MaxValue ? uint.MaxValue : (uint)sum;
-        }
-
-        private static int ClampIntAdd(int left, int right)
-        {
-            long sum = (long)left + right;
-            if (sum > int.MaxValue) return int.MaxValue;
-            if (sum < int.MinValue) return int.MinValue;
-            return (int)sum;
         }
 
         public static bool IsRangedWeapon(PlayerState state)
@@ -1041,22 +1027,9 @@ namespace DungeonRunners.Combat
             int magicDamageMod = 100 + ResolveMagicDamageModPct(attackerState);
 
             int baseDmgF32 = dpsDamageF32 + (damageBonus << 8);
-            int normalized = FixedMul(baseDmgF32, spellDamageModF32);
-            normalized = FixedMul(normalized, unchecked(magicDamageMod << 8)) / 100;
-            normalized = FixedMul(normalized, unchecked(damageMod << 8)) / 100;
-
-            int spread = FixedMul(normalized, spellDamageVolatilityF32);
-
-            minDamage = normalized - spread;
-            maxDamage = normalized + spread;
-
-            minDamage = RoundFixed32(minDamage);
-            maxDamage = RoundFixed32(maxDamage);
-            if (minDamage < 0x100) minDamage = 0x100;
-            if (maxDamage < 0x100) maxDamage = 0x100;
-
-            minDamage = (minDamage >> 8) << 8;
-            maxDamage = (maxDamage >> 8) << 8;
+            int normalized = HealthWire.SpellBase(baseDmgF32, spellDamageModF32,
+                unchecked(magicDamageMod << 8), unchecked(damageMod << 8));
+            DamageMath.DamageBounds(normalized, spellDamageVolatilityF32, out minDamage, out maxDamage);
 
             Debug.LogError($"[SPELL-DMG] DamageRange: powerF32={skillPowerLevelF32} int={attackerIntellect} levelBaseF32={levelDamageF32} bonus={damageBonus} spellModF32={spellDamageModF32} magicMod={magicDamageMod} damageMod={damageMod} volF32={spellDamageVolatilityF32} -> [{minDamage / 256},{maxDamage / 256}]");
         }

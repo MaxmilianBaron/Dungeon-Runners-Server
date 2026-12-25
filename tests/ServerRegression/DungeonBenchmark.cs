@@ -107,6 +107,7 @@ internal static class DungeonBenchmark
         }
         Report("managed", managed);
         Report("rust", rust);
+        NavigationTests.Benchmark(zone, mask, expectedKnown, expectedHeights);
         if (System.Runtime.Intrinsics.X86.Avx2.IsSupported)
             CompareMask(zone, mask, expectedKnown);
 

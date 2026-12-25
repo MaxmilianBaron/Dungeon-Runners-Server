@@ -1,4 +1,5 @@
 mod healthtrace;
+mod package;
 #[cfg(test)]
 #[path = "../../DungeonRunnersServer/Native/terrain.rs"]
 mod terrain;
@@ -50,12 +51,12 @@ fn execute() -> Result<()> {
             regression(&[])?;
             regression(&["--catalog", "DungeonRunnersServer"])
         }
+        "package" => package::publish(),
         "benchmark" => regression(&["--benchmark-dungeons", "DungeonRunnersServer"]),
         _ => Err(USAGE.into()),
     }
 }
-const USAGE: &str =
-    "dr-tools verify | generate | test | benchmark | healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID";
+const USAGE: &str = "dr-tools verify | generate | test | package | benchmark | healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID";
 
 fn regression(args: &[&str]) -> Result<()> {
     run(Command::new("dotnet")

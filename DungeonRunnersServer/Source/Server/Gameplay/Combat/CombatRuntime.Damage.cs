@@ -133,7 +133,7 @@ namespace DungeonRunners.Combat
                     uint appliedWire = HealthWire.Lost(addOldHPWire, addNewHPWire);
                     uint addEffectRaw = ResolvePlayerHitEvents(effectRng, rngActor, monster, addOldHPWire, addNewHPWire, appliedWire, stunMod, damageResult.AttackerLevel, sourceEntityId, addSource);
 
-                    totalAppliedWire = ClampWireAdd(totalAppliedWire, appliedWire);
+                    totalAppliedWire = HealthWire.AddDamage(totalAppliedWire, appliedWire);
                     newHPWire = addNewHPWire;
                     died |= addDied;
                     Debug.LogError($"[CLIENT-DAMAGE-ADD] source={baseSource} target={monster.Name}#{monster.EntityId} element={add.Element} damageTypeId={add.DamageTypeId} weaponAdd={add.WeaponAdd} bonus={add.DamageBonus} mod={add.DamageMod} weaponDamageF32={add.WeaponDamageF32} preQueryWire={add.DamageWire} hp={addOldHPWire}->{addNewHPWire}/{monster.MaxHPWire} died={addDied} effectRaw=0x{addEffectRaw:X8} clientTick={clientDamageTick}");
@@ -192,12 +192,6 @@ namespace DungeonRunners.Combat
             if (changed)
                 Debug.LogError($"[DAMAGE-CALLBACK] source=monster monster={monster.Name}#{monster.EntityId} hpSteal={hpSteal} manaSteal={manaSteal} appliedWire={appliedDamageWire} hp={oldHP}->{nextHP}/{monster.MaxHPWire} mana={oldMana}->{nextMana}/{monster.MaxManaWire} sourceFunction=Unit::onDamageCallback@0x0050C470");
             return changed;
-        }
-
-        private static uint ClampWireAdd(uint left, uint right)
-        {
-            ulong sum = (ulong)left + right;
-            return sum >= uint.MaxValue ? uint.MaxValue : (uint)sum;
         }
 
         public bool ObserveClientMonsterHP(Monster monster, uint clientHPWire, string source)
