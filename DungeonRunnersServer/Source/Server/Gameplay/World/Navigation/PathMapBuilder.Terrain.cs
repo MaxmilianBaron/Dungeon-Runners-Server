@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using DungeonRunners.Core;
 
@@ -51,9 +52,7 @@ public static partial class PathMapBuilder
                 sampled[gx, gy] = true;
             }
         }
-        for (int x = 0; x < width; x++)
-        for (int y = 0; y < height; y++)
-            known[x, y] |= sampled[x, y];
+        TerrainKernel.MergeKnown(known, sampled, accelerated);
         return accelerated;
     }
 }
@@ -74,6 +73,42 @@ internal static unsafe class TerrainKernel
     private static extern int Sample(in Patch patch, short* samples, int length, bool* footprint, int* heights, bool* sampled);
 
     private static volatile bool unavailable;
+    private static volatile bool mergeUnavailable;
+
+    [DllImport("dr_terrain", EntryPoint = "dr_merge_known_v1", ExactSpelling = true,
+        CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.SafeDirectories)]
+    private static extern int Merge(bool* known, bool* sampled, nuint length);
+
+    internal static bool MergeKnown(bool[,] known, bool[,] sampled, bool useRust)
+    {
+        if (known.GetLength(0) != sampled.GetLength(0) || known.GetLength(1) != sampled.GetLength(1))
+            throw new ArgumentException("Inconsistent terrain grid dimensions");
+        if (known.Length == 0 || ReferenceEquals(known, sampled)) return false;
+
+        // Both rectangular arrays are contiguous and use one byte per boolean.
+        fixed (bool* dst = known, src = sampled)
+        {
+            if (useRust && !mergeUnavailable)
+            {
+                try
+                {
+                    if (Merge(dst, src, (nuint)known.Length) == 1) return true;
+                    mergeUnavailable = true;
+                }
+                catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+                {
+                    mergeUnavailable = true;
+                }
+            }
+
+            int i = 0;
+            for (; i <= known.Length - Vector<byte>.Count; i += Vector<byte>.Count)
+                (Vector.Load((byte*)dst + i) | Vector.Load((byte*)src + i)).Store((byte*)dst + i);
+            for (; i < known.Length; i++) dst[i] |= src[i];
+            return false;
+        }
+    }
 
     internal static bool TrySample(WorldCollision.CollisionBox box, HybridCollisionObject surface,
         bool[,] footprint, int[,] heights, bool[,] sampled, int originX, int originY, int x0, int x1, int y0, int y1)

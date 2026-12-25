@@ -36,6 +36,35 @@ internal static class DungeonBenchmark
         }
     }
 
+    private static void CompareMask(string zone, bool[,] footprint, bool[,] sampled)
+    {
+        var output = (bool[,])footprint.Clone();
+        var managed = new List<double>(64);
+        var rust = new List<double>(64);
+        for (int i = -32; i < 128; i++)
+        {
+            bool native = (i & 3) is 1 or 2;
+            Array.Copy(footprint, output, output.Length);
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            long start = Stopwatch.GetTimestamp();
+            bool used = TerrainKernel.MergeKnown(output, sampled, native);
+            double us = Stopwatch.GetElapsedTime(start).TotalMicroseconds;
+            if (used != native || bytes != GC.GetAllocatedBytesForCurrentThread())
+                throw new InvalidOperationException("Unexpected mask backend or allocation");
+            for (int x = 0; x < output.GetLength(0); x++)
+            for (int y = 0; y < output.GetLength(1); y++)
+                if (output[x,y] != (footprint[x,y] | sampled[x,y]))
+                    throw new InvalidOperationException($"Mask mismatch at {zone} ({x},{y})");
+            if (i >= 0) (native ? rust : managed).Add(us);
+        }
+        foreach (var (name, times) in new[] { ("managed", managed), ("rust", rust) })
+        {
+            times.Sort();
+            double median = (times[31] + times[32]) / 2;
+            Console.WriteLine(FormattableString.Invariant($"mask {zone} cells={output.Length} {name} n=64 median_us={median:F2} min_us={times[0]:F2} max_us={times[^1]:F2}"));
+        }
+    }
+
     private static void CompareTerrain(string zone, DungeonMazeSpawner.ProceduralDungeonSnapshot snapshot)
     {
         var map = snapshot.PathMap;
@@ -78,6 +107,8 @@ internal static class DungeonBenchmark
         }
         Report("managed", managed);
         Report("rust", rust);
+        if (System.Runtime.Intrinsics.X86.Avx2.IsSupported)
+            CompareMask(zone, mask, expectedKnown);
 
         void Report(string backend, List<double> samples)
         {

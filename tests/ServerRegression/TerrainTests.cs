@@ -20,6 +20,28 @@ internal static class TerrainTests
         return surface;
     }
 
+    public static void MaskParity()
+    {
+        foreach (bool native in new[] { false, true })
+        foreach (int width in new[] { 1, 15, 16, 31, 32, 33, 257, 321 })
+        {
+            var known = new bool[width, 321];
+            var sampled = new bool[width, 321];
+            for (int i = 0; i < known.Length; i++)
+            {
+                known[i / 321, i % 321] = i % 3 == 0;
+                sampled[i / 321, i % 321] = i % 7 == 0;
+            }
+            bool used = TerrainKernel.MergeKnown(known, sampled, native);
+            if (used != (native && System.Runtime.Intrinsics.X86.Avx2.IsSupported &&
+                File.Exists(Path.Combine(AppContext.BaseDirectory, "dr_terrain.dll"))))
+                throw new InvalidOperationException("Unexpected mask backend");
+            for (int i = 0; i < known.Length; i++)
+                if (known[i / 321, i % 321] != (i % 3 == 0 || i % 7 == 0))
+                    throw new InvalidOperationException($"Mask mismatch at {i}");
+        }
+    }
+
     public static void HeightParity()
     {
         const int size = 23;

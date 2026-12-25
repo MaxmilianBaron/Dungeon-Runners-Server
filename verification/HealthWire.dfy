@@ -34,6 +34,17 @@ module VerifiedHealth {
       if sum >= maximum as Wide then maximum else sum as Wire
     }
 
+    // Capped healing by the amount actually lost restores the original HP,
+    // including lethal overkill. This is arithmetic, not a respawn rule.
+    static lemma DamageAccounting(hp: Wire, damage: Wire, maximum: Wire)
+      requires hp <= maximum
+      ensures Lost(hp, AfterDamage(hp, damage)) == (if damage < hp then damage else hp)
+      ensures AfterHealing(AfterDamage(hp, damage), Lost(hp, AfterDamage(hp, damage)), maximum) == hp
+    {
+      var remaining := AfterDamage(hp, damage);
+      assert (remaining as int) + (Lost(hp, remaining) as int) == (hp as int);
+    }
+
     static function Shift(value: Wire, maximum: Wire, delta: Signed): Wire
       ensures Shift(value, maximum, delta) <= maximum
       ensures (Shift(value, maximum, delta) as int) ==
@@ -95,6 +106,9 @@ module VerifiedHealth {
 
     // Only the owner of a not-yet-visible hit may need the pre-hit value.
     static function PacketHP(current: Wire, maximum: Wire, before: Wire, after: Wire, pending: bool): Wire
+      ensures current <= maximum ==> current <= PacketHP(current, maximum, before, after, pending) <= maximum
+      ensures pending && 0 < current == after <= maximum < before ==>
+        PacketHP(current, maximum, before, after, pending) == maximum
       ensures current == 0 ==> PacketHP(current, maximum, before, after, pending) == 0
       ensures !pending || current != after ==> PacketHP(current, maximum, before, after, pending) == current
       ensures current <= maximum ==> current <= PacketHP(current, maximum, before, after, pending) <= maximum

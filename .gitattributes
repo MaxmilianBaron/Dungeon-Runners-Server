@@ -8,6 +8,7 @@
 *.exe binary
 *.ico binary
 *.zip binary
-
-# Handwritten verification tool and tests
-verification/healthtrace/*.go linguist-language=Go linguist-detectable -linguist-generated -linguist-vendored -linguist-documentation
+*.rs text eol=lf
+*.toml text eol=lf
+*.tla text eol=lf
+*.dfy text eol=lf

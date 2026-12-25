@@ -125,3 +125,63 @@ pub unsafe extern "C" fn dr_terrain_v1(
     }
     1
 }
+
+/// # Safety
+/// Caller pins two disjoint buffers of at least len bytes for this call.
+/// Each byte represents a boolean. Return zero without writing on fallback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dr_merge_known_v1(dst: *mut u8, src: *const u8, len: usize) -> i32 {
+    if dst.is_null() || src.is_null() || len > isize::MAX as usize {
+        return 0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        unsafe { merge_avx2(dst, src, len) };
+        return 1;
+    }
+    0
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn merge_avx2(dst: *mut u8, src: *const u8, len: usize) {
+    use std::arch::x86_64::*;
+    let mut i = 0;
+    // Unaligned loads stay within the pinned grids, including partial rows.
+    unsafe {
+        while i + 32 <= len {
+            let out = dst.add(i).cast();
+            let a = _mm256_loadu_si256(out);
+            let b = _mm256_loadu_si256(src.add(i).cast());
+            _mm256_storeu_si256(out, _mm256_or_si256(a, b));
+            i += 32;
+        }
+        while i < len {
+            *dst.add(i) |= *src.add(i);
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_preserves_edges_and_tail() {
+        for len in (0..=96).chain([257 * 257, 257 * 321, 321 * 321]) {
+            let mut a: Vec<_> = (0..len + 2).map(|i| u8::from(i % 3 == 0)).collect();
+            let b: Vec<_> = (0..len).map(|i| u8::from(i % 7 == 0)).collect();
+            let mut expected = a.clone();
+            let used = unsafe { dr_merge_known_v1(a[1..].as_mut_ptr(), b.as_ptr(), len) };
+            #[cfg(target_arch = "x86_64")]
+            assert_eq!(used, i32::from(std::is_x86_feature_detected!("avx2")));
+            if used == 1 {
+                for (x, y) in expected[1..].iter_mut().zip(b) {
+                    *x |= y;
+                }
+            }
+            assert_eq!(a, expected);
+        }
+    }
+}

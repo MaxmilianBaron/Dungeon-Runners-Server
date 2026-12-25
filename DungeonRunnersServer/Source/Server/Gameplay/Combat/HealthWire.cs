@@ -1,4 +1,4 @@
-// Generated from verification/HealthWire.dfy by verification/Verify.ps1 -Update.
+// Generated from verification/HealthWire.dfy by dr-tools generate.
 namespace DungeonRunners.Combat;
 
 internal static class HealthWire

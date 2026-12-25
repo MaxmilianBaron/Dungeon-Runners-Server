@@ -1,0 +1,102 @@
+use crate::{Result, run};
+use std::{env, fs, path::PathBuf, process::Command};
+
+const TARGET: &str = "DungeonRunnersServer/Source/Server/Gameplay/Combat/HealthWire.cs";
+const CLASS: &str = "  public partial class HealthWire {\n    public HealthWire() {\n    }\n";
+
+fn kernel(source: &str) -> Result<String> {
+    let source = source.replace("\r\n", "\n");
+    let (_, tail) = source
+        .split_once(CLASS)
+        .ok_or("unexpected Dafny class layout")?;
+    let (body, rest) = tail
+        .split_once("\n  }\n")
+        .ok_or("unterminated HealthWire class")?;
+    let methods = body.replace("VerifiedHealth.HealthWire.", "HealthWire.");
+    if rest.contains(CLASS)
+        || ["Dafny.", "BigInteger", "VerifiedHealth."]
+            .iter()
+            .any(|k| methods.contains(k))
+        || !methods.contains("public static uint PacketHP(")
+    {
+        return Err("expected standalone native integer operations".into());
+    }
+    Ok(format!(
+        "// Generated from verification/HealthWire.dfy by dr-tools generate.\nnamespace DungeonRunners.Combat;\n\ninternal static class HealthWire\n{{\n{methods}\n}}\n"
+    ))
+}
+
+fn verify_in(dir: &std::path::Path, update: bool) -> Result<()> {
+    let dafny = env::var_os("DAFNY").unwrap_or_else(|| "dafny".into());
+    let jar = std::path::absolute(env::var_os("TLA2TOOLS_JAR").ok_or("Set TLA2TOOLS_JAR")?)?;
+    let version = Command::new(&dafny).arg("--version").output()?;
+    if !version.status.success()
+        || std::str::from_utf8(&version.stdout)?
+            .trim()
+            .split('+')
+            .next()
+            != Some("4.11.0")
+    {
+        return Err("Use Dafny 4.11.0".into());
+    }
+    let file = dir.join("Verified.cs");
+    run(Command::new(dafny)
+        .args(["translate", "cs", "verification/HealthWire.dfy", "-o"])
+        .arg(&file))?;
+    let code = kernel(&fs::read_to_string(file)?)?;
+    if !update && fs::read_to_string(TARGET)?.replace("\r\n", "\n") != code {
+        return Err("HealthWire.cs differs. Review the proof and run dr-tools generate".into());
+    }
+    for name in ["HealthSync.tla", "HealthSync.cfg"] {
+        fs::copy(PathBuf::from("verification").join(name), dir.join(name))?;
+    }
+    run(Command::new("java")
+        .current_dir(dir)
+        .args(["-XX:+UseParallelGC", "-Xmx512m", "-cp"])
+        .arg(jar)
+        .args([
+            "tlc2.TLC",
+            "-workers",
+            "1",
+            "-cleanup",
+            "-config",
+            "HealthSync.cfg",
+            "HealthSync",
+        ]))?;
+    if update {
+        let staged = dir.join("HealthWire.cs");
+        fs::write(&staged, code)?;
+        fs::rename(staged, TARGET)?;
+    }
+    Ok(())
+}
+
+pub fn proofs(update: bool) -> Result<()> {
+    fs::create_dir_all("Temp")?;
+    let dir = PathBuf::from(format!("Temp/proof-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let result = verify_in(&dir, update);
+    let cleanup = fs::remove_dir_all(&dir);
+    result?;
+    Ok(cleanup?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_translation_drift() {
+        let sample = format!(
+            "{CLASS}    public static uint PacketHP() {{ return VerifiedHealth.HealthWire.X(); }}\n  }}\n"
+        );
+        let code = kernel(&sample).unwrap();
+        assert!(code.contains("return HealthWire.X();"));
+        assert_eq!(code, kernel(&sample.replace('\n', "\r\n")).unwrap());
+        for bad in ["Dafny.X", "BigInteger", "VerifiedHealth.Other"] {
+            assert!(kernel(&sample.replace("VerifiedHealth.HealthWire.X", bad)).is_err());
+        }
+        assert!(kernel(&sample.replace("PacketHP", "Other")).is_err());
+        assert!(kernel(&sample.repeat(2)).is_err());
+        assert!(kernel("no module").is_err());
+    }
+}

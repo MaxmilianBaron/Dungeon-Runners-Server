@@ -1,25 +1,30 @@
 # Verification
 
-Run from the repository root with .NET 11.
+From the repository root, use stable Rust (edition 2024) and .NET 11.
 
-## HP rules and synchronization
-
-Dafny 4.11.0 checks HP arithmetic. TLC 1.8.0 (Java 21) checks a bounded model of one target and one pending hit. Live combat still requires in-game tests.
-
-```powershell
-./verification/Verify.ps1 -TlcJar /path/to/tla2tools.jar
+```text
+cargo build --manifest-path tools/Cargo.toml --release --locked
+tools/target/release/dr-tools test
+tools/target/release/dr-tools benchmark
 ```
 
-After editing `HealthWire.dfy`, run with `-Update`, review `HealthWire.cs`, then rerun without `-Update`.
+With a custom Cargo target directory, use its release binary instead. Commands below use `dr-tools` on PATH.
 
-For per-tick comparison, start the server with `DR_TRACE_HEALTH=1`. Run `go run ./verification/healthtrace/main.go SERVER_LOG CLIENT_LOG ENTITY_ID` against client rows starting with `tick rngIndex hpWire`. Use one continuous room visit. Ticks use the client clock. `Missing`, `MissingClient` and `MissingBoth` count gaps on the server, client or both. Any gap, conflict or mismatch fails verification. Differences count once per tick, including conflicting readings.
+## HP proofs
 
-## Regression and benchmarks
+Set `TLA2TOOLS_JAR` to the TLA+ 1.8.0 JAR. Use Java 21 and Dafny 4.11.0 on PATH or set `DAFNY` to its executable.
 
-```powershell
-dotnet run -c Release --project tests/ServerRegression
-dotnet run -c Release --project tests/ServerRegression -- --catalog DungeonRunnersServer
-dotnet run -c Release --project tests/ServerRegression -- --benchmark-dungeons DungeonRunnersServer
-```
+- `dr-tools verify` checks the arithmetic, generated C# and protocol model.
+- After editing `HealthWire.dfy`, run `dr-tools generate`, review `HealthWire.cs` and rerun `dr-tools verify`.
 
-On Windows x64, add `-p:UseRustTerrain=true` before `--` to benchmark Rust and C# terrain sampling together. Compare full map timings only when fingerprints match.
+Dafny proves fixed-point rules including damage accounting and packet bounds. TLC checks one target, one pending hit, one respawn and delayed clock samples with the bounds in `HealthSync.cfg`. Test transport, scheduling and combat in game.
+
+## Trace comparison
+
+`dr-tools healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID` compares one continuous room visit. Set `DR_TRACE_HEALTH=1` on the server. Client rows start with `tick rngIndex hpWire`. The client labels each result with the next tick. HP uses 256 units per point.
+
+Gaps on the server (`Missing`), client (`MissingClient`) or both (`MissingBoth`), conflicting readings and HP or RNG differences fail the check. Each category counts once per tick.
+
+## Regression and performance
+
+`test` runs Rust tests and both C# regression suites. `benchmark` reports fixed-seed map medians and allocations. Compare only matching fingerprints. Windows x64 builds with Rust also compare terrain heights and masks against C# in alternating order. AVX2 enables native mask merging. Use separate output directories for managed-only and native builds.

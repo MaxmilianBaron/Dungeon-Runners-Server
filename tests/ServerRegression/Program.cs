@@ -3322,6 +3322,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(ZoneEntityIdTests.RepeatedTransfers), ZoneEntityIdTests.RepeatedTransfers),
     (nameof(StationaryMonsterAfterRoomReturn), StationaryMonsterAfterRoomReturn),
     (nameof(GoldAfterRoomReturn), GoldAfterRoomReturn),
+    (nameof(TerrainTests.MaskParity), TerrainTests.MaskParity),
     (nameof(TerrainTests.HeightParity), TerrainTests.HeightParity),
     (nameof(RandomSequence), RandomSequence),
     (nameof(ChaseBeforeUpdate), ChaseBeforeUpdate),
