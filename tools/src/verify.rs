@@ -47,7 +47,12 @@ fn verify_in(dir: &std::path::Path, update: bool) -> Result<()> {
     if !update && fs::read_to_string(TARGET)?.replace("\r\n", "\n") != code {
         return Err("HealthWire.cs differs. Review the proof and run dr-tools generate".into());
     }
-    for model in ["HealthSync", "MovementSync", "CombatSync"] {
+    for model in [
+        "HealthSync",
+        "MovementSync",
+        "CombatSync",
+        "FollowClientSync",
+    ] {
         for ext in ["tla", "cfg"] {
             let name = format!("{model}.{ext}");
             fs::copy(PathBuf::from("verification").join(&name), dir.join(&name))?;

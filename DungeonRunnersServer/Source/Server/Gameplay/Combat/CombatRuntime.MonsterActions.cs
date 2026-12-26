@@ -603,8 +603,8 @@ public partial class CombatRuntime
                         }
                         continue;
                     }
-                    if (!monster.WeaponUsesProjectile && _combatTick <= monster.WeaponCountdownEndTick)
-                        RefreshMeleeAttackTriggers(monster, (int)_combatTick);
+                    if (_combatTick <= monster.WeaponCountdownEndTick)
+                        RefreshWeaponTriggers(monster, (int)_combatTick);
                     if (monster.AttackHitResolved)
                     {
                         if ((int)_combatTick < monster.AttackEndTick) continue;
@@ -868,8 +868,7 @@ public partial class CombatRuntime
             int cooldownTicks = ResolveMonsterAttackCooldownTicks(monster);
             // RangedWeapon::update decrements the timer and compares the
             // trigger to duration - (remaining % duration + 1), starting at zero.
-            bool singleShot = monster.WeaponUsesProjectile && monster.WeaponShotType == 0 && !monster.UsePrimaryActiveSkillThisAttack;
-            int firstFrameTick = singleShot ? startTick + 1 : startTick;
+            int firstFrameTick = IsSingleWeaponShot(monster) ? startTick + 1 : startTick;
             monster.AttackCommitTick = ResolveWeaponUpdateTick(firstFrameTick, hitTicks);
             monster.AttackSoundTick = ResolveWeaponUpdateTick(firstFrameTick, soundTicks);
             monster.WeaponCountdownEndTick = ResolveWeaponUpdateTick(startTick, totalTicks);
@@ -882,17 +881,23 @@ public partial class CombatRuntime
             TraceMonsterState(monster, "attack-arm", target, -1, ResolveMonsterEffectiveAttackRangeFixed(monster), marker);
         }
 
-        private void RefreshMeleeAttackTriggers(Monster monster, int tick)
+        private static bool IsSingleWeaponShot(Monster monster) =>
+            monster.WeaponUsesProjectile && monster.WeaponShotType == 0 && !monster.UsePrimaryActiveSkillThisAttack;
+
+        private void RefreshWeaponTriggers(Monster monster, int tick)
         {
-            int speedModifier = monster.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD");
+            bool singleShot = IsSingleWeaponShot(monster);
+            if (monster.WeaponUsesProjectile && !singleShot)
+                return;
+            int speedModifier = monster.GetActiveAttributeModifierValue("ATTACKSPEEDMOD");
             if (speedModifier == monster.WeaponAttackSpeedModifier || monster.WeaponCountdownEndTick <= 0)
                 return;
 
-            // The original countdown continues. MeleeWeapon::update compares the
-            // remaining time to the newly scaled frames on every update. Changing
-            // speed can skip the hit frame or bring it back into the same swing.
+            // Preserve the original countdown. Both weapons compare the remaining
+            // time to the rescaled frames. Single shots count their first frame as zero.
             monster.WeaponAttackSpeedModifier = speedModifier;
             int firstFrame = monster.WeaponCountdownEndTick - ResolveMonsterAttackTotalTicks(monster) + 1;
+            if (singleShot) firstFrame++;
             int windup = ResolveMonsterAttackWindupTicks(monster);
             monster.AttackCommitTick = ResolveWeaponUpdateTick(firstFrame, windup);
             monster.AttackHitResolved = monster.AttackCommitTick < tick;

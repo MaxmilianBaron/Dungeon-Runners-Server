@@ -193,7 +193,9 @@ namespace DungeonRunners.Utilities
                 }
             }
 
-            RasterizeTerrain(collisionCache, minFixedX, minFixedY, inMazeFootprint, heightGridFixed, heightKnown, true);
+            if (RasterizeTerrain(collisionCache, minFixedX, minFixedY, inMazeFootprint,
+                heightGridFixed, heightKnown, NavigationBuildScope.AllowNative))
+                NavigationBuildScope.Record(NavigationKernels.Heights);
 
             MaterializeNativeSeedHeight(
                 seedFixedX,
@@ -235,7 +237,14 @@ namespace DungeonRunners.Utilities
                 inMazeFootprint,
                 heightGridFixed,
                 out int nativeConnectedCount,
-                out int inaccessibleCount);
+                out int inaccessibleCount,
+                NavigationBuildScope.AllowNative);
+
+            if (!staticWorld)
+            {
+                AddEncounterIslands(pathMap, cells, heightKnown, blocked, inMazeFootprint, heightGridFixed);
+                inaccessibleCount = pathMap.NodeCount - pathMap.WalkableCount;
+            }
 
             // Keep the walkable terrain on both sides of closed doors. A door
             // removes its own cells only after the terrain graph exists.
@@ -571,6 +580,7 @@ namespace DungeonRunners.Utilities
             if (useRust && TryBuildGrid(pathMap, seedGridX, seedGridY, minFixedX, minFixedY,
                 heightKnown, blocked, inMazeFootprint, heightGridFixed, out nativeConnectedCount))
             {
+                NavigationBuildScope.Record(NavigationKernels.Graph);
                 inaccessibleCount = pathMap.NodeCount - pathMap.WalkableCount;
                 return;
             }

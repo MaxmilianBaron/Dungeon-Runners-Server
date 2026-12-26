@@ -1276,11 +1276,13 @@ namespace DungeonRunners.Combat.Behavior
             return true;
         }
 
-        public void NotifyThreatNear(IMonsterBehaviorContext context)
+        public void NotifyThreatNear(IMonsterBehaviorContext context) => WatchThreatSource(context, context.TargetEntityId);
+
+        internal void WatchThreatSource(IMonsterBehaviorContext context, uint sourceId)
         {
             if (_primaryTargetEntityId == 0 || !context.IsPrimaryTargetValid(_primaryTargetEntityId))
             {
-                _primaryTargetEntityId = context.TargetEntityId;
+                _primaryTargetEntityId = sourceId;
                 Sm.SendMessageA(MsgThreatNear, 0, 0);
             }
         }

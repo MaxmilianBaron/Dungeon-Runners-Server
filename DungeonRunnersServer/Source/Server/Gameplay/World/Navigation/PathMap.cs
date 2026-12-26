@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using DungeonRunners.Engine;
 using Mono.Data.Sqlite;
@@ -98,6 +99,7 @@ namespace DungeonRunners.Core
         public int MinWorldFixedY => _minWorldFixedY;
         public int MaxWorldFixedY => _maxWorldFixedY;
         public int NodeCount => _nodeGrid.Count;
+        internal IEnumerable<PathNode> Nodes => _nodeGrid.Values;
         public int GridWidth => ComputeGridDimension(_minWorldFixedX, _maxWorldFixedX);
         public int GridHeight => ComputeGridDimension(_minWorldFixedY, _maxWorldFixedY);
         internal bool HasNativeGraphState => _hasNativeGraphState;
@@ -114,7 +116,11 @@ namespace DungeonRunners.Core
         // A placed object cuts edges in the existing terrain graph. Flooding from
         // the entrance again would erase the room on the far side of the door.
         internal PathMap WithoutCells(HashSet<(int x, int y)> cells)
-            => WithoutCells(cells, true, out _);
+        {
+            var result = WithoutCells(cells, NavigationBuildScope.AllowNative, out bool accelerated);
+            if (accelerated) NavigationBuildScope.Record(NavigationKernels.Blockers);
+            return result;
+        }
 
         internal PathMap WithoutCells(HashSet<(int x, int y)> cells, bool useRust, out bool accelerated)
         {
@@ -194,13 +200,25 @@ namespace DungeonRunners.Core
             node.WorldFixedX = worldFixedX;
             node.WorldFixedY = worldFixedY;
             node.HeightFixed = heightFixed;
-            if (_nodeGrid.TryGetValue((node.GridX, node.GridY), out PathNode existingNode) && existingNode.IsWalkable)
+            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(_nodeGrid, (node.GridX, node.GridY), out bool replaced);
+            if (replaced && slot.IsWalkable)
                 _walkableCount--;
-            _nodeGrid[(node.GridX, node.GridY)] = node;
+            slot = node;
             if (node.IsWalkable)
                 _walkableCount++;
             _hasNativeGraphState = false;
             _connectedSpacesDirty = true;
+        }
+
+        internal void AppendIsland(PathMap island)
+        {
+            // SetNodeFixed invalidates the single-flood space identifiers.
+            // Recompute connectivity from actual edges, without joining the islands.
+            foreach (var (key, node) in island._nodeGrid)
+            {
+                if (_nodeGrid.TryGetValue(key, out var current) && (current.IsWalkable || !node.IsWalkable)) continue;
+                SetNodeFixed(node, node.WorldFixedX, node.WorldFixedY, node.HeightFixed);
+            }
         }
 
         internal void SetNativeGraphState(byte spaceIdGeneration, byte[] spaceParents, int connectedNodeCount)

@@ -8,6 +8,7 @@ internal static class DungeonBenchmark
 {
     internal static void Run()
     {
+        NavigationTests.CachedMaps(true);
         const uint seed = 0xB8C82FBB;
         foreach (var zone in new[] { "dungeon00_level01", "dungeon00_level03", "dungeon01_level01" })
         {
@@ -120,21 +121,19 @@ internal static class DungeonBenchmark
         }
     }
 
-    private static string Fingerprint(PathMap map)
+    internal static string Fingerprint(PathMap map)
     {
         using var buffer = new MemoryStream();
         using var writer = new BinaryWriter(buffer);
         writer.Write(map.GridWidth);
         writer.Write(map.GridHeight);
         int count = 0;
-        for (int y = 0; y < map.GridHeight; y++)
-        for (int x = 0; x < map.GridWidth; x++)
+        // Cached grids can start at a negative index or a nonzero offset.
+        foreach (var node in map.Nodes.OrderBy(n => n.GridY).ThenBy(n => n.GridX))
         {
-            var node = map.GetNodeAt(x, y);
-            if (node == null) continue;
             count++;
-            writer.Write(x);
-            writer.Write(y);
+            writer.Write(node.GridX);
+            writer.Write(node.GridY);
             writer.Write(node.WorldFixedX);
             writer.Write(node.WorldFixedY);
             writer.Write(node.HeightFixed);

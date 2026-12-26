@@ -130,6 +130,16 @@ module VerifiedHealth {
       if hp > damage then hp - damage else 0
     }
 
+    // Round a positive fractional hit up once, after all wire damage is applied.
+    static function DamagePoints(amount: Wire): Signed
+      ensures 0 <= DamagePoints(amount) <= 0x1000000
+      ensures DamagePoints(amount) == 0 <==> amount == 0
+      ensures (DamagePoints(amount) as int) * 256 >= (amount as int)
+      ensures (DamagePoints(amount) as int) * 256 < (amount as int) + 256
+    {
+      (((amount as Wide) + 255) / 256) as Signed
+    }
+
     static function Lost(before: Wire, after: Wire): Wire
       ensures Lost(before, after) <= before
       ensures after >= before ==> Lost(before, after) == 0

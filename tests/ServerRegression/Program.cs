@@ -21,6 +21,9 @@ if (args is ["--catalog", var serverRoot])
     CatalogFixture.Run(serverRoot, () =>
     {
         DungeonScalingTests.Run();
+        NavigationTests.CachedMaps(false);
+        NavigationTests.AlgernonCornerStart();
+        CombatTerrainTests.RunCatalog();
         EquipmentDefenseRating();
         Console.WriteLine("PASS EquipmentDefenseRating");
         FireBoltOverlappingTargets();
@@ -33,6 +36,12 @@ if (args is ["--catalog", var serverRoot])
         Console.WriteLine("PASS FacingAfterChestDespawn");
         PlayerSkillCatalog.Verify();
     }, verifySharedCatalog: true);
+    return;
+}
+
+if (args is ["--audit-worlds", var auditRoot])
+{
+    CatalogFixture.Run(auditRoot, WorldMapAudit.Run);
     return;
 }
 
@@ -80,6 +89,8 @@ static void HealthWireBoundaries()
     Check(HealthWire.AfterDamage(58624, 34788) == 23836, "Fixed8 partial hit");
     Check(HealthWire.AfterDamage(23836, 23836) == 0, "Exact lethal hit");
     Check(HealthWire.AfterDamage(23836, uint.MaxValue) == 0, "Overkill wrapped HP");
+    foreach (uint amount in new uint[] { 0, 1, 255, 256, 257, int.MaxValue, 0x80000000u, uint.MaxValue })
+        Check(HealthWire.DamagePoints(amount) == (int)((amount + 255UL) / 256), $"Damage rounding failed at {amount}");
     Check(HealthWire.Lost(350097, 352256) == 0, "Healing became damage");
     Check(HealthWire.Lost(352256, 350097) == 2159, "Fractional HP lost");
     Check(HealthWire.AfterHealing(350097, uint.MaxValue, 352256) == 352256, "Heal overflow");
@@ -768,6 +779,34 @@ static void StunBeforeProjectileRelease()
     Check(conn.Knockback.AcceptsPendingAction(1), "Stun feedback interrupted the weapon twice");
 }
 
+static void StunPreservesFollowClient()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsConnected = true, IsSpawned = true, RuntimeInstanceKey = "forest",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 1371 }, UnitBehaviorId = 1404,
+        MovementGeneration = 40, OwnerUnitBehaviorMoverMode = UnitMover.FollowClientMode,
+        UnitFollowClientMoverMode = UnitMover.FollowClientMode, ReflectedAvatarUnitMoverMode = UnitMover.FollowClientMode,
+        UnitFollowClientClientControlEnabled = true
+    };
+    Registry(server).Add(conn);
+    conn.OwnerAckFollowClientMovementSamples.Enqueue((0, 4608, 54165, 194473, 30206, ++conn.OwnerAckFollowClientReceivedOrdinal));
+    byte[] stun = [0x35, 0x7c, 5, 4, 12, 0, 2, 0x8e, 0xcf, 2, 0];
+    QueueInputs(server, conn, [stun], 30206, 7551);
+    ApplyInputs(server, 30206);
+    Check(conn.Knockback.BlocksActions && conn.MovementGeneration == 40 &&
+        conn.OwnerUnitBehaviorMoverMode == UnitMover.FollowClientMode && conn.OwnerAckFollowClientMovementSamples.Count == 1,
+        "A stationary stun retired the active movement session or its pending samples");
+    var frame = new byte[19];
+    new byte[] { 0x35, 0x7c, 5, 0x65, 40, 1 }.CopyTo(frame, 0);
+    var moves = MessageQueue.ReadUnitMoverRecordsForSession(frame, 1404, conn.MovementGeneration, out _, out int stale);
+    Check(moves.Count == 1 && stale == 0, "Owner movement rejected after a stationary stun");
+    frame[4]--;
+    moves = MessageQueue.ReadUnitMoverRecordsForSession(frame, 1404, conn.MovementGeneration, out _, out stale);
+    Check(moves.Count == 0 && stale == 1, "An older session was accepted after a stun");
+}
+
 static void StunDuringAttack()
 {
     var server = new GameServer();
@@ -1306,6 +1345,32 @@ static void ModifierDuringCombat()
     Check(Schedule(1), "Modifier removal rejected");
     conn.RuntimeInstanceKey = "town";
     Check(conn.MessageQueue.DequeueAll().Count == 0 && writes == 2, "Modifier crossed the portal");
+}
+
+static void ExperienceDuringRegeneration()
+{
+    var server = new GameServer();
+    var conn = new RRConnection(1, null, null)
+    {
+        LoginName = "demo", IsSpawned = true, IsConnected = true, RuntimeInstanceKey = "hall",
+        Avatar = new DungeonRunners.Data.GCObject { Id = 1639 }
+    };
+    Registry(server).Add(conn);
+    var player = server.GetPlayerState("1");
+    player.AvatarHP = 308795;
+    server.SendAdminXPUpdate(conn, 100, 15);
+    player.AvatarHP = 309982;
+    byte[] message = conn.MessageQueue.DequeueAll().Single();
+    byte[] grant = [0x03, 0x67, 0x06, 0x0F, 0, 1, 0, 0, 15, 2];
+    Check(message.Length == grant.Length + 4 && message.AsSpan().StartsWith(grant)
+        && BitConverter.ToUInt32(message, grant.Length) == player.AvatarHP,
+        "An XP grant emitted stale HP or changed its payload");
+    server.SendAdminXPUpdate(conn, 100, 15);
+    conn.RuntimeInstanceKey = "town";
+    Check(conn.MessageQueue.DequeueAll().Count == 0, "An XP notification crossed an instance change");
+    server.SendAdminXPUpdate(conn, 100, 15);
+    conn.Avatar = new DungeonRunners.Data.GCObject { Id = 1640 };
+    Check(conn.MessageQueue.DequeueAll().Count == 0, "An XP notification crossed an avatar change");
 }
 
 static void QuestRewardDuringRegeneration()
@@ -2069,6 +2134,42 @@ static void ReturnAfterEncounterAlert()
     Check(alerted.StateByte == 1 && alerted.LiveUnitCount == 2, "Old combat alert expanded the returning player's aggro range");
     Check(other.StateByte == 2 && cleared.StateByte == 3 && cleared.LiveUnitCount == 0,
         "An unrelated encounter changed or a cleared encounter reopened");
+}
+
+static void WanderAfterPlayerDeath()
+{
+    var rng = new MersenneTwister(0x911BAD01);
+    var context = DispatchProxy.Create<IMonsterBehaviorContext, LostSearchContext>();
+    ((LostSearchContext)context).Target = 0;
+    var ids = new uint[] { 32802, 32808, 32814, 32820 };
+    try
+    {
+        foreach (var id in ids)
+        {
+            var behavior = new MonsterBehavior2 { TopState = 5 };
+            SpawnPhase(behavior) = 100;
+            var monster = new Monster
+            {
+                EntityId = id, IsAlive = true, Behavior = behavior, State = MonsterState.Combat,
+                AggroTriggered = true, IdleAction = "Wander", WanderRangeF32 = 150 << 8,
+                MoveSpeedF32 = 75 << 8, EncounterGroupKey = "forest"
+            };
+            Check(StartLocal(behavior, context, MonsterBehavior2.ActionSlot.Wander), "Wander did not start");
+            CombatRuntime.RegisterPendingWander(monster);
+            WanderSimulator.Instance.TickEntity(id, rng, rng);
+            Check(!monster.AggroTriggered && monster.State == MonsterState.Idle,
+                "The old combat state blocked the new wander action");
+        }
+        Check(rng.CallsSinceReseed == 0, "Early wander draw during setup");
+        foreach (var id in ids) WanderSimulator.Instance.TickEntity(id, rng, rng);
+        Check(rng.CallsSinceReseed == ids.Length, "Each survivor starts its idle timer exactly once");
+        foreach (var id in ids) WanderSimulator.Instance.TickEntity(id, rng, rng);
+        Check(rng.CallsSinceReseed == ids.Length, "Idle timer restarted");
+    }
+    finally
+    {
+        foreach (var id in ids) WanderSimulator.Instance.UnregisterEntity(id);
+    }
 }
 
 static void ReturnAfterInterruptedSearch()
@@ -2915,6 +3016,49 @@ static void MovingCastCompletion()
     }
 }
 
+static void WeaponReleaseFacesMovingTarget()
+{
+    CheckRelease(744, -4373, 195, 190);
+    CheckRelease(2994, -2816, 219, 226);
+
+    static void CheckRelease(int dx, int dy, int start, int expected)
+    {
+        const int x = -135851, y = 142726;
+        var server = new GameServer();
+        var runtime = CombatRuntime.Instance;
+        const ushort target = 33449;
+        var moving = new Monster
+        {
+            EntityId = target, InstanceKey = "forest", IsAlive = true, AggroTriggered = true,
+            CurrentHPWire = 256, MaxHPWire = 256, PosFixedX = x + dx, PosFixedY = y + dy
+        };
+        var conn = new RRConnection(1, null, null)
+        {
+            LoginName = "demo", IsSpawned = true, IsConnected = true, RuntimeInstanceKey = "forest",
+            Avatar = new DungeonRunners.Data.GCObject { Id = 1001 }, UnitBehaviorId = 1316,
+            HasActiveUseTarget = true, ActiveUseTargetId = target, ActiveUseTargetFlags = 10,
+            // The weapon child clears StartedWeaponUse before it queues the release.
+            ActiveUseTargetStartedWeaponUse = false, ActiveUseTargetWeaponReleasePending = true,
+            UseTargetMovingActive = true, UseTargetMovingActionMirrored = true, UseTargetMovingUsing = true,
+            UseTargetMovingEntityId = target, UseTargetMovingInstanceKey = "forest",
+            UnitFollowClientClientControlEnabled = true, OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode,
+            HasOwnerAckFollowClientPosition = true,
+            PlayerPosFixedX = x, PlayerPosFixedY = y,
+            OwnerAckFollowClientPosFixedX = x, OwnerAckFollowClientPosFixedY = y,
+            OwnerAckFollowClientHeadingFixed = start << 8
+        };
+        Registry(server).Add(conn);
+        Monsters(runtime).Add(target, moving);
+        try
+        {
+            AdvanceTargetSlot(server, 1001, 17046);
+            Check(!conn.HasActiveUseTarget && conn.OwnerAckFollowClientHeadingFixed == (expected << 8),
+                $"Weapon release left the previous heading {conn.OwnerAckFollowClientHeadingFixed}");
+        }
+        finally { Monsters(runtime).Remove(target); }
+    }
+}
+
 static void ActionCompletionPreservesInput()
 {
     var server = new GameServer();
@@ -3171,29 +3315,6 @@ static void DungeonQuestWaypoint()
 static extern bool FindDungeonTarget(GameServer type, DungeonMazeSpawner.ProceduralDungeonSnapshot floor,
     string name, out int x, out int y, out int z);
 
-static void GroundedArea()
-{
-    var snap = new SpellEffectNodeData { Family = "SpellSnapToGroundEffect", ChanceF32 = 25600 };
-    var area = new SpellEffectNodeData { Family = "SpellAOEEffect", ChanceF32 = 25600 };
-    var spell = new SpellData { OrderedEffects = [snap, area] };
-    var owner = new RRConnection(1, null, null)
-    {
-        HasOwnerAckFollowClientPosition = true,
-        OwnerAckFollowClientPosFixedX = 96029, OwnerAckFollowClientPosFixedY = 65284, OwnerAckFollowClientPosFixedZ = 2559
-    };
-    int z = AreaHeight(null, spell, owner, 96029, 65284, 5375);
-    const long radiusSq = 10240L * 10240 >> 8;
-    Check(z == 2559 && CombatRuntime.ProjectileFinderDistanceSqFixed8(94086, 55539, 2559, 96029, 65284, z) <= radiusSq,
-        "Grounded area missed a fourth target near the edge");
-    spell.OrderedEffects.Reverse();
-    z = AreaHeight(null, spell, owner, 96029, 65284, 5375);
-    Check(z == 5375 && CombatRuntime.ProjectileFinderDistanceSqFixed8(94086, 55539, 2559, 96029, 65284, z) > radiusSq,
-        "A later ground effect changed an earlier area scan");
-}
-
-[UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "ResolveAreaHeight")]
-static extern int AreaHeight(GameServer type, SpellData spell, RRConnection owner, int x, int y, int z);
-
 static void PoisonArea()
 {
     var effect = new SpellEffectNodeData { Family = "SpellModEffect", ModifierId = "test.mod", ChanceF32 = 25600, Depth = 2, Order = 2 };
@@ -3325,6 +3446,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(GoldAfterRoomReturn), GoldAfterRoomReturn),
     (nameof(DamageParity.GeneratedRules), DamageParity.GeneratedRules),
     (nameof(NavigationTests.GraphParity), NavigationTests.GraphParity),
+    (nameof(NavigationTests.SeparateEncounterIsland), NavigationTests.SeparateEncounterIsland),
     (nameof(TerrainTests.MaskParity), TerrainTests.MaskParity),
     (nameof(TerrainTests.HeightParity), TerrainTests.HeightParity),
     (nameof(RandomSequence), RandomSequence),
@@ -3335,6 +3457,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(BlockedTargetApproach), BlockedTargetApproach),
     (nameof(InterruptedMonsterApproach), InterruptedMonsterApproach),
     (nameof(ActionCompletionPreservesInput), ActionCompletionPreservesInput),
+    (nameof(WeaponReleaseFacesMovingTarget), WeaponReleaseFacesMovingTarget),
     (nameof(MovingCastCompletion), MovingCastCompletion),
     (nameof(FinalHitFacing), FinalHitFacing),
     (nameof(MovingWeaponFacing), MovingWeaponFacing),
@@ -3352,6 +3475,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(GnomeGoldDuringRegeneration), GnomeGoldDuringRegeneration),
     (nameof(ModifierDuringCombat), ModifierDuringCombat),
     (nameof(QuestRewardDuringRegeneration), QuestRewardDuringRegeneration),
+    (nameof(ExperienceDuringRegeneration), ExperienceDuringRegeneration),
     (nameof(FullInventoryPickupFacing), FullInventoryPickupFacing),
     (nameof(PickupDuringRegeneration), PickupDuringRegeneration),
     (nameof(PortalDuringRegeneration), PortalDuringRegeneration),
@@ -3374,6 +3498,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(ReturnAttackSequence), ReturnAttackSequence),
     (nameof(ReturnAfterEncounterAlert), ReturnAfterEncounterAlert),
     (nameof(ReturnAfterInterruptedSearch), ReturnAfterInterruptedSearch),
+    (nameof(WanderAfterPlayerDeath), WanderAfterPlayerDeath),
     (nameof(ReturnBeforeMonsterCharge), ReturnBeforeMonsterCharge),
     (nameof(PickupAfterKillingBlow), PickupAfterKillingBlow),
     (nameof(PickupDuringWeaponRecovery), PickupDuringWeaponRecovery),
@@ -3426,6 +3551,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(RepeatedActivationWithViewer), RepeatedActivationWithViewer),
     (nameof(PortalWithPeerMovement), PortalWithPeerMovement),
     (nameof(StunBeforeProjectileRelease), StunBeforeProjectileRelease),
+    (nameof(StunPreservesFollowClient), StunPreservesFollowClient),
     (nameof(StunDuringAttack), StunDuringAttack),
     (nameof(InterruptedSelfCast), InterruptedSelfCast),
     (nameof(InterruptedSelfModifier), InterruptedSelfModifier),
@@ -3441,7 +3567,7 @@ var cases = new (string Name, Action Run)[]
     (nameof(MonsterBehaviorScheduleTests.AttackLocalThenWire), MonsterBehaviorScheduleTests.AttackLocalThenWire),
     (nameof(MonsterBehaviorScheduleTests.ReplaceUnpublishedBehavior), MonsterBehaviorScheduleTests.ReplaceUnpublishedBehavior),
     (nameof(PoisonArea), PoisonArea),
-    (nameof(GroundedArea), GroundedArea),
+    (nameof(CombatTerrainTests.GroundedArea), CombatTerrainTests.GroundedArea),
     (nameof(SoloPortalReturn), SoloPortalReturn),
     (nameof(StaleSoloWaypoint), StaleSoloWaypoint),
     (nameof(DungeonQuestWaypoint), DungeonQuestWaypoint),

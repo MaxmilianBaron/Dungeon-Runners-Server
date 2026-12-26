@@ -1083,7 +1083,7 @@ public partial class CombatRuntime
                                 oldHPWire, newHPWire, appliedDamageWire, damageStunMod, mod.SourceState.Level,
                                 mod.SourceEntityId, source ?? "modifier-tick", mod.Spell.ProjectileModifierEffectId);
                             if (applied)
-                                NotifyMonsterDamagedByPlayer(monster, mod.SourceEntityId, "modifier-tick");
+                                NotifyModifierDamage(monster, mod.SourceEntityId);
                             string resultName = damage.Type.ToString().ToUpperInvariant();
                             Debug.LogError($"[POISON-SHOT-TICK] target={monster.Name}#{monster.EntityId} source={mod.SourceEntityId} tick={appliedTickIndex} result={resultName} damageWire={damage.DamageF32} hp={oldHPWire}->{newHPWire} range=[{damage.MinDamageF32},{damage.MaxDamageF32}] damageRaw=0x{damage.DamageRaw:X8} effectRaw=0x{effectRaw:X8} durationRemaining={mod.DurationTicksRemaining} frequencyTicks={mod.FrequencyTicks} clientTick={mod.LastTick} nowTick={nowTick} applied={applied} died={died} rngAfter={modRng.CallsSinceReseed}");
                             Debug.LogError($"[COMBAT-EVENT] actor=player-spell-mod actorId={mod.SourceEntityId} target=monster targetId={monster.EntityId} result={resultName} damageWire={damage.DamageF32} hp={oldHPWire}->{newHPWire} range=[{damage.MinDamageF32},{damage.MaxDamageF32}] damageRaw=0x{damage.DamageRaw:X8} effectRaw=0x{effectRaw:X8} spell={mod.Spell.DisplayName} rngAfter={modRng.CallsSinceReseed} marker=SPELL-MOD");
@@ -1199,6 +1199,27 @@ public partial class CombatRuntime
             SetMonsterHPWire(monster, monster.MaxHPWire, false, source ?? "idle-heal");
             monster.CurrentManaWire = monster.MaxManaWire;
             Debug.LogError($"[MON-IDLE-HEAL] entity={monster.EntityId} name={monster.Name} hp->{monster.MaxHPWire} mana->{monster.MaxManaWire} source={source ?? "idle-heal"} sourceFunction=StockUnit::initState case4@0x5033c0");
+        }
+
+        internal void NotifyModifierDamage(Monster monster, uint sourceId)
+        {
+            if (!TryGetCombatTarget(sourceId, out var source)) return;
+            if (source.IsAlive)
+            {
+                NotifyMonsterDamagedByPlayer(monster, sourceId, "modifier-tick");
+                return;
+            }
+
+            // Damage already applied by a lasting effect still sends onAttacked.
+            // Watch its source until UpdateTargets, without making it attackable.
+            if (source.PlayerState == null || monster?.Behavior?.IsIdleState != true || !monster.IsAlive ||
+                monster.TargetId != 0 || !MatchesInstance(monster, source.InstanceKey) ||
+                !IsMonsterEnemyOfTarget(monster, source))
+                return;
+            var context = BuildMeleeBehaviorContextForMonster(monster);
+            if (context == null) return;
+            AggroMonster(monster, source, "modifier-tick");
+            monster.Behavior.WatchThreatSource(context, sourceId);
         }
 
         public void NotifyMonsterDamagedByPlayer(Monster monster, uint playerEntityId, string reason)

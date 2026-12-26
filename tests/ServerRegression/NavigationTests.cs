@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using DungeonRunners.Core;
+using DungeonRunners.Database;
+using DungeonRunners.Gameplay;
 using DungeonRunners.Utilities;
 
 internal static class NavigationTests
@@ -43,6 +45,88 @@ internal static class NavigationTests
                     l?.WorldFixedX != r?.WorldFixedX || l?.WorldFixedY != r?.WorldFixedY)
                     throw new InvalidOperationException($"Navigation mismatch at {x},{y}");
             }
+        }
+    }
+
+    internal static void CachedMaps(bool benchmark)
+    {
+        bool native = File.Exists(Path.Combine(AppContext.BaseDirectory, "dr_terrain.dll"));
+        using var db = GameDatabase.GetConnection();
+        var zones = new List<string>();
+        using (var reader = GameDatabase.ExecuteReader(db, "SELECT zone_name FROM cache.pathmap_zones ORDER BY id"))
+            while (reader.Read()) zones.Add(reader.GetString(0));
+        if (zones.Count == 0) throw new InvalidDataException("No cached path maps");
+        foreach (var zone in zones)
+        {
+            var map = PathMap.LoadFromSQLite(db, zone);
+            var cells = map.Nodes.Where(n => n.IsWalkable).Where((_, i) => i % 127 == 0)
+                .Select(n => (n.GridX, n.GridY)).ToHashSet();
+            var reference = map.WithoutCells(cells, false, out _);
+            if (reference.NodeCount != map.NodeCount - cells.Count || cells.Count == 0)
+                throw new InvalidOperationException($"Cached blocker count differs for {zone}");
+            var result = map.WithoutCells(cells, true, out bool used);
+            string expected = DungeonBenchmark.Fingerprint(reference);
+            if (used != native || DungeonBenchmark.Fingerprint(result) != expected)
+                throw new InvalidOperationException($"Cached blockers differ for {zone}, native={used}");
+            if (benchmark && native)
+                Measure("cached", zone, reference, 32, mode =>
+                {
+                    var cut = map.WithoutCells(cells, mode, out bool accelerated);
+                    if (mode != accelerated) throw new InvalidOperationException("Unexpected cached map backend");
+                    return cut;
+                }, actual =>
+                {
+                    if (DungeonBenchmark.Fingerprint(actual) != expected)
+                        throw new InvalidOperationException($"Cached map changed for {zone}");
+                });
+        }
+        Console.WriteLine($"PASS CachedMaps {zones.Count} zones");
+    }
+
+    internal static void AlgernonCornerStart()
+    {
+        // The first empty cell is an isolated corner. A failed northward draw there
+        // changes the remaining corridor draws and the tile west of the hub.
+        var layout = DungeonMazeSpawner.GenerateSnapshot("dungeon01_level01", 0x3FE91CA1, generatorLevel: 15);
+        var heights = new[] { 2560, 2586, 3738, 3840, 3840, 3840, 3840 };
+        for (int i = 0; i < heights.Length; i++)
+        {
+            var node = layout.PathMap.GetNodeAtWorldFixed((-115 + 10 * i) * 256, 875 * 256);
+            if (node == null || node.HeightFixed != heights[i] || (node.ConnectionFlags & 0x44) != 0x44)
+                throw new InvalidDataException($"Missing east-west passage at offset {i}");
+        }
+        Console.WriteLine("PASS AlgernonCornerStart");
+    }
+
+    internal static void SeparateEncounterIsland()
+    {
+        const int step = PathMapBuilder.NodeResolutionFixed, origin = -300000;
+        var grid = new Grid(9,5);
+        for (int x = 0; x < 9; x++)
+        for (int y = 0; y < 5; y++)
+        {
+            grid.Known[x,y] = grid.Footprint[x,y] = true;
+            grid.Blocked[x,y] = x == 4;
+        }
+        var managed = Build(false);
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "dr_terrain.dll")))
+            grid.Compare(managed, Build(true));
+
+        PathMap Build(bool native)
+        {
+            using var scope = new NavigationBuildScope(native);
+            var map = grid.Build(1,2,native);
+            int x = origin + 7 * step + step / 2, y = origin + 2 * step + step / 2;
+            if (map.GetNodeAt(7,2)?.IsWalkable == true)
+                throw new InvalidOperationException("The entrance flood crossed a wall");
+            PathMapBuilder.AddIsland(map, x, y, step, step, grid.Known, grid.Blocked, grid.Footprint, grid.Z);
+            var count = map.NodeCount;
+            PathMapBuilder.AddIsland(map, x, y, step, step, grid.Known, grid.Blocked, grid.Footprint, grid.Z);
+            if (map.NodeCount != count || map.GetNodeAt(4,2)?.IsWalkable == true ||
+                map.GetNodeAt(7,2)?.IsWalkable != true || !map.CanPathToFixed(x, y, x-step, y) ||
+                map.CanPathToFixed(x, y, x-6*step, y))
+                throw new InvalidOperationException("Portal-only terrain must stay disconnected");
+            return map;
         }
     }
 
@@ -108,10 +192,14 @@ internal static class NavigationTests
     }
 
     private static void Measure(string operation, string zone, Grid grid, PathMap reference, Func<bool,PathMap> build)
+        => Measure(operation, zone, reference, 16, build, actual => grid.Compare(reference, actual));
+
+    private static void Measure(string operation, string zone, PathMap reference, int samples,
+        Func<bool, PathMap> build, Action<PathMap> verify)
     {
         var times = new[] { new List<double>(), new List<double>() };
         var bytes = new[] { new List<long>(), new List<long>() };
-        for (int i=-8; i<32; i++)
+        for (int i = -samples / 2; i < samples * 2; i++)
         {
             int mode = (i&3) is 1 or 2 ? 1 : 0;
             long allocated = GC.GetAllocatedBytesForCurrentThread();
@@ -119,7 +207,7 @@ internal static class NavigationTests
             var map = build(mode==1);
             double ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
             allocated = GC.GetAllocatedBytesForCurrentThread()-allocated;
-            grid.Compare(reference,map);
+            verify(map);
             if (i<0) continue;
             times[mode].Add(ms);
             bytes[mode].Add(allocated);
@@ -128,7 +216,7 @@ internal static class NavigationTests
         {
             var t=times[mode]; t.Sort(); bytes[mode].Sort();
             string backend = mode==0 ? "managed" : "rust";
-            Console.WriteLine(FormattableString.Invariant($"{operation} {zone} nodes={reference.NodeCount} {backend} n=16 median_ms={(t[7]+t[8])/2:F3} min_ms={t[0]:F3} max_ms={t[^1]:F3} bytes={bytes[mode][8]}"));
+            Console.WriteLine(FormattableString.Invariant($"{operation} {zone} nodes={reference.NodeCount} {backend} n={samples} median_ms={(t[samples / 2 - 1] + t[samples / 2]) / 2:F3} min_ms={t[0]:F3} max_ms={t[^1]:F3} bytes={bytes[mode][samples / 2]}"));
         }
     }
 }

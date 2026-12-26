@@ -7,6 +7,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="Mono.Data.Sqlite" HintPath="../../DungeonRunnersServer/Libraries/Mono.Data.Sqlite.dll" />
     <ProjectReference Include="../../DungeonRunnersServer/DungeonRunnersServer.csproj" />
   </ItemGroup>
 </Project>

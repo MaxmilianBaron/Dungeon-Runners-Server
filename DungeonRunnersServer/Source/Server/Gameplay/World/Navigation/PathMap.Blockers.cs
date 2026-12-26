@@ -22,6 +22,9 @@ public partial class PathMap
         long size = (long)w * h;
         if (w < 3 || h < 3 || size > Math.Min(Array.MaxLength, 32L * NodeCount)) return null;
 
+        // Cached maps use absolute grid indices relative to the world offset.
+        // Rebase both nodes and cuts into the occupied rectangle before padding.
+        var (originX, originY) = WorldToGridFixed(MinWorldFixedX, MinWorldFixedY);
         var grid = ArrayPool<ushort>.Shared.Rent((int)size);
         var indices = ArrayPool<int>.Shared.Rent(NodeCount);
         try
@@ -31,14 +34,18 @@ public partial class PathMap
             // Keep the node order used by WithoutCells. No world updates occur here.
             foreach (var (_, node) in _nodeGrid)
             {
-                if ((uint)node.GridX >= w - 2 || (uint)node.GridY >= h - 2) return null;
-                int index = (node.GridX + 1) * h + node.GridY + 1;
+                int localX = node.GridX - originX, localY = node.GridY - originY;
+                if ((uint)localX >= w - 2 || (uint)localY >= h - 2) return null;
+                int index = (localX + 1) * h + localY + 1;
                 indices[i++] = index;
                 grid[index] = node.ConnectionFlags;
             }
             foreach (var (x, y) in cells)
-                if ((uint)(x + 1) < w && (uint)(y + 1) < h)
-                    grid[(x + 1) * h + y + 1] |= 256;
+            {
+                int localX = x - originX + 1, localY = y - originY + 1;
+                if ((uint)localX < w && (uint)localY < h)
+                    grid[localX * h + localY] |= 256;
+            }
 
             var result = new byte[NodeCount];
             fixed (ushort* input = grid)

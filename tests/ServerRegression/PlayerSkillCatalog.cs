@@ -326,6 +326,25 @@ internal static class PlayerSkillCatalog
         runtime.NotifyMonsterOnAttackedAdmission(dog, player.EntityId, "demo");
         Check(dog.TargetId == 0, "New engagement accepted from a dead player");
         Console.WriteLine("PASS SpellBeforePlayerDeath");
+
+        player.InstanceKey = "another";
+        runtime.NotifyModifierDamage(dog, player.EntityId);
+        Check(dog.TargetId == 0, "A stale modifier acquired a player in another room");
+        player.InstanceKey = room;
+        player.PosFixedX = dog.PosFixedX - 4660;
+        player.PosFixedY = dog.PosFixedY;
+        runtime.NotifyModifierDamage(dog, player.EntityId);
+        Step();
+        Check(!dog.Behavior.IsIdleState && dog.Behavior.PrimaryTargetEntityId == player.EntityId,
+            "A surviving periodic hit did not restore the source watch");
+        for (int i = 0; i < 45; i++)
+        {
+            Step();
+            Check(!dog.AttackPending, "A periodic hit allowed a new attack on a dead source");
+        }
+        Check(dog.Behavior.IsIdleState && dog.TargetId == 0 && dog.Behavior.PrimaryTargetEntityId == 0,
+            "A periodic hit kept its source beyond the next target scan");
+        Console.WriteLine("PASS ModifierAfterPlayerDeath");
     }
 
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field,
@@ -1209,6 +1228,55 @@ internal static class PlayerSkillCatalog
             || map.GetNodeAtWorldFixed(149760, 147200)?.ConnectionFlags != 15)
             throw new InvalidOperationException("Blocked corner still connects the upper passages");
         Console.WriteLine("PASS BlockedTerrainCorner");
+    }
+
+    private static void VerifyRangedSlowExpiry()
+    {
+        const string room = "dungeon01_level01", key = "dungeon01_level01_inst10421";
+        var runtime = new CombatRuntime();
+        runtime.GetRoomRuntime(key).Initialize(0x513F1);
+        var state = new PlayerState();
+        state.InitializeStats("Ranger", 17, "avatar.classes.RangerMale");
+        var player = runtime.RegisterPlayer(998, "demo", state, -34534, 226546, 2559, key);
+        if (!runtime.TryGetCombatTarget(player.EntityId, out var target))
+            throw new InvalidOperationException("Missing target for champion");
+        var champion = runtime.SpawnMonsterFixed("creatures.whiskers.broodling.Basic.ChampionRanged",
+            -32151, 208279, 2559, 1792, zoneName: room, encounterLevelOffset: RecordedAlgernonOffset,
+            instanceKey: key, spawnGcTypeOverride: "world.dungeon01.mob.upper.raceA.base_champ5")
+            ?? throw new InvalidOperationException("Missing ranged champion");
+        champion.TargetId = player.EntityId;
+        champion.AttackPending = champion.AttackClientVisible = true;
+        champion.AttributeModifiers = [new MonsterAttributeModifier
+        {
+            Attributes = new() { ["ATTACKSPEEDMOD"] = -20, ["SIZEMOD"] = -33 }
+        }];
+        uint first = SimulationClock.Advance();
+        StartAttack(runtime, champion, target, "ATTACKTARGET2-LOCAL", first);
+        void Expect(int hit, int sound)
+        {
+            if (champion.AttackCommitTick != first + hit || champion.AttackSoundTick != first + sound ||
+                champion.WeaponCountdownEndTick != first + 36 || champion.AttackHitResolved)
+                throw new InvalidOperationException($"Ranged trigger hit={champion.AttackCommitTick - first}, sound={champion.AttackSoundTick - first}, end={champion.WeaponCountdownEndTick - first}");
+        }
+        Expect(18, 12);
+        for (int tick = 1; tick <= 11; tick++)
+        {
+            SimulationClock.Advance();
+            if (tick == 11) champion.AttributeModifiers.Clear();
+            runtime.AdvanceMonsterManipulatorsForEntity(champion.EntityId);
+        }
+        // Five travel ticks put the hit at +27, after the next companion draw.
+        Expect(22, 17);
+        for (int tick = 12; tick <= 22; tick++)
+        {
+            SimulationClock.Advance();
+            runtime.AdvanceMonsterManipulatorsForEntity(champion.EntityId);
+        }
+        var shot = Shots(runtime).Single();
+        if (shot.FireTick != first + 22 || shot.StartFixedX != -32384 || shot.StartFixedY != 215094 ||
+            shot.VelocityFixedX != -384 || shot.VelocityFixedY != 2008)
+            throw new InvalidOperationException($"Champion shot {shot.FireTick - first}, origin {shot.StartFixedX},{shot.StartFixedY}, step {shot.VelocityFixedX},{shot.VelocityFixedY}");
+        Console.WriteLine("PASS RangedSlowExpiry");
     }
 
     private static void VerifyGuardShot()
@@ -2570,6 +2638,7 @@ internal static class PlayerSkillCatalog
         VerifyDebuffResistance();
         VerifyFireBoltDuringApproach();
         VerifyGuardShot();
+        VerifyRangedSlowExpiry();
         VerifyBlockedTerrainCorner();
         VerifyFlingerSearch();
         VerifyNpcHealth();

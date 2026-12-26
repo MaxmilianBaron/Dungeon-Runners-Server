@@ -17,6 +17,7 @@ namespace DungeonRunners.Gameplay
         {
             public string ZoneName;
             public uint LayoutSeed;
+            internal int LayoutRandomCalls;
             public uint RoomSeed;
             public byte GeneratorLevel = 1;
             public IReadOnlyList<string> QuestTypes = Array.Empty<string>();
@@ -88,6 +89,7 @@ namespace DungeonRunners.Gameplay
             public ZoneWaypointData FindWaypoint(string name) =>
                 Waypoints.Find(point => string.Equals(point.name, name, StringComparison.OrdinalIgnoreCase));
             public readonly List<ZoneCheckpointData> Checkpoints = new();
+            internal readonly List<(int X, int Y, int Radius)> PlacedUnits = new();
             internal readonly List<(int X, int Y, int Radius)> ReservedSpaces = new();
             internal readonly List<(int X, int Y, int HalfX, int HalfY)> EncounterRegions = new();
             public List<DungeonSpawnData> Spawns = new();
@@ -1141,6 +1143,7 @@ namespace DungeonRunners.Gameplay
             snapshot.RoomNodes = new List<MazeGenerator.PlacedRoomNode>(maze.PlacedRoomNodes);
             ResolveSnapshotAnchors(snapshot, level, mazePathMap, cells);
             PopulateAuthoredSpawns(snapshot, level, rng);
+            snapshot.LayoutRandomCalls = rng.CallsSinceReseed;
             snapshot.PathMap = PathMapBuilder.ApplyGeneratedLootBlockers(mazePathMap, snapshot.WorldEntities);
             int totalRegular = snapshot.Spawns.Count;
             int totalLeaders = snapshot.EncounterObjects.Count;

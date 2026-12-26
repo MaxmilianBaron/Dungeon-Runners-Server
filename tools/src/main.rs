@@ -52,11 +52,12 @@ fn execute() -> Result<()> {
             regression(&["--catalog", "DungeonRunnersServer"])
         }
         "package" => package::publish(),
+        "worlds" => regression(&["--audit-worlds", "DungeonRunnersServer"]),
         "benchmark" => regression(&["--benchmark-dungeons", "DungeonRunnersServer"]),
         _ => Err(USAGE.into()),
     }
 }
-const USAGE: &str = "dr-tools verify | generate | test | package | benchmark | healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID";
+const USAGE: &str = "dr-tools verify | generate | test | package | benchmark | worlds | healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID";
 
 fn regression(args: &[&str]) -> Result<()> {
     run(Command::new("dotnet")

@@ -84,6 +84,9 @@ internal static class HealthWire
         return 0U;
       }
     }
+    public static int DamagePoints(uint amount) {
+      return (int)((((ulong)(amount)) + (255UL)) / (256UL));
+    }
     public static uint Lost(uint before, uint after)
     {
       return HealthWire.AfterDamage(before, after);

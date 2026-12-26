@@ -2063,6 +2063,16 @@ public partial class GameServer
                 CancelUseTargetMoving(conn, "activate-path-retry", false);
         }
 
+        private void UpdateWeaponFacing(RRConnection conn)
+        {
+            if (!conn.UseTargetMovingUsing ||
+                !TryResolveUseTargetMovingTargetFixedReadOnly(conn, out int x, out int y, out _, forWeaponFacing: true))
+                return;
+            conn.UseTargetMovingTargetFixedX = x;
+            conn.UseTargetMovingTargetFixedY = y;
+            UpdateUseTargetActionFacingFromOwnerAck(conn, x, y);
+        }
+
         private void TickUseTargetMoving(uint playerEntityId, uint tickIndex)
         {
             RRConnection conn = FindConnectionByAvatarEntityId(playerEntityId);
@@ -2085,13 +2095,7 @@ public partial class GameServer
                 throw new InvalidOperationException($"missing-combat-player:{playerEntityId}");
             if (conn.UseTargetMovingActionMirrored && !conn.UseTargetMovingActivate && conn.ActiveUseTargetStartedWeaponUse)
             {
-                if (conn.UseTargetMovingUsing
-                    && TryResolveUseTargetMovingTargetFixedReadOnly(conn, out int activeTargetFixedX, out int activeTargetFixedY, out _, forWeaponFacing: true))
-                {
-                    conn.UseTargetMovingTargetFixedX = activeTargetFixedX;
-                    conn.UseTargetMovingTargetFixedY = activeTargetFixedY;
-                    UpdateUseTargetActionFacingFromOwnerAck(conn, activeTargetFixedX, activeTargetFixedY);
-                }
+                UpdateWeaponFacing(conn);
                 return;
             }
             if (!TryResolveUseTargetMovingTargetFixedReadOnly(conn, out int targetFixedX, out int targetFixedY, out string lostReason))

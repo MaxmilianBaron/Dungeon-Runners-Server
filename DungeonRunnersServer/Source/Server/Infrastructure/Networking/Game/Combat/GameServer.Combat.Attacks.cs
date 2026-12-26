@@ -948,6 +948,13 @@ public partial class GameServer
             }
             if (conn.ActiveUseTargetWeaponReleasePending)
             {
+                // UseTarget faces the moving target before querying the weapon on its last frame.
+                // Releasing the slot here removes it before the regular movement update.
+                if (conn.UseTargetMovingActive && conn.UseTargetMovingActionMirrored &&
+                    !conn.UseTargetMovingActivate && !conn.ActiveUseTargetRemoved &&
+                    conn.UseTargetMovingEntityId == conn.ActiveUseTargetId &&
+                    string.Equals(conn.UseTargetMovingInstanceKey, conn.RuntimeInstanceKey, StringComparison.OrdinalIgnoreCase))
+                    UpdateWeaponFacing(conn);
                 bool repeatWeaponUse = Combat.WeaponUseRuntime.Instance.ConsumePlayerWeaponRepeatAtRelease(playerEntityId, conn.ActiveUseTargetId);
                 Combat.Monster repeatTarget = repeatWeaponUse
                     ? CombatRuntime.Instance.GetMonster(conn.ActiveUseTargetId)

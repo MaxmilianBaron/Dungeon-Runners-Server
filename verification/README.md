@@ -18,16 +18,17 @@ Stop the local server and close Build.exe. Run `dr-tools package` from the repos
 
 Set `TLA2TOOLS_JAR` to the TLA+ 1.8.0 JAR. Use Java 21 and Dafny 4.11.0 on PATH or set `DAFNY` to its executable.
 
-- `dr-tools verify` checks the arithmetic, generated C# and all three protocol models.
+- `dr-tools verify` checks the arithmetic, generated C# and all four protocol models.
 - After editing `HealthWire.dfy`, run `dr-tools generate`, review `HealthWire.cs` and rerun `dr-tools verify`.
 
-Dafny verifies fixed-point multiplication, percentage stages, weapon and spell bounds, damage rolls and HP accounting. C# supplies the authored inputs and random draws.
+Dafny verifies fixed-point multiplication, percentage stages, weapon and spell bounds, damage rolls, rounding fractional damage up to whole points and HP accounting. C# supplies the authored inputs and random draws.
 
 | TLC model | Scope |
 |---|---|
 | HealthSync | One pending hit, one respawn and delayed clock samples |
 | MovementSync | Two rooms, three target sessions, four ticks, cancellation and repeated activation |
 | CombatSync | Three pending impacts, two heals, interruption, duplicate delivery and one respawn |
+| FollowClientSync | Four interruptions, session wrap from 255 to 0, stun recovery and delayed input |
 
 The models check bounded event ordering. Live tests cover actual scheduling, transport and client prediction.
 
@@ -40,3 +41,5 @@ Gaps on the server (`Missing`), client (`MissingClient`) or both (`MissingBoth`)
 ## Regression and performance
 
 `test` runs Rust tests and both C# regression suites. `benchmark` reports fixed-seed map medians and allocations. Compare only matching fingerprints. Windows x64 builds with Rust also compare terrain heights, masks, navigation graphs and blocked edges against C# in alternating order. AVX2 enables native mask merging. Use separate output directories for managed-only and native builds.
+
+Run `dr-tools worlds` with a native Windows build to compare every catalog zone on four fixed seeds. The audit checks placements, layout random draws, navigation nodes, edges and gate states. It also checks stored grids independently of generated floors. A cache hit can skip graph construction. Each row lists the kernels used (height = 1, graph = 2, blockers = 4), elapsed time, thread allocations and the shared fingerprint. Repeat the run before comparing timings.

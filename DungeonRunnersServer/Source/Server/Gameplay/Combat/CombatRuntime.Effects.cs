@@ -237,13 +237,13 @@ public partial class CombatRuntime
             int tableIndex = 360 - headingDegrees;
             int rawFixedX = monster.PosFixedX + (int)(((long)UnitMover.ZRotateSinFixed(tableIndex) * stepFixed) >> 8);
             int rawFixedY = monster.PosFixedY + (int)(((long)UnitMover.ZRotateCosFixed(tableIndex) * stepFixed) >> 8);
-            int nextFixedX = rawFixedX;
-            int nextFixedY = rawFixedY;
-            int nextFixedZ = monster.PosFixedZ;
             PathMap pathMap = PathMapCatalog.Instance.GetPathMap(!string.IsNullOrWhiteSpace(monster.InstanceKey) ? monster.InstanceKey : monster.ZoneName);
             if (pathMap == null)
                 throw new InvalidOperationException($"PathMap unavailable for damage reaction entity {monster.EntityId}");
-            bool collided = pathMap.CastGroundRayFixed(monster.PosFixedX, monster.PosFixedY, monster.PosFixedZ, rawFixedX, rawFixedY, out nextFixedX, out nextFixedY, out nextFixedZ);
+            bool collided = pathMap.CastGroundRayFixed(monster.PosFixedX, monster.PosFixedY, monster.PosFixedZ,
+                rawFixedX, rawFixedY, out int nextFixedX, out int nextFixedY, out int rayZ);
+            // The ray reports the cell height. The mover lands on the slope at the clipped point.
+            int nextFixedZ = pathMap.TryGetHeightAtFixed(nextFixedX, nextFixedY, out int groundZ) ? groundZ : rayZ;
             if (collided)
                 Debug.LogError($"[DAMAGE-REACTION-COLLISION] target={monster.Name}#{monster.EntityId} tick={_combatTick} start=({monster.PosFixedX},{monster.PosFixedY},{monster.PosFixedZ}) raw=({rawFixedX},{rawFixedY}) resolved=({nextFixedX},{nextFixedY},{nextFixedZ}) sourceFunction=KnockDown::UpdateKnockDown@0x0052A6B0->PathMap::CastGroundRay@0x004C60A0");
             monster.PosFixedX = nextFixedX;

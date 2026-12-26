@@ -497,12 +497,14 @@ public partial class GameServer
                 if (effect.Family == "SpellAOEEffect") break;
                 if (effect.Family != "SpellSnapToGroundEffect" || effect.ChanceF32 < 100 << 8) continue;
 
+                if (!string.IsNullOrEmpty(conn?.CurrentZoneName))
+                {
+                    // A failed terrain query leaves the source offset intact, even on a self cast.
+                    return WorldCollision.Instance.TryGetTerrainHeightFixed(conn.CurrentZoneName,
+                        ResolveConnectionInstanceKey(conn), x, y, z, out int terrainZ, out _) ? terrainZ : z;
+                }
+                // Outside a loaded zone the mover is the only ground reference.
                 ResolveSpellActorPoint(conn, out int actorX, out int actorY, out int actorZ);
-                if (conn != null && !string.IsNullOrEmpty(conn.CurrentZoneName) &&
-                    WorldCollision.Instance.TryGetTerrainHeightFixed(conn.CurrentZoneName,
-                        ResolveConnectionInstanceKey(conn), x, y, z, out int terrainZ, out _))
-                    return terrainZ;
-                // For a centered self cast the mover also provides the height at the caster's feet.
                 return conn != null && x == actorX && y == actorY ? actorZ : z;
             }
             return z;
@@ -1438,20 +1440,26 @@ public partial class GameServer
 
         private void SendHeroAddExperienceUpdateF32(RRConnection conn, uint experienceF32, uint sourceLevel)
         {
-            uint avatarId = conn?.Avatar != null ? (uint)Math.Max(0, conn.Avatar.Id) : 0u;
-            if (avatarId == 0) return;
-            var writer = new LEWriter();
-            writer.WriteByte(0x07);
-            writer.WriteByte(0x03);
-            writer.WriteUInt16((ushort)avatarId);
-            writer.WriteByte(0x0F);
-            writer.WriteUInt32(experienceF32);
-            writer.WriteByte((byte)sourceLevel);
-            WritePlayerEntitySynch(conn, writer);
-            writer.WriteByte(0x06);
-
-            QueueClientEntityStream(conn, writer.ToArray());
-            Debug.LogError($"[XP-PACKET] Queued 0x03 in client entity stream: experienceF32={experienceF32} sourceLevel={sourceLevel}");
+            if (conn?.Avatar == null || conn.Avatar.Id is <= 0 or > ushort.MaxValue || conn.PortalClientEntityEpochClosing)
+                return;
+            ushort avatar = (ushort)conn.Avatar.Id;
+            string instance = conn.RuntimeInstanceKey;
+            // The grant is fixed at admission. Its HP suffix belongs to the outbound writer tick.
+            conn.MessageQueue.EnqueueDeferred(() =>
+            {
+                if (!conn.IsConnected || conn.PortalClientEntityEpochClosing || conn.Avatar?.Id != avatar ||
+                    !string.Equals(conn.RuntimeInstanceKey, instance, StringComparison.OrdinalIgnoreCase))
+                    return Array.Empty<byte>();
+                var writer = new LEWriter();
+                writer.WriteByte(0x03);
+                writer.WriteUInt16(avatar);
+                writer.WriteByte(0x0F);
+                writer.WriteUInt32(experienceF32);
+                writer.WriteByte((byte)sourceLevel);
+                if (!TryWritePlayerEntitySynch(conn, writer, EntitySynchInfoContext.PlayerActionResponse, "HeroExperience"))
+                    return Array.Empty<byte>();
+                return writer.ToArray();
+            });
         }
 
         public void SendAdminXPUpdate(RRConnection conn, uint baseXP, uint sourceLevel)

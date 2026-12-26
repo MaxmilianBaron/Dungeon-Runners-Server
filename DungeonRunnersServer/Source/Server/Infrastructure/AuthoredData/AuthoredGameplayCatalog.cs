@@ -1048,8 +1048,7 @@ public static class AuthoredGameplayCatalog
                 }
                 if (InheritanceContains(placement, "checkpointentity"))
                 {
-                    GCNode description = Effective(placement).GetDescription("CheckpointEntityDesc") ?? Effective(placement);
-                    string checkpointGcType = RequireString(description, "Checkpoint", placement.CanonicalPath);
+                    string checkpointGcType = CheckpointType(placement);
                     var zoneCheckpoint = new ZoneCheckpointData
                     {
                         id = ++checkpointId,
@@ -1513,6 +1512,13 @@ public static class AuthoredGameplayCatalog
         string packetPath = GCObject.GetPacketGCClassFor(path);
         if (!string.Equals(packetPath, path, StringComparison.OrdinalIgnoreCase) && !database.ContainsKey(packetPath))
             database.Add(packetPath, value);
+    }
+
+    internal static string CheckpointType(GCNode placement)
+    {
+        var resolved = Effective(placement);
+        var description = resolved.GetDescription("CheckpointEntityDesc") ?? resolved;
+        return RequireString(description, "Checkpoint", placement.CanonicalPath);
     }
 
     private static GCNode Effective(GCNode node)

@@ -711,13 +711,8 @@ namespace DungeonRunners.Combat
 
         private static void RestoreSoloWander(Monster unit)
         {
-            // The snapshot resumes Wander, but a stale combat state would freeze
-            // its timer on the server while the returning client advances it.
-            if (unit.Behavior.CurrentAction != Behavior.MonsterBehavior2.ActionSlot.Wander
-                || unit.AttackPending || unit.BehaviorAssistSourceEntityId != 0 || unit.AlertSourceEntityId != 0)
-                return;
-            unit.State = MonsterState.Idle;
-            WanderSimulator.Instance.RestoreSoloDestination(unit);
+            if (ResumeIdleWander(unit))
+                WanderSimulator.Instance.RestoreSoloDestination(unit);
         }
 
         public List<uint> GetEntityOrderSnapshot()

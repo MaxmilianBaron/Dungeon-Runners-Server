@@ -1367,7 +1367,7 @@ namespace DungeonRunners.Combat
                         damageWire = damageResult.DamageWire;
                         uint totalDamageWire = damageResult.TotalDamageWire != 0 ? damageResult.TotalDamageWire : damageWire;
                         int addCount = damageResult.DamageAdds != null ? damageResult.DamageAdds.Count : 0;
-                        actualDamage = (int)((totalDamageWire + 255) / 256);
+                        actualDamage = HealthWire.DamagePoints(totalDamageWire);
                         uint playerEntityId = cycle.Connection?.Avatar != null ? (uint)cycle.Connection.Avatar.Id : 0u;
 
                         int clientHitTick = IsRangedCycle(cycle)
@@ -1384,7 +1384,7 @@ namespace DungeonRunners.Combat
                             CombatRuntime.Instance.NotifyMonsterDamagedByPlayer(cycle.Monster, playerEntityId, "damage");
                         }
                         cycle.ImpactSoundRaw = impactSoundRaw;
-                        appliedDamage = (int)((oldHPWire > newHPWire ? oldHPWire - newHPWire : 0) + 255) / 256;
+                        appliedDamage = HealthWire.DamagePoints(HealthWire.Lost(oldHPWire, newHPWire));
 
                         Debug.LogError($"[CLIENT-DAMAGE-CONTRACT] source=WeaponUseState swing={cycle.SwingCount} target={cycle.Monster.Name}#{cycle.Monster.EntityId} damageLevel={levelDamageBonus} weaponClassId={damageInput.WeaponClassId} damageTypeId={damageInput.DamageTypeId} bonus={damageBonus} mod={damageMod} rangeWire=[{minDmg},{maxDmg}] rawRoll=0x{damageRaw:X8} preQueryWire={damageWire} addCount={addCount} totalRawWire={totalDamageWire} hp={oldHPWire}->{newHPWire}/{cycle.Monster.MaxHPWire} result={(isCritical ? "CRIT" : "HIT")} rngAfter={rng.CallsSinceReseed}");
                         Debug.LogError($"[WEAPON-USE] {connKey} {(isCritical ? "CRIT" : "HIT")}: {actualDamage} dmgWire={damageWire} totalWire={totalDamageWire} addCount={addCount} applied={applied} appliedDamage={appliedDamage} on {cycle.Monster.Name} HP={oldHPWire}->{newHPWire} proc=0x{damageProcRaw:X8} impact=0x{impactSoundRaw:X8} effect=0x{effectRaw:X8} rngPos={rng.CallsSinceReseed} [swing #{cycle.SwingCount}]");
@@ -2159,7 +2159,7 @@ namespace DungeonRunners.Combat
                 damageWire = damageResult.DamageWire;
                 uint totalDamageWire = damageResult.TotalDamageWire != 0 ? damageResult.TotalDamageWire : damageWire;
                 int addCount = damageResult.DamageAdds != null ? damageResult.DamageAdds.Count : 0;
-                actualDamage = (int)((totalDamageWire + 255) / 256);
+                actualDamage = HealthWire.DamagePoints(totalDamageWire);
                 uint playerEntityId = pending.Connection?.Avatar != null ? (uint)pending.Connection.Avatar.Id : 0u;
 
                 uint dueTick = pending.DueTick > 0 ? (uint)pending.DueTick : 0u;
@@ -2180,7 +2180,7 @@ namespace DungeonRunners.Combat
                     damagePositionFixedY: pending.DamagePositionFixedY);
                 if (applied)
                     CombatRuntime.Instance.NotifyMonsterDamagedByPlayer(pending.Monster, playerEntityId, "projectile-damage");
-                appliedDamage = (int)((oldHPWire > newHPWire ? oldHPWire - newHPWire : 0) + 255) / 256;
+                appliedDamage = HealthWire.DamagePoints(HealthWire.Lost(oldHPWire, newHPWire));
 
                 Debug.LogError($"[CLIENT-DAMAGE-CONTRACT] source=RangedProjectile swing={pending.Swing} target={pending.Monster.Name}#{pending.Monster.EntityId} damageLevel={levelDamageBonus} weaponClassId={damageInput.WeaponClassId} damageTypeId={damageInput.DamageTypeId} bonus={damageBonus} mod={damageMod} rangeWire=[{minDmg},{maxDmg}] rawRoll=0x{damageRaw:X8} preQueryWire={damageWire} addCount={addCount} totalRawWire={totalDamageWire} hp={oldHPWire}->{newHPWire}/{pending.Monster.MaxHPWire} result={(isCritical ? "CRIT" : "HIT")} rngAfter={rng.CallsSinceReseed}");
                 Debug.LogError($"[RANGED-PROJECTILE] {pending.ConnKey} {(isCritical ? "CRIT" : "HIT")}: {actualDamage} dmgWire={damageWire} totalWire={totalDamageWire} addCount={addCount} applied={applied} appliedDamage={appliedDamage} requested={pending.RequestedTargetId} target={pending.Monster.Name}#{pending.Monster.EntityId} HP={oldHPWire}->{newHPWire} impact=0x{impactSoundRaw:X8} effect=0x{effectRaw:X8} rngPos={rng.CallsSinceReseed} swing={pending.Swing} hitDistF32={pending.HitDistanceF32} flightTicks={pending.FlightTicks} dueTick={pending.DueTick} delayTicks={Math.Max(0, pending.DueTick - pending.FireTick)} worldBlocked={pending.WorldBlocked}");

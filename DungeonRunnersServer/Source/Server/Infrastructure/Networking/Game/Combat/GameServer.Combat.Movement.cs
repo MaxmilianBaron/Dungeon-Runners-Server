@@ -90,7 +90,8 @@ namespace DungeonRunners.Networking
         {
             if (!conn.Knockback.TryStartStun()) return;
 
-            InterruptPlayerAction(conn, tick, "Stun::start");
+            // Stun suspends input in place. The owner resumes the same FollowClient session.
+            InterruptPlayerSkills(conn, tick, "Stun::start", TargetActionEnd.Stunned);
         }
 
         private void OnPlayerFearResolved(CombatPlayer player, int ticks, bool avoidCorners, bool giveBravery)
@@ -104,7 +105,13 @@ namespace DungeonRunners.Networking
                 player.PlayerState.GetActiveAttributeModifierValue("FEAR_RESIST"), ticks, avoidCorners, giveBravery, ref heading))
                 return;
             conn.LivePlayerHeadingFixed = conn.PlayerHeadingFixed = heading;
-            InterruptPlayerAction(conn, _combatTick, "Flee::initState");
+            const string source = "Flee::initState";
+            InterruptPlayerSkills(conn, _combatTick, source, TargetActionEnd.Stunned);
+
+            ResolveAuthoritativePlayerPositionFixed(conn, out int x, out int y, out int z);
+            StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed, source);
+            conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
+            conn.UnitFollowClientMovingThisFrame = false;
         }
 
         private void InterruptPlayerSkills(RRConnection conn, uint tick, string source, TargetActionEnd end)
@@ -122,16 +129,6 @@ namespace DungeonRunners.Networking
                 InterruptPendingSpell(conn, tick, conn.UsePositionSpellSequence);
                 StopPlayerUsePositionAction(conn, tick, true, source);
             }
-        }
-
-        private void InterruptPlayerAction(RRConnection conn, uint tick, string source)
-        {
-            InterruptPlayerSkills(conn, tick, source, TargetActionEnd.Stunned);
-
-            ResolveAuthoritativePlayerPositionFixed(conn, out int x, out int y, out int z);
-            StopFollowingClientAtCurrentPosition(conn, x, y, z, conn.PlayerHeadingFixed, source);
-            conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
-            conn.UnitFollowClientMovingThisFrame = false;
         }
 
         internal void BeginProjectileKnockbacks()

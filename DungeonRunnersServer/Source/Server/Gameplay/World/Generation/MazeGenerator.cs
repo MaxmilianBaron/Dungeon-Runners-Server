@@ -220,24 +220,19 @@ namespace DungeonRunners.Gameplay
                         emptyRemaining--;
                 }
             }
-            if (emptyRemaining < 0)
-                emptyRemaining = 0;
-
-            var current = GetRandomEmptyCell();
-            bool hasCurrent = current.HasValue;
+            (int x, int y)? current = null;
             bool useCorridorFallback = false;
             byte lastDir = 0;
             int straightStreak = 0;
 
             while (emptyRemaining > 0)
             {
-                if (!hasCurrent)
+                if (!current.HasValue)
                 {
                     current = useCorridorFallback ? GetRandomCorridorCell() : GetRandomEmptyCell();
                     useCorridorFallback = false;
                     if (!current.HasValue)
                         break;
-                    hasCurrent = true;
                 }
 
                 int x = current.Value.x;
@@ -276,7 +271,6 @@ namespace DungeonRunners.Gameplay
                         SetDir(x, y, chosenDir);
                         SetDir(next.x, next.y, OppositeDir(chosenDir));
                         current = next;
-                        hasCurrent = true;
                         lastDir = chosenDir;
                         emptyRemaining--;
                         accepted = true;
@@ -290,6 +284,10 @@ namespace DungeonRunners.Gameplay
                     if (!InBounds(neighbor.x, neighbor.y))
                     {
                         blocked |= chosenDir;
+                        // At an edge the candidate stays on the current cell. An uncarved
+                        // starting cell retries the draw before checking the blocked mask.
+                        if (currentBits == 0)
+                            continue;
                     }
                     else if (CellByte(neighbor.x, neighbor.y) == 0)
                     {
@@ -307,7 +305,7 @@ namespace DungeonRunners.Gameplay
                 if (!accepted)
                 {
                     Debug.LogError($"[MAZE-FALLBACK] rawPos={_rng.CallsSinceReseed} cell=({x},{y}) blocked=0x{blocked:X2} lastDirection=0x{lastDir:X2} streak={straightStreak} remaining={emptyRemaining}");
-                    hasCurrent = false;
+                    current = null;
                     useCorridorFallback = true;
                 }
             }

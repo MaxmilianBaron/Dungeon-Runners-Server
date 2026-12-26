@@ -378,7 +378,7 @@ public partial class CombatRuntime
             bool applied = ApplyPlayerDamageToMonsterWire(monster, damageWire, "ApplyDamage", out uint oldHPWire, out uint newHPWire, out bool died, sourceEntityId: attackerId);
             if (!applied)
                 return new DamageResult { Success = false };
-            int appliedDamage = (int)((HealthWire.Lost(oldHPWire, newHPWire) + 255UL) / 256u);
+            int appliedDamage = HealthWire.DamagePoints(HealthWire.Lost(oldHPWire, newHPWire));
 
             return new DamageResult
             {

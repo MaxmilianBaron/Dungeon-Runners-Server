@@ -1642,10 +1642,29 @@ public partial class CombatRuntime
             UpdateMonsterWorldEntityAnimationSnapshot(monster);
         }
 
-        private static void RegisterPendingWander(Monster monster)
+        // A newly admitted idle action owns the mover even if the previous attack
+        // left the runtime in Combat. Leaving it there stops the next wander timer.
+        private static bool ResumeIdleWander(Monster unit)
         {
-            bool promoteWander = monster.Behavior.TryPromotePendingWanderAction();
-            if (promoteWander && ShouldRegisterWander(monster.IdleAction, monster.WanderRangeF32) && !WanderSimulator.Instance.IsRegisteredEntity(monster.EntityId))
+            if (!unit.IsAlive || !unit.Behavior.IsIdleState ||
+                unit.Behavior.CurrentAction != Behavior.MonsterBehavior2.ActionSlot.Wander ||
+                unit.TargetId != 0 || unit.AttackPending || unit.BehaviorAssistSourceEntityId != 0 ||
+                unit.AlertSourceEntityId != 0)
+                return false;
+
+            unit.AggroTriggered = false;
+            unit.AggroSent = false;
+            unit.State = MonsterState.Idle;
+            return true;
+        }
+
+        internal static void RegisterPendingWander(Monster monster)
+        {
+            if (!monster.Behavior.TryPromotePendingWanderAction() ||
+                !ShouldRegisterWander(monster.IdleAction, monster.WanderRangeF32))
+                return;
+            ResumeIdleWander(monster);
+            if (!WanderSimulator.Instance.IsRegisteredEntity(monster.EntityId))
             {
                 bool canWander = !string.IsNullOrWhiteSpace(monster.EncounterGroupKey);
                 Debug.LogError($"[WANDER-LEASH] {monster.Name}#{monster.EntityId} canWander={canWander} encGroup='{monster.EncounterGroupKey}' source=Unit+0x30c-EncounterObject");
