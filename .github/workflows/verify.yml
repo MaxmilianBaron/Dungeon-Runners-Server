@@ -1,0 +1,39 @@
+name: Verify server
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned proof tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/dafny-lang/dafny/releases/download/v4.11.0/dafny-4.11.0-x64-windows-2022.zip -o dafny.zip
+          curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o tla2tools.jar
+          echo "3653f05a111ca21e234709ea7b25ce96083fd6c6f10484256ba54110dbc0654d  dafny.zip" | sha256sum -c -
+          echo "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8  tla2tools.jar" | sha256sum -c -
+          unzip -q dafny.zip
+          echo "DAFNY=$(cygpath -w "$PWD/dafny/Dafny.exe")" >> "$GITHUB_ENV"
+          echo "TLA2TOOLS_JAR=$(cygpath -w "$PWD/tla2tools.jar")" >> "$GITHUB_ENV"
+      - name: Build verification tools
+        run: cargo build --manifest-path tools/Cargo.toml --release --locked
+      - name: Verify managed and native builds, catalogs, proofs and worlds
+        run: tools/target/release/dr-tools.exe check

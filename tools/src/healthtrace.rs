@@ -21,6 +21,9 @@ struct Report {
     server_hp: u32,
     client_hp: u32,
     both: u32,
+    position: u32,
+    first_position: u32,
+    compared_xy: u32,
 }
 
 impl Report {
@@ -28,6 +31,7 @@ impl Report {
         self.compared > 0
             && [
                 self.conflicts,
+                self.position,
                 self.missing,
                 self.missing_client,
                 self.both,
@@ -46,7 +50,7 @@ impl std::fmt::Display for Report {
             concat!(
                 "{{ConflictingClientTicks:{} FirstConflict:{} Compared:{} Missing:{} RNGDifferences:{} ",
                 "HPDifferences:{} MissingClient:{} FirstRNG:{} FirstHP:{} FirstMissingServer:{} ",
-                "FirstMissingClient:{} ServerHP:{} ClientHP:{} MissingBoth:{}}}"
+                "FirstMissingClient:{} ServerHP:{} ClientHP:{} MissingBoth:{} ComparedXY:{} XYDifferences:{} FirstXY:{}}}"
             ),
             self.conflicts,
             self.first_conflict,
@@ -61,7 +65,10 @@ impl std::fmt::Display for Report {
             self.first_client_gap,
             self.server_hp,
             self.client_hp,
-            self.both
+            self.both,
+            self.compared_xy,
+            self.position,
+            self.first_position
         )
     }
 }
@@ -116,10 +123,15 @@ fn rows(
 struct Sample {
     rng: u32,
     hp: u32,
+    xy: Option<(i32, i32)>,
 }
 impl Sample {
-    fn new(pos: u32, hp: u32) -> Self {
-        Self { rng: pos % 624, hp }
+    fn new(pos: u32, hp: u32, xy: Option<(i32, i32)>) -> Self {
+        Self {
+            rng: pos % 624,
+            hp,
+            xy,
+        }
     }
 }
 
@@ -131,6 +143,8 @@ struct Tick {
     conflict: bool,
     hp: bool,
     rng: bool,
+    xy: bool,
+    seen_xy: bool,
 }
 
 impl Tick {
@@ -143,6 +157,19 @@ impl Tick {
             r.conflicts += 1;
         }
         let Some(want) = self.expected else { return };
+        if let (Some(a), Some(b)) = (s.xy, want.xy) {
+            if !self.seen_xy {
+                r.compared_xy += 1;
+                self.seen_xy = true;
+            }
+            if a != b && !self.xy {
+                if r.position == 0 {
+                    r.first_position = self.id;
+                }
+                self.xy = true;
+                r.position += 1;
+            }
+        }
         if !self.rng && s.rng != want.rng {
             self.rng = true;
             if r.rng == 0 {
@@ -162,6 +189,32 @@ impl Tick {
     }
 }
 
+fn server_xy(line: &[u8]) -> Result<Option<(i32, i32)>> {
+    let Some(coord) = line
+        .split(u8::is_ascii_whitespace)
+        .find_map(|s| s.strip_prefix(b"xy="))
+    else {
+        return Ok(None);
+    };
+    let (x, y) = std::str::from_utf8(coord)?
+        .split_once(',')
+        .ok_or("invalid xy")?;
+    Ok(Some((x.parse()?, y.parse()?)))
+}
+fn client_xy(line: &[u8]) -> Result<Option<(i32, i32)>> {
+    let mut parts = line
+        .split(u8::is_ascii_whitespace)
+        .filter(|s| !s.is_empty())
+        .skip(3);
+    match (parts.next(), parts.next()) {
+        (None, None) => Ok(None),
+        (Some(a), Some(b)) => Ok(Some((
+            std::str::from_utf8(a)?.parse()?,
+            std::str::from_utf8(b)?.parse()?,
+        ))),
+        _ => Err("incomplete client xy".into()),
+    }
+}
 fn compare(server: impl BufRead, client: impl BufRead, entity: u32) -> Result<Report> {
     let mut index = HashMap::new();
     rows(server, "server", |line| {
@@ -172,7 +225,10 @@ fn compare(server: impl BufRead, client: impl BufRead, entity: u32) -> Result<Re
         if id == entity {
             // Client samples carry the next tick to execute.
             let next = t.checked_add(1).ok_or("server tick overflow")?;
-            if index.insert(next, Sample::new(pos, hp)).is_some() {
+            if index
+                .insert(next, Sample::new(pos, hp, server_xy(line)?))
+                .is_some()
+            {
                 return Err(format!("duplicate server tick {t}").into());
             }
         }
@@ -189,7 +245,7 @@ fn compare(server: impl BufRead, client: impl BufRead, entity: u32) -> Result<Re
         if id == 0 || id < tick.id {
             return Err(format!("invalid client tick {id}").into());
         }
-        let s = Sample::new(pos, hp);
+        let s = Sample::new(pos, hp, client_xy(line)?);
         if id != tick.id {
             first = first.min(id);
             tick = Tick {
@@ -231,7 +287,14 @@ pub fn check(server: &str, client: &str, id: &str) -> Result<()> {
     }
     let open = |p: &str| File::open(p).map(BufReader::new);
     let r = compare(open(server)?, open(client)?, entity)?;
-    println!("{r}");
+    let status = if r.hp != 0 || r.rng != 0 || r.position != 0 {
+        "FAIL"
+    } else if r.complete() {
+        "PASS"
+    } else {
+        "INCOMPLETE"
+    };
+    println!("{r} status={status}");
     if !r.complete() {
         return Err("incomplete or divergent trace".into());
     }

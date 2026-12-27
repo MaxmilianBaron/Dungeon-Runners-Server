@@ -68,6 +68,21 @@ internal static class NavigationTests
             string expected = DungeonBenchmark.Fingerprint(reference);
             if (used != native || DungeonBenchmark.Fingerprint(result) != expected)
                 throw new InvalidOperationException($"Cached blockers differ for {zone}, native={used}");
+            reference.RebuildRegions(false);
+            var expectedRegions = reference.Nodes.Select(n => n.ConnectedSpaceId).ToArray();
+            if (result.RebuildRegions(true) != native ||
+                !result.Nodes.Select(n => n.ConnectedSpaceId).SequenceEqual(expectedRegions))
+                throw new InvalidOperationException($"Connected regions differ for {zone}");
+            if (benchmark && native)
+                Measure("regions", zone, reference, 32, mode =>
+                {
+                    if (result.RebuildRegions(mode) != mode) throw new InvalidOperationException("Unexpected region backend");
+                    return result;
+                }, actual =>
+                {
+                    if (!actual.Nodes.Select(n => n.ConnectedSpaceId).SequenceEqual(expectedRegions))
+                        throw new InvalidOperationException($"Region labels changed for {zone}");
+                });
             if (benchmark && native)
                 Measure("cached", zone, reference, 32, mode =>
                 {
@@ -216,7 +231,7 @@ internal static class NavigationTests
         {
             var t=times[mode]; t.Sort(); bytes[mode].Sort();
             string backend = mode==0 ? "managed" : "rust";
-            Console.WriteLine(FormattableString.Invariant($"{operation} {zone} nodes={reference.NodeCount} {backend} n={samples} median_ms={(t[samples / 2 - 1] + t[samples / 2]) / 2:F3} min_ms={t[0]:F3} max_ms={t[^1]:F3} bytes={bytes[mode][samples / 2]}"));
+            Console.WriteLine(FormattableString.Invariant($"{operation} {zone} nodes={reference.NodeCount} {backend} n={samples} median_ms={(t[samples / 2 - 1] + t[samples / 2]) / 2:F3} p95_ms={t[(int)Math.Ceiling(samples * .95)-1]:F3} p99_ms={t[(int)Math.Ceiling(samples * .99)-1]:F3} min_ms={t[0]:F3} max_ms={t[^1]:F3} bytes={bytes[mode][samples / 2]}"));
         }
     }
 }

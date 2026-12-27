@@ -57,6 +57,16 @@ internal static class HealthWire
         return _2_rounded;
       }
     }
+    public static int EffectBudget(uint duration, uint frequency, bool immediate)
+    {
+      if ((duration) == (0U)) {
+        return 2147483647;
+      } else {
+        uint _0_p = (((frequency) == (0U)) ? (1U) : (frequency));
+        uint _1_count = ((duration) - (1U)) / (_0_p);
+        return ((int)(_1_count)) + (((immediate) ? (1) : (0)));
+      }
+    }
     public static uint WholeHP(int @value) {
       if ((@value) < (256)) {
         return 1U;

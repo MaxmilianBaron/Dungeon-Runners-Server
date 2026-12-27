@@ -91,6 +91,7 @@ namespace DungeonRunners.Networking
             while (combatTicks < MAX_COMBAT_CATCH_UP_TICKS
                 && _pendingSimulationMilliseconds >= SIMULATION_TICK_INTERVAL_MILLISECONDS)
             {
+                long profileStart = TickTiming.Start();
                 if (!AdvanceSimulationClock(out uint tickIndex))
                     break;
                 bool clientEntityUpdatePhase = AdvanceClientEntityUpdatePhase();
@@ -130,6 +131,7 @@ namespace DungeonRunners.Networking
                 CombatRuntime.Instance.MarkEntityUpdateCompleted(tickIndex, "GameServer.Update");
                 using (SimulationParityLedger.EnterOperationPhase("path-requests"))
                     CombatRuntime.Instance.UpdateMoveToPointPathRequests(tickIndex);
+                TickTiming.End(profileStart, tickIndex);
                 lastTickIndex = tickIndex;
                 combatTicks++;
             }

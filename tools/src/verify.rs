@@ -27,7 +27,7 @@ fn kernel(source: &str) -> Result<String> {
 }
 
 fn verify_in(dir: &std::path::Path, update: bool) -> Result<()> {
-    let dafny = env::var_os("DAFNY").unwrap_or_else(|| "dafny".into());
+    let dafny = crate::runtime::exe("dafny");
     let jar = std::path::absolute(env::var_os("TLA2TOOLS_JAR").ok_or("Set TLA2TOOLS_JAR")?)?;
     let version = Command::new(&dafny).arg("--version").output()?;
     if !version.status.success()
@@ -52,12 +52,21 @@ fn verify_in(dir: &std::path::Path, update: bool) -> Result<()> {
         "MovementSync",
         "CombatSync",
         "FollowClientSync",
+        "ProjectileSync",
+        "EffectLifecycle",
+        "MonsterAggro",
+        "DungeonInstance",
+        "ChestOwnership",
+        "QuestProgress",
+        "InventoryTransaction",
+        "PartyReplication",
     ] {
+        println!("Checking {model}");
         for ext in ["tla", "cfg"] {
             let name = format!("{model}.{ext}");
             fs::copy(PathBuf::from("verification").join(&name), dir.join(&name))?;
         }
-        run(Command::new("java")
+        run(Command::new(crate::runtime::exe("java"))
             .current_dir(dir)
             .args(["-XX:+UseParallelGC", "-Xmx512m", "-cp"])
             .arg(&jar)

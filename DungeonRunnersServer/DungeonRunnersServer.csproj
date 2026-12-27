@@ -10,7 +10,7 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <WarningsAsErrors>$(WarningsAsErrors);DR0001;DR0002;DR0003;DR0004;DR0005;DR0006;DR0007</WarningsAsErrors>
     <NoWarn>$(NoWarn);CS0168;CS0219;CS0414;CS0649;CS0162;CS1998;CS4014</NoWarn>
     <Deterministic>true</Deterministic>
     <InvariantGlobalization>true</InvariantGlobalization>
@@ -67,7 +67,7 @@
   </ItemGroup>
 
   <Target Name="BuildTerrain" BeforeTargets="PrepareForBuild" Condition="'$(UseRustTerrain)' == 'true'"
-          Inputs="Native\terrain.rs;Native\navigation.rs;Native\blockers.rs;$(MSBuildProjectFullPath)" Outputs="$(TerrainOutput)">
+          Inputs="Native\terrain.rs;Native\navigation.rs;Native\blockers.rs;Native\regions.rs;$(MSBuildProjectFullPath)" Outputs="$(TerrainOutput)">
     <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(TerrainOutput)'))" />
     <Exec Command="&quot;$(TerrainCompiler)&quot; --edition=2024 -C opt-level=3 -C panic=abort -C overflow-checks=off -C strip=symbols --crate-type cdylib Native\terrain.rs -o &quot;$(TerrainOutput)&quot;" />
   </Target>

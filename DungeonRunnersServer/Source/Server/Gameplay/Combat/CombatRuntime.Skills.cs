@@ -425,15 +425,8 @@ namespace DungeonRunners.Combat
             return (ushort)ticks;
         }
 
-        private static int ComputeEffectModApplyTickBudget(ushort durationTicks, ushort frequencyTicks)
-        {
-            int period = Math.Max(1, (int)frequencyTicks);
-            if (durationTicks == 0)
-                return int.MaxValue;
-            if (durationTicks <= period)
-                return 0;
-            return (durationTicks - 1) / period;
-        }
+        private static int ComputeEffectModApplyTickBudget(ushort durationTicks, ushort frequencyTicks) =>
+            HealthWire.EffectBudget(durationTicks, frequencyTicks, false);
 
         private IEnumerable<Monster> SelectMonsters(Monster onlyMonster)
         {

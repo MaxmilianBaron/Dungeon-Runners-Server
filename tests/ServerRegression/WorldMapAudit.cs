@@ -9,13 +9,17 @@ using Snapshot = DungeonRunners.Gameplay.DungeonMazeSpawner.ProceduralDungeonSna
 
 internal static class WorldMapAudit
 {
-    private static readonly uint[] Seeds = [0xB8C82FBB, 0x13AC363D, 0xAD12551A, 0x3FE91CA1];
+    private static readonly uint[] DefaultSeeds = [0xB8C82FBB, 0x13AC363D, 0xAD12551A, 0x3FE91CA1];
     private enum Source { Generated, Static, Cache }
 
     private readonly record struct Sample(Snapshot Snapshot, NavigationKernels Used, double Milliseconds, long Bytes);
 
     internal static void Run()
     {
+        var seeds = Environment.GetEnvironmentVariable("DR_WORLD_SEEDS") is { Length: > 0 } ids
+            ? ids.Split(',').Select(s => Convert.ToUInt32(s, 16)).Distinct().ToArray() : DefaultSeeds;
+        string filter = Environment.GetEnvironmentVariable("DR_WORLD_ZONE");
+        bool boundaries = Environment.GetEnvironmentVariable("DR_WORLD_BOUNDARIES") == "1";
         if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "dr_terrain.dll")))
             throw new InvalidOperationException("The world comparison requires a native terrain build.");
         using var db = GameDatabase.GetConnection();
@@ -30,20 +34,32 @@ internal static class WorldMapAudit
 
         int compared = 0, failures = 0;
         var used = NavigationKernels.None;
+        if (!string.IsNullOrEmpty(filter) && !zones.Contains(filter))
+            throw new InvalidDataException($"Unknown zone {filter}");
         foreach (var zone in zones.Order(StringComparer.Ordinal))
         {
+            if (!string.IsNullOrEmpty(filter) && zone != filter) continue;
             bool generated = DungeonMazeSpawner.IsProceduralZone(zone);
             bool cache = cached.TryGetValue(zone, out var key);
             byte level = DungeonScaling.Resolve(zone, 15)?.Level ?? 15;
             var kind = generated ? Source.Generated : cache ? Source.Cache : Source.Static;
             // Procedural maps may also have an independent, precomputed grid.
             if (generated && cache) Compare(Source.Cache, 0);
-            for (int i = 0; i < Seeds.Length; i++) Compare(kind, i);
+            for (int i = 0; i < seeds.Length; i++) Compare(kind, i);
+            if (boundaries)
+            {
+                var visited = new HashSet<byte> { level };
+                foreach (byte input in new byte[] { 1, 100 })
+                {
+                    level = DungeonScaling.Resolve(zone, input)?.Level ?? input;
+                    if (visited.Add(level)) Compare(kind, 0);
+                }
+            }
 
             void Compare(Source source, int index)
             {
-                uint seed = Seeds[index];
-                string id = $"{zone} source={source} seed={seed:X8}";
+                uint seed = seeds[index];
+                string id = $"{zone} source={source} seed={seed:X8} level={level}";
                 try
                 {
                     if (AuthoredWorldLayout.FindWorld(zone) == null)
@@ -69,7 +85,7 @@ internal static class WorldMapAudit
                     used |= rust.Used;
                     compared++;
                     Console.WriteLine(FormattableString.Invariant(
-                        $"WORLD {id} level={level} nodes={layout.PathMap.NodeCount} draws={layout.LayoutRandomCalls} spawns={layout.Spawns.Count} kernels={(int)rust.Used} managed_ms={managed.Milliseconds:F3} rust_ms={rust.Milliseconds:F3} managed_bytes={managed.Bytes} rust_bytes={rust.Bytes} sha256={expected}"));
+                        $"WORLD {id} nodes={layout.PathMap.NodeCount} draws={layout.LayoutRandomCalls} spawns={layout.Spawns.Count} kernels={(int)rust.Used} managed_ms={managed.Milliseconds:F3} rust_ms={rust.Milliseconds:F3} managed_bytes={managed.Bytes} rust_bytes={rust.Bytes} sha256={expected}"));
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -78,8 +94,8 @@ internal static class WorldMapAudit
                 }
             }
         }
-        Console.WriteLine($"Worlds zones={zones.Count} cache={cached.Count} seeds={Seeds.Length} compared={compared} failed={failures} kernels={used}");
-        if (failures != 0 || used != (NavigationKernels.Heights | NavigationKernels.Graph | NavigationKernels.Blockers))
+        Console.WriteLine($"Worlds zones={(string.IsNullOrEmpty(filter) ? zones.Count : 1)} cache={cached.Count} seeds={seeds.Length} compared={compared} failed={failures} kernels={used}");
+        if (failures != 0 || compared == 0 || (string.IsNullOrEmpty(filter) && used != (NavigationKernels.Heights | NavigationKernels.Graph | NavigationKernels.Blockers)))
             throw new InvalidOperationException("Incomplete world comparison");
     }
 

@@ -79,6 +79,7 @@ namespace DungeonRunners.DeterminismAnalyzers
             "/Source/Server/Simulation/Movement/",
             "/Source/Server/Infrastructure/Networking/Game/",
             "/Source/Server/Infrastructure/Networking/Replication/",
+            "/Source/Server/Gameplay/World/Encounters/",
             "/Source/Server/Gameplay/World/Generation/",
             "/Source/Server/Gameplay/World/Navigation/",
         };
@@ -314,7 +315,7 @@ namespace DungeonRunners.DeterminismAnalyzers
             title,
             message,
             "Determinism",
-            DiagnosticSeverity.Warning,
+            DiagnosticSeverity.Error,
             isEnabledByDefault: true,
             description: "Dungeon Runners validated/shared simulation must reproduce the native integer operation, update order, and RNG draw order exactly.");
 

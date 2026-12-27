@@ -64,4 +64,45 @@ public partial class PathMap
             ArrayPool<ushort>.Shared.Return(grid);
         }
     }
+
+    [DllImport("dr_terrain", EntryPoint = "dr_regions_v1", ExactSpelling = true,
+        CallingConvention = CallingConvention.Cdecl)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.SafeDirectories)]
+    private static extern unsafe int LabelRegions(int* grid, int count, int width, int* queue, int capacity);
+    private static volatile bool regionsUnavailable;
+
+    private unsafe bool TryLabelRegions()
+    {
+        if (regionsUnavailable || NodeCount == 0) return false;
+        int w = GridWidth + 2, h = GridHeight + 2;
+        long cells = (long)w * h;
+        if (w < 3 || h < 3 || cells > Math.Min(Array.MaxLength, 32L * NodeCount)) return false;
+        var (x, y) = WorldToGridFixed(MinWorldFixedX, MinWorldFixedY);
+        var grid = ArrayPool<int>.Shared.Rent((int)cells);
+        var queue = ArrayPool<int>.Shared.Rent(NodeCount);
+        try
+        {
+            Array.Clear(grid, 0, (int)cells);
+            int Index(PathNode n) => (n.GridY - y + 1) * w + n.GridX - x + 1;
+            foreach (var (_, n) in _nodeGrid)
+            {
+                if ((uint)(n.GridX - x) >= w - 2 || (uint)(n.GridY - y) >= h - 2) return false;
+                if (n.IsWalkable) grid[Index(n)] = -1 - n.ConnectionFlags;
+            }
+            fixed (int* g = grid, q = queue)
+                if (LabelRegions(g, (int)cells, w, q, NodeCount) != 1) return false;
+            foreach (var (_, n) in _nodeGrid) n.ConnectedSpaceId = grid[Index(n)] - 1;
+            return true;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            regionsUnavailable = true;
+            return false;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(queue);
+            ArrayPool<int>.Shared.Return(grid);
+        }
+    }
 }

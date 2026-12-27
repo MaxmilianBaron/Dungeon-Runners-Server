@@ -665,6 +665,13 @@ namespace DungeonRunners.Core
                 return;
             }
 
+            RebuildRegions(NavigationBuildScope.AllowNative);
+            _connectedSpacesDirty = false;
+        }
+
+        internal bool RebuildRegions(bool native)
+        {
+            if (native && TryLabelRegions()) return true;
             var nodes = new List<PathNode>(_nodeGrid.Values);
             nodes.Sort((a, b) =>
             {
@@ -706,7 +713,7 @@ namespace DungeonRunners.Core
                 nextSpaceId++;
             }
 
-            _connectedSpacesDirty = false;
+            return false;
         }
 
         private int ResolveNativeSpaceId(byte spaceId)

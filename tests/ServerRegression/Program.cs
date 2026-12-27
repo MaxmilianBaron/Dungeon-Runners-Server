@@ -10,6 +10,10 @@ using DungeonRunners.Networking;
 using DungeonRunners.Networking.EntitySynchInfo;
 using DungeonRunners.Runtime;
 
+if (bool.TryParse(Environment.GetEnvironmentVariable("DR_EXPECT_NATIVE"), out bool expectedNative)
+    && File.Exists(Path.Combine(AppContext.BaseDirectory, "dr_terrain.dll")) != expectedNative)
+    throw new InvalidOperationException("Unexpected navigation backend in regression output");
+
 if (args is ["--monster-catalog", var dataRoot])
 {
     CatalogFixture.Run(dataRoot, () => MonsterCatalog.Write(Console.Out));

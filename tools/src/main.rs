@@ -1,5 +1,8 @@
+mod audit;
 mod healthtrace;
 mod package;
+mod replay;
+mod runtime;
 #[cfg(test)]
 #[path = "../../DungeonRunnersServer/Native/terrain.rs"]
 mod terrain;
@@ -28,9 +31,52 @@ fn execute() -> Result<()> {
     {
         return healthtrace::check(server, client, id);
     }
+    if let [cmd, manifest] = args.as_slice()
+        && cmd == "replay"
+    {
+        return replay::run(manifest);
+    }
+    match args.as_slice() {
+        [cmd, path] if cmd == "profile" => return audit::profile(path),
+        [cmd, path] if cmd == "coverage" => return audit::coverage(Some(path)),
+        [cmd, paths @ ..] if cmd == "report" && !paths.is_empty() => return audit::report(paths),
+        [cmd, zone, seed] if cmd == "fuzz" => {
+            let mut state = u32::from_str_radix(seed.trim_start_matches("0x"), 16)?;
+            if state == 0 {
+                return Err("Seed must be nonzero".into());
+            }
+            let seeds = (0..16)
+                .map(|_| {
+                    let v = state;
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    format!("{v:08X}")
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            return run(runtime::regression_command(
+                &["--audit-worlds", "DungeonRunnersServer"],
+                Some(true),
+            )
+            .env("DR_WORLD_SEEDS", seeds)
+            .env("DR_WORLD_ZONE", zone)
+            .env("DR_WORLD_BOUNDARIES", "1"));
+        }
+        _ => {}
+    }
     let [cmd] = args.as_slice() else {
         return Err(USAGE.into());
     };
+    if cmd == "--version" {
+        println!(
+            "dr-tools {} {} {}",
+            env!("CARGO_PKG_VERSION"),
+            env!("DR_TARGET"),
+            env!("DR_SOURCE")
+        );
+        return Ok(());
+    }
     if cmd == "--help" {
         println!("{USAGE}");
         return Ok(());
@@ -40,37 +86,33 @@ fn execute() -> Result<()> {
     }
     match cmd.as_str() {
         "generate" | "verify" => verify::proofs(cmd == "generate"),
-        "test" => {
-            run(Command::new("cargo").args([
-                "test",
-                "--release",
-                "--locked",
-                "--manifest-path",
-                "tools/Cargo.toml",
-            ]))?;
-            regression(&[])?;
-            regression(&["--catalog", "DungeonRunnersServer"])
+        "architecture" => audit::architecture(),
+        "coverage" => audit::coverage(None),
+        "doctor" => runtime::doctor(),
+        "test" => runtime::test(false),
+        "matrix" => runtime::test(true),
+        "clean" => runtime::clean(),
+        "check" => {
+            runtime::doctor()?;
+            audit::architecture()?;
+            runtime::test(true)?;
+            audit::coverage(None)?;
+            verify::proofs(false)?;
+            run(runtime::regression_command(
+                &["--audit-worlds", "DungeonRunnersServer"],
+                Some(true),
+            )
+            .env_remove("DR_WORLD_ZONE")
+            .env_remove("DR_WORLD_SEEDS")
+            .env("DR_WORLD_BOUNDARIES", "1"))
         }
         "package" => package::publish(),
-        "worlds" => regression(&["--audit-worlds", "DungeonRunnersServer"]),
-        "benchmark" => regression(&["--benchmark-dungeons", "DungeonRunnersServer"]),
+        "worlds" => runtime::regression(&["--audit-worlds", "DungeonRunnersServer"], None),
+        "benchmark" => runtime::regression(&["--benchmark-dungeons", "DungeonRunnersServer"], None),
         _ => Err(USAGE.into()),
     }
 }
-const USAGE: &str = "dr-tools verify | generate | test | package | benchmark | worlds | healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID";
-
-fn regression(args: &[&str]) -> Result<()> {
-    run(Command::new("dotnet")
-        .args([
-            "run",
-            "-c",
-            "Release",
-            "--project",
-            "tests/ServerRegression",
-            "--",
-        ])
-        .args(args))
-}
+const USAGE: &str = "dr-tools doctor | check | matrix | clean | verify | generate | test | package | benchmark | worlds | architecture | coverage [CATALOG] | fuzz ZONE SEED_HEX | profile SERVER_LOG | report RESULTS... | replay VISIT.json | healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID";
 
 fn main() -> ExitCode {
     match execute() {

@@ -268,7 +268,17 @@ namespace DungeonRunners.Networking
         private int _livePlayerHeadingFixed;
         public int LivePlayerHeadingFixed { get => _livePlayerHeadingFixed; set => _livePlayerHeadingFixed = value; }
         public bool LivePlayerMovingThisFrame { get; set; } = false;
-        public bool IsSpawned { get; set; } = false;
+        private bool _isSpawned;
+        internal uint VisitEpoch { get; private set; }
+        public bool IsSpawned
+        {
+            get => _isSpawned;
+            set
+            {
+                if (value && !_isSpawned) VisitEpoch++;
+                _isSpawned = value;
+            }
+        }
         internal uint SpawnedAvatarId => IsConnected && IsSpawned && ReplacementConnectionId == 0 && !string.IsNullOrEmpty(LoginName)
             ? Avatar?.Id ?? 0 : 0;
         public bool UseTargetMovingActive { get; set; } = false;

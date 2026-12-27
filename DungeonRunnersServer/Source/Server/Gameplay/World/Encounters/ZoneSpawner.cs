@@ -238,7 +238,7 @@ namespace DungeonRunners.Gameplay
                 {
                     ZoneName = zoneName,
                     LayoutSeed = clientLayoutSeed,
-                    Task = Task.Run(() => DungeonMazeSpawner.GenerateSnapshot(zoneName, clientLayoutSeed, 0, key, quests, generatorLevel))
+                    Task = DungeonLayoutWorker.Start(zoneName, clientLayoutSeed, key, quests, generatorLevel)
                 };
             }
             Debug.LogError($"[DUNGEON-PREP] instance='{key}' zone={zoneName} layoutSeed=0x{clientLayoutSeed:X8} state=started");
@@ -370,15 +370,22 @@ namespace DungeonRunners.Gameplay
             return DungeonMazeSpawner.IsProceduralZone(baseZone);
         }
 
-        private void AddMatchingResetKeys(IEnumerable<string> keys, string baseZoneName, HashSet<string> resetKeys)
+        // A zone may still be preparing and have no spawned entities yet.
+        private SortedSet<string> ResetKeys()
         {
-            if (keys == null || resetKeys == null)
-                return;
-            foreach (string key in keys)
+            var keys = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            keys.UnionWith(_spawnedZones);
+            keys.UnionWith(_staticSnapshots.Keys);
+            keys.UnionWith(_layoutQuests.Keys);
+            keys.UnionWith(_encounterObjects.Keys);
+            keys.UnionWith(_pendingZone.Keys);
+            keys.UnionWith(_instancePathMapsBuilt);
+            lock (_proceduralPreparationLock)
             {
-                if (MatchesBaseZoneInstanceKey(key, baseZoneName))
-                    resetKeys.Add(key);
+                keys.UnionWith(_proceduralSnapshots.Keys);
+                keys.UnionWith(_proceduralPreparations.Keys);
             }
+            return keys;
         }
 
         private void ClearPathCollisionState(string zoneKey, string reason)
@@ -775,39 +782,14 @@ namespace DungeonRunners.Gameplay
 
         public void ResetZoneAndInstances(string baseZoneName)
         {
-            var resetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var resetKeys = ResetKeys();
+            resetKeys.RemoveWhere(key => !MatchesBaseZoneInstanceKey(key, baseZoneName));
             if (!string.IsNullOrWhiteSpace(baseZoneName))
                 resetKeys.Add(baseZoneName);
-            AddMatchingResetKeys(_spawnedZones, baseZoneName, resetKeys);
-            AddMatchingResetKeys(_proceduralSnapshots.Keys, baseZoneName, resetKeys);
-            AddMatchingResetKeys(_staticSnapshots.Keys, baseZoneName, resetKeys);
-            AddMatchingResetKeys(_layoutQuests.Keys, baseZoneName, resetKeys);
-            AddMatchingResetKeys(_encounterObjects.Keys, baseZoneName, resetKeys);
-            AddMatchingResetKeys(_pendingZone.Keys, baseZoneName, resetKeys);
-            AddMatchingResetKeys(_instancePathMapsBuilt, baseZoneName, resetKeys);
+            int count = _spawnedZones.RemoveWhere(resetKeys.Contains);
             lock (_proceduralPreparationLock)
-                AddMatchingResetKeys(_proceduralPreparations.Keys, baseZoneName, resetKeys);
-
-            var toRemove = _spawnedZones
-                .Where(z => z.Equals(baseZoneName, StringComparison.OrdinalIgnoreCase) ||
-                            z.StartsWith(baseZoneName + "_inst", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            foreach (var zoneKey in toRemove)
-            {
-                _spawnedZones.Remove(zoneKey);
-                lock (_proceduralPreparationLock)
-                    _proceduralSnapshots.Remove(zoneKey);
-            }
-            lock (_proceduralPreparationLock)
-            {
-                var snapshotKeys = _proceduralSnapshots.Keys
-                    .Where(z => z.Equals(baseZoneName, StringComparison.OrdinalIgnoreCase) ||
-                                z.StartsWith(baseZoneName + "_inst", StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-                foreach (var zoneKey in snapshotKeys)
-                    _proceduralSnapshots.Remove(zoneKey);
-                _proceduralSnapshots.Remove(baseZoneName);
-            }
+                foreach (string key in resetKeys)
+                    _proceduralSnapshots.Remove(key);
             foreach (string zoneKey in resetKeys)
             {
                 RemoveEncounterObjects(zoneKey);
@@ -816,31 +798,23 @@ namespace DungeonRunners.Gameplay
                 ClearAuthoredInstance(zoneKey);
                 ClearPathCollisionState(zoneKey, "ResetZoneAndInstances");
             }
-            Debug.LogError($"[ZONE-SPAWNER] reset zone='{baseZoneName}' cleared={toRemove.Count}");
+            Debug.LogError($"[ZONE-SPAWNER] reset zone='{baseZoneName}' cleared={count}");
         }
 
         public void ResetAll()
         {
-            var resetKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string key in _spawnedZones) resetKeys.Add(key);
-            foreach (string key in _proceduralSnapshots.Keys) resetKeys.Add(key);
-            foreach (string key in _staticSnapshots.Keys) resetKeys.Add(key);
-            foreach (string key in _layoutQuests.Keys) resetKeys.Add(key);
-            foreach (string key in _encounterObjects.Keys) resetKeys.Add(key);
-            foreach (string key in _pendingZone.Keys) resetKeys.Add(key);
-            foreach (string key in _instancePathMapsBuilt) resetKeys.Add(key);
-            lock (_proceduralPreparationLock)
-                foreach (string key in _proceduralPreparations.Keys) resetKeys.Add(key);
-
+            var resetKeys = ResetKeys();
             _spawnedZones.Clear();
             lock (_proceduralPreparationLock)
             {
                 _proceduralSnapshots.Clear();
-                foreach (ProceduralSnapshotPreparation preparation in _proceduralPreparations.Values)
-                    preparation.Invalidated = true;
+                foreach (string key in resetKeys)
+                    if (_proceduralPreparations.TryGetValue(key, out var preparation))
+                        preparation.Invalidated = true;
             }
-            foreach (string instanceKey in new List<string>(_encounterObjects.Keys))
-                RemoveEncounterObjects(instanceKey);
+            foreach (string instanceKey in resetKeys)
+                if (_encounterObjects.ContainsKey(instanceKey))
+                    RemoveEncounterObjects(instanceKey);
             _pendingZone.Clear();
             foreach (string zoneKey in resetKeys)
             {

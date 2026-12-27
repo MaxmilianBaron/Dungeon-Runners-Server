@@ -1,17 +1,5 @@
 use crate::{Result, run};
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
-
-fn dotnet() -> PathBuf {
-    env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|p| p.join("Microsoft/Dotnet-11-x64/dotnet.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| "dotnet".into())
-}
+use std::{fs, path::Path, process::Command};
 
 pub fn publish() -> Result<()> {
     let build = Path::new("Temp/distribution-build");
@@ -20,7 +8,7 @@ pub fn publish() -> Result<()> {
         ("DungeonRunnersServer.csproj", "Server"),
     ];
     for (project, name) in projects {
-        run(Command::new(dotnet())
+        run(Command::new(crate::runtime::exe("dotnet"))
             .arg("publish")
             .arg(Path::new("DungeonRunnersServer").join(project))
             .args([

@@ -607,9 +607,7 @@ public partial class CombatRuntime
             ushort durationTicks = effect.DurationTicks > 0 ? effect.DurationTicks : ComputeSpellModDurationTicks(effect.DurationF32);
             ushort frequencyTicks = effect.FrequencyTicks > 0 ? effect.FrequencyTicks : ComputeEffectModFrequencyTicks(effect.FrequencyF32 > 0 ? effect.FrequencyF32 : 0x100);
             int intervalTicks = Math.Max(1, (int)frequencyTicks);
-            int maxTicks = auraRefresh && durationTicks > 0
-                ? Math.Max(1, (durationTicks + intervalTicks - 1) / intervalTicks)
-                : ComputeEffectModApplyTickBudget(durationTicks, frequencyTicks);
+            int maxTicks = HealthWire.EffectBudget(durationTicks, frequencyTicks, auraRefresh);
             int expireTick = durationTicks == 0 ? int.MaxValue : applyTick + durationTicks;
             string key = BuildPlayerDamageModifierKey(target.EntityId, sourceMonster.EntityId, effect);
             bool replace = _activePlayerDamageModifiers.TryGetValue(key, out ActivePlayerDamageModifier existing);

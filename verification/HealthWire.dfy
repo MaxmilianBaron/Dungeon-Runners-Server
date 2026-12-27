@@ -93,6 +93,48 @@ module VerifiedHealth {
       if rounded < 256 then 256 else rounded
     }
 
+    static lemma PositivePeriod(q:int,p:int)
+      requires 0 <= q && 1 <= p
+      ensures q <= q * p
+      decreases q
+    {
+      if q > 0 {
+        PositivePeriod(q-1, p);
+        assert q*p == (q-1)*p+p;
+      }
+    }
+
+    static lemma PeriodBound(n: int, p: int)
+      requires 0 <= n && 0 < p
+      ensures 0 <= n / p <= n
+      ensures (n / p) * p <= n < (n / p + 1) * p
+    {
+      var q := n / p;
+      assert n == q * p + n % p;
+      assert 0 <= n % p < p;
+      assert 0 <= q;
+      PositivePeriod(q,p);
+    }
+
+    // A regular modifier first fires after one period. An aura also fires
+    // immediately. Expiry is exclusive and duration zero has no deadline.
+    static function EffectBudget(duration: Wire, frequency: Wire, immediate: bool): Signed
+      requires duration <= 65535 && frequency <= 65535
+      ensures 0 <= EffectBudget(duration, frequency, immediate)
+      ensures duration == 0 ==> EffectBudget(duration, frequency, immediate) == 0x7FFFFFFF
+      ensures duration > 0 ==>
+        var p := if frequency == 0 then 1 else frequency as int;
+        var count := EffectBudget(duration, frequency, immediate) as int - (if immediate then 1 else 0);
+        0 <= count && count * p < duration as int <= (count + 1) * p
+    {
+      if duration == 0 then 0x7FFFFFFF else
+        var p: Wire := if frequency == 0 then 1 else frequency;
+        PeriodBound((duration as int) - 1, p as int);
+        var count := (duration - 1) / p;
+        assert count <= duration - 1;
+        (count as Signed) + (if immediate then 1 else 0)
+    }
+
     static function WholeHP(value: Signed): Wire
       ensures 1 <= WholeHP(value) <= 0x7FFFFF
       ensures WholeHP(value) as int == (if value < 256 then 1 else (value as int) / 256)

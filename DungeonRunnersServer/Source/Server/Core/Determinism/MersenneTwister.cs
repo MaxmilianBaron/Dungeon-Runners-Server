@@ -129,6 +129,7 @@ namespace DungeonRunners.Combat
 
     public static class RngLedger
     {
+        internal static readonly uint TraceRun = uint.TryParse(Environment.GetEnvironmentVariable("DR_TRACE_RUN"), out var run) ? run : 0;
         internal static readonly bool TraceHealthTicks = Environment.GetEnvironmentVariable("DR_TRACE_HEALTH") == "1";
 
         private static bool VerboseRngLedgerDrawLogs => ServerDiagnostics.IsEnabled("verboseRngLogging");

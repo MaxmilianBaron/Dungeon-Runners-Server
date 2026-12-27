@@ -145,3 +145,13 @@ fn every_wire_unit_matters() {
         }
     }
 }
+
+#[test]
+fn signed_position_and_context() {
+    let source = START.replace("hp=256", "hp=256 xy=-17,33 room=100");
+    let r = trace(&source, "1 1 256 -17 32").unwrap();
+    assert_eq!((r.position, r.first_position, r.compared_xy), (1, 1, 1));
+    assert!(!r.complete());
+    assert!(trace(&source, "1 1 256 -17 33").unwrap().complete());
+    assert!(trace(&source, "1 1 256 -17").is_err());
+}

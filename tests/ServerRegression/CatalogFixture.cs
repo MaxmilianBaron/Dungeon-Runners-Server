@@ -15,17 +15,20 @@ internal static class CatalogFixture
         try
         {
             string database = fixture.CreateSubdirectory("Database").FullName;
-            File.Copy(Path.Combine(source, "authored.db"), Path.Combine(database, "authored.db"));
             string archive = Path.Combine(source, "data.zip");
             string cache = Path.Combine(database, "cache.db");
             if (File.Exists(archive))
             {
                 using var package = ZipFile.OpenRead(archive);
-                var entry = package.GetEntry("cache.db") ?? throw new InvalidDataException("Missing cache.db");
-                entry.ExtractToFile(cache);
+                foreach (string file in new[] { "authored.db", "cache.db" })
+                    (package.GetEntry(file) ?? throw new InvalidDataException($"Missing {file}"))
+                        .ExtractToFile(Path.Combine(database, file));
             }
             else
+            {
+                File.Copy(Path.Combine(source, "authored.db"), Path.Combine(database, "authored.db"));
                 File.Copy(Path.Combine(source, "cache.db"), cache);
+            }
 
             EngineRuntime.DataPath = fixture.FullName;
             if (verifySharedCatalog)
