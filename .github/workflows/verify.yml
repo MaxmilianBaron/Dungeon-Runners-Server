@@ -30,7 +30,8 @@ jobs:
           curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o tla2tools.jar
           echo "3653f05a111ca21e234709ea7b25ce96083fd6c6f10484256ba54110dbc0654d  dafny.zip" | sha256sum -c -
           echo "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8  tla2tools.jar" | sha256sum -c -
-          unzip -q dafny.zip
+          jar -xf dafny.zip
+          test -f dafny/Dafny.exe
           echo "DAFNY=$(cygpath -w "$PWD/dafny/Dafny.exe")" >> "$GITHUB_ENV"
           echo "TLA2TOOLS_JAR=$(cygpath -w "$PWD/tla2tools.jar")" >> "$GITHUB_ENV"
       - name: Build verification tools
