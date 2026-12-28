@@ -2,27 +2,43 @@ use crate::{Result, run};
 use std::{env, fs, path::PathBuf, process::Command};
 
 const TARGET: &str = "DungeonRunnersServer/Source/Server/Gameplay/Combat/HealthWire.cs";
-const CLASS: &str = "  public partial class HealthWire {\n    public HealthWire() {\n    }\n";
 
-fn kernel(source: &str) -> Result<String> {
-    let source = source.replace("\r\n", "\n");
+fn extract(source: &str, name: &str, required: &str) -> Result<String> {
+    let class = format!("  public partial class {name} {{\n    public {name}() {{\n    }}\n");
     let (_, tail) = source
-        .split_once(CLASS)
+        .split_once(&class)
         .ok_or("unexpected Dafny class layout")?;
     let (body, rest) = tail
         .split_once("\n  }\n")
-        .ok_or("unterminated HealthWire class")?;
-    let methods = body.replace("VerifiedHealth.HealthWire.", "HealthWire.");
-    if rest.contains(CLASS)
-        || ["Dafny.", "BigInteger", "VerifiedHealth."]
+        .ok_or("unterminated generated class")?;
+    let methods = body
+        .replace("VerifiedHealth.HealthWire.", "HealthWire.")
+        .replace("VerifiedRoom.AdmissionWire.", "AdmissionWire.")
+        .replace(
+            "VerifiedRoom.LEWriter ",
+            "DungeonRunners.Utilities.LEWriter ",
+        );
+    if rest.contains(&class)
+        || ["Dafny.", "BigInteger", "VerifiedHealth.", "VerifiedRoom."]
             .iter()
             .any(|k| methods.contains(k))
-        || !methods.contains("public static uint PacketHP(")
+        || !methods.contains(required)
     {
-        return Err("expected standalone native integer operations".into());
+        return Err(format!("invalid standalone translation for {name}").into());
     }
+    Ok(format!("internal static class {name}\n{{\n{methods}\n}}\n"))
+}
+
+fn kernel(source: &str) -> Result<String> {
+    let source = source.replace("\r\n", "\n");
+    let health = extract(&source, "HealthWire", "public static uint PacketHP(")?;
+    let room = extract(
+        &source,
+        "AdmissionWire",
+        "public static void Weapon(DungeonRunners.Utilities.LEWriter ",
+    )?;
     Ok(format!(
-        "// Generated from verification/HealthWire.dfy by dr-tools generate.\nnamespace DungeonRunners.Combat;\n\ninternal static class HealthWire\n{{\n{methods}\n}}\n"
+        "// Generated from verification/HealthWire.dfy and CombatAdmission.dfy by dr-tools generate.\nnamespace DungeonRunners.Combat;\n\n{health}\n{room}"
     ))
 }
 
@@ -41,7 +57,13 @@ fn verify_in(dir: &std::path::Path, update: bool) -> Result<()> {
     }
     let file = dir.join("Verified.cs");
     run(Command::new(dafny)
-        .args(["translate", "cs", "verification/HealthWire.dfy", "-o"])
+        .args([
+            "translate",
+            "cs",
+            "verification/HealthWire.dfy",
+            "verification/CombatAdmission.dfy",
+            "-o",
+        ])
         .arg(&file))?;
     let code = kernel(&fs::read_to_string(file)?)?;
     if !update && fs::read_to_string(TARGET)?.replace("\r\n", "\n") != code {
@@ -56,10 +78,14 @@ fn verify_in(dir: &std::path::Path, update: bool) -> Result<()> {
         "EffectLifecycle",
         "MonsterAggro",
         "DungeonInstance",
+        "RoomLeases",
+        "MatchRevive",
         "ChestOwnership",
         "QuestProgress",
         "InventoryTransaction",
         "PartyReplication",
+        "PeerAction",
+        "PeerHealth",
     ] {
         println!("Checking {model}");
         for ext in ["tla", "cfg"] {
@@ -97,13 +123,29 @@ mod tests {
     use super::*;
     #[test]
     fn reject_translation_drift() {
-        let sample = format!(
-            "{CLASS}    public static uint PacketHP() {{ return VerifiedHealth.HealthWire.X(); }}\n  }}\n"
-        );
-        let code = kernel(&sample).unwrap();
+        let sample = "  public partial class HealthWire {
+    public HealthWire() {
+    }
+    public static uint PacketHP() { return VerifiedHealth.HealthWire.X(); }
+  }
+  public partial class AdmissionWire {
+    public AdmissionWire() {
+    }
+    public static void Weapon(VerifiedRoom.LEWriter w) { }
+  }
+";
+        let code = kernel(sample).unwrap();
         assert!(code.contains("return HealthWire.X();"));
         assert_eq!(code, kernel(&sample.replace('\n', "\r\n")).unwrap());
-        for bad in ["Dafny.X", "BigInteger", "VerifiedHealth.Other"] {
+        assert!(code.contains("Weapon(DungeonRunners.Utilities.LEWriter w)"));
+        assert!(kernel(&sample.replace("VerifiedRoom.LEWriter", "VerifiedRoom.Other")).is_err());
+        assert!(kernel(&sample.replace("AdmissionWire", "Other")).is_err());
+        for bad in [
+            "Dafny.X",
+            "BigInteger",
+            "VerifiedHealth.Other",
+            "VerifiedRoom.Helper",
+        ] {
             assert!(kernel(&sample.replace("VerifiedHealth.HealthWire.X", bad)).is_err());
         }
         assert!(kernel(&sample.replace("PacketHP", "Other")).is_err());

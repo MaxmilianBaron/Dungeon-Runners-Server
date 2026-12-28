@@ -110,7 +110,7 @@ public partial class GameServer
                     }
                 }
             }
-            TouchSoloDungeonInstance(conn, "disconnect");
+            LeaveDungeonInstance(conn, "disconnect");
         }
 
         CancelPendingRoomClientEpoch(conn);

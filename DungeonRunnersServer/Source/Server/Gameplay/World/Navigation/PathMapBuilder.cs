@@ -141,7 +141,7 @@ namespace DungeonRunners.Utilities
                 {
                     if (AuthoredEntityCollision.TryResolve(placement.Definition, out var entityBounds))
                     {
-                        // ApplyGeneratedLootBlockers owns these cells. A permanent cut here
+                        // ApplyPlacementBlockers owns these cells. A permanent cut here
                         // would survive the removal of the chest from the instance.
                         if (!staticWorld && entityBounds.IsChest)
                         {

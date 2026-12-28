@@ -1880,7 +1880,7 @@ static void RetreatDuringSelfCast()
 
 [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TryResolvePendingSpellTargetAlongSegment")]
 static extern bool SpellContact(GameServer server, ref GameServer.PendingSpell pending, int start, int end,
-    out Monster hit, out int distance, out bool blocked, out bool expired);
+    out CombatTarget hit, out int distance, out bool blocked, out bool expired);
 
 static void EquipmentDefenseRating()
 {
@@ -1933,7 +1933,7 @@ static void FireBoltOverlappingTargets()
         void Expect(GameServer.PendingSpell pending, Monster expected)
         {
             Check(SpellContact(server, ref pending, 1280, 2986, out var hit, out int distance,
-                out bool blocked, out bool expired) && hit == expected && !blocked && !expired && distance == 2986,
+                out bool blocked, out bool expired) && hit?.Monster == expected && !blocked && !expired && distance == 2986,
                 $"Expected projectile contact {expected.EntityId}, got {hit?.EntityId}");
         }
         Expect(shot, blade);

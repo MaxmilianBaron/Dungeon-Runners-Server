@@ -87,45 +87,12 @@ namespace DungeonRunners.Gameplay
             public bool KeepScore;
         }
 
-        public static MatchRules Rules(Archetype a)
-        {
-            switch (a)
-            {
-                case Archetype.GroupDeathMatch:
-                    return new MatchRules {
-                        MinGroupCount = 2, MaxGroupCount = 2,
-                        SetupTimeSec = 15, CombatTimeSec = 300, RewardTimeSec = 120,
-                        StartingRatingTolerance = 60, RatingToleranceIncrement = 1.0235,
-                        Zones = new[] { "DeathMatch01", "DeathMatch02", "DeathMatch03", "DeathMatch04" },
-                        FreeForAll = false, AllowRespawn = false, KeepScore = true };
-                case Archetype.GroupDeathMatchUnrated:
-                    return new MatchRules {
-                        MinGroupCount = 2, MaxGroupCount = 2,
-                        SetupTimeSec = 30, CombatTimeSec = 420, RewardTimeSec = 0,
-                        StartingRatingTolerance = 60, RatingToleranceIncrement = 1.0235,
-                        Zones = new[] { "DeathMatchUnrated01", "DeathMatchUnrated02", "DeathMatchUnrated03", "DeathMatchUnrated04" },
-                        FreeForAll = false, AllowRespawn = true, KeepScore = true };
-                case Archetype.GroupDuelMatch:
-                    return new MatchRules {
-                        MinGroupCount = 2, MaxGroupCount = 2,
-                        SetupTimeSec = 30, CombatTimeSec = 420, RewardTimeSec = 0,
-                        StartingRatingTolerance = 50, RatingToleranceIncrement = 1.0235,
-                        Zones = new[] { "PVPGroupDuelMatch" },
-                        FreeForAll = false, AllowRespawn = false, KeepScore = true };
-                case Archetype.GroupPracticeMatch:
-                    return new MatchRules {
-                        MinGroupCount = 1, MaxGroupCount = 1,
-                        SetupTimeSec = 0, CombatTimeSec = 0, RewardTimeSec = 0,
-                        StartingRatingTolerance = 0, RatingToleranceIncrement = 1.0,
-                        Zones = new[] { "PVPGroupPracticeZone" },
-                        FreeForAll = true, AllowRespawn = false, KeepScore = false };
-                default:
-                    return new MatchRules {
-                        MinGroupCount = 2, MaxGroupCount = 2,
-                        SetupTimeSec = 30, CombatTimeSec = 420,
-                        Zones = new[] { "PVPGroupDuelMatch" } };
-            }
-        }
+        private static readonly Dictionary<string, MatchRules> MatchCatalog =
+            System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, MatchRules>>(
+                AuthoredGameplayCatalog.Entrances.GetString("pvp.rules"),
+                new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
+
+        public static MatchRules Rules(Archetype a) => MatchCatalog[a.ToString()];
 
         public static int MinGroupCount(Archetype a) => Rules(a).MinGroupCount;
 
@@ -354,42 +321,31 @@ namespace DungeonRunners.Gameplay
             return unchecked(nowTick - startTick) >= durationTicks;
         }
 
-        public bool EnqueuePlayer(string loginName, uint charSqlId, Archetype archetype, int pvpRating, string teamKey, uint nowTick, byte pvpRatingFraction = 0)
+        internal bool EnqueueTeam(QueueEntry[] roster, Archetype archetype, string teamKey, uint nowTick)
         {
             lock (_lock)
             {
-                if (pvpRating < DungeonRunners.Data.SavedCharacter.MinPvpRating
-                    || pvpRating > DungeonRunners.Data.SavedCharacter.MaxPvpRating)
+                if (roster.Length == 0 || _nextQueueOrdinal > ulong.MaxValue - (ulong)roster.Length)
                     return false;
-                if (_queue.ContainsKey(loginName))
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var member in roster)
                 {
-                    Debug.LogError($"[PVP-MATCH] {loginName} is already queued");
-                    return false;
+                    if (member.PvpRating < DungeonRunners.Data.SavedCharacter.MinPvpRating
+                        || member.PvpRating > DungeonRunners.Data.SavedCharacter.MaxPvpRating
+                        || string.IsNullOrEmpty(member.LoginName) || !names.Add(member.LoginName)
+                        || _queue.ContainsKey(member.LoginName) || _playerToMatch.ContainsKey(member.LoginName)
+                        || _activeMatches.Values.Any(m => m.ParticipantLogins.Contains(member.LoginName, StringComparer.OrdinalIgnoreCase)))
+                        return false;
                 }
-                if (_playerToMatch.ContainsKey(loginName))
+                foreach (var member in roster)
                 {
-                    Debug.LogError($"[PVP-MATCH] {loginName} is already in a match");
-                    return false;
+                    member.Archetype = archetype;
+                    member.QueuedTick = nowTick;
+                    member.QueueOrdinal = ++_nextQueueOrdinal;
+                    member.TeamKey = teamKey;
+                    _queue.Add(member.LoginName, member);
                 }
-                if (_activeMatches.Values.Any(match => match.ParticipantLogins.Contains(loginName, StringComparer.OrdinalIgnoreCase)))
-                {
-                    Debug.LogError($"[PVP-MATCH] {loginName} is still part of an active match");
-                    return false;
-                }
-
-                _queue[loginName] = new QueueEntry
-                {
-                    LoginName = loginName,
-                    CharSqlId = charSqlId,
-                    Archetype = archetype,
-                    QueuedTick = nowTick,
-                    QueueOrdinal = checked(++_nextQueueOrdinal),
-                    PvpRating = pvpRating,
-                    PvpRatingFraction = pvpRatingFraction,
-                    TeamKey = teamKey ?? ("solo:" + loginName),
-                };
-                Debug.LogError($"[PVP-MATCH] {loginName} queued for {archetype} (rating {pvpRating}). " +
-                               $"Queue size for archetype: {_queue.Values.Count(e => e.Archetype == archetype)}");
+                Debug.LogError($"[PVP-MATCH] team={teamKey} queued for {archetype} members={roster.Length}");
                 return true;
             }
         }
@@ -398,9 +354,11 @@ namespace DungeonRunners.Gameplay
         {
             lock (_lock)
             {
-                if (!_queue.Remove(loginName))
+                if (!_queue.Remove(loginName, out var entry))
                     return false;
-                Debug.LogError($"[PVP-MATCH] {loginName} removed from queue");
+                foreach (var peer in _queue.Values.Where(e => e.TeamKey == entry.TeamKey).ToArray())
+                    _queue.Remove(peer.LoginName);
+                Debug.LogError($"[PVP-MATCH] team={entry.TeamKey} removed from queue");
                 return true;
             }
         }
@@ -657,7 +615,7 @@ namespace DungeonRunners.Gameplay
         {
             lock (_lock)
             {
-                _queue.Remove(loginName);
+                DequeuePlayer(loginName);
 
                 if (_playerToMatch.TryGetValue(loginName, out var matchId)
                     && _activeMatches.TryGetValue(matchId, out var match))

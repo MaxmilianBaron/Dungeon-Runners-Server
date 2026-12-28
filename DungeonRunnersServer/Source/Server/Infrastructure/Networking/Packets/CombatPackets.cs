@@ -6,7 +6,7 @@ using DungeonRunners.Data;
 using DungeonRunners.Utilities;
 using DungeonRunners.Networking;
 using DungeonRunners.Networking.EntitySynchInfo;
-using Org.BouncyCastle.Bcpg.Sig;
+using MonsterLiveActionKind = DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot;
 
 namespace DungeonRunners.Combat
 {
@@ -329,69 +329,48 @@ namespace DungeonRunners.Combat
 
         private static void WriteMonsterLiveBehaviorReadInit(LEWriter writer, Monster monster, MonsterLiveSnapshot snapshot)
         {
-            writer.WriteByte(0x00);
-            if (snapshot.ActionKind == MonsterLiveActionKind.Spawn)
+            writer.WriteByte(Convert.ToByte(monster.Behavior?.CurrentActionInterruptLocked ?? false));
+            WriteLiveAction(snapshot.ActionKind, true);
+            WriteLiveAction(snapshot.PendingActionKind, false);
+
+            void WriteLiveAction(MonsterLiveActionKind kind, bool current)
             {
-                writer.WriteByte(0x04);
-                writer.WriteByte(0x00);
-                writer.WriteInt32(snapshot.FixedX);
-                writer.WriteInt32(snapshot.FixedY);
-                writer.WriteInt32(snapshot.FixedZ);
-                writer.WriteUInt16(0);
-                writer.WriteByte(snapshot.SpawnPhase);
-                writer.WriteByte(snapshot.SpawnCounter);
-            }
-            else if (snapshot.ActionKind == MonsterLiveActionKind.Wander)
-            {
-                writer.WriteByte(0x15);
-                writer.WriteByte(0x00);
-                writer.WriteUInt16((ushort)Math.Max(0, Math.Min(ushort.MaxValue, GCDatabase.RoundFixed32ToInt(monster.WanderRangeF32))));
-                writer.WriteByte(snapshot.Wander.State);
-                writer.WriteUInt16(snapshot.Wander.Timer);
-                writer.WriteByte(snapshot.Wander.CanWander ? (byte)1 : (byte)0);
-            }
-            else if (snapshot.ActionKind == MonsterLiveActionKind.Follow)
-            {
-                writer.WriteByte(0x16);
-                writer.WriteByte(0x00);
-                writer.WriteUInt16(snapshot.ActionTargetEntityId);
-                WriteStateMachineSnapshot(
-                    writer,
-                    snapshot.FollowPreviousState,
-                    snapshot.FollowCurrentState,
-                    snapshot.FollowNextState,
-                    snapshot.FollowStateMachine);
-                writer.WriteUInt16(100);
-                writer.WriteUInt16(100);
-            }
-            else if (snapshot.ActionKind == MonsterLiveActionKind.MoveTo)
-            {
-                WriteGCType(writer, "MoveTo", true);
-                writer.WriteByte(0x00);
-                writer.WriteInt32(snapshot.TargetFixedX);
-                writer.WriteInt32(snapshot.TargetFixedY);
-                writer.WriteByte(monster.ReturnMoveActive ? (byte)1 : (byte)100);
-            }
-            else
-            {
-                writer.WriteByte(0x00);
-            }
-            if (snapshot.PendingActionKind == MonsterLiveActionKind.Wander)
-            {
-                writer.WriteByte(0x15);
-                writer.WriteByte(0x00);
-                writer.WriteUInt16((ushort)Math.Max(0, Math.Min(ushort.MaxValue, GCDatabase.RoundFixed32ToInt(monster.WanderRangeF32))));
-            }
-            else if (snapshot.PendingActionKind == MonsterLiveActionKind.MoveTo)
-            {
-                WriteGCType(writer, "MoveTo", true);
-                writer.WriteByte(0x00);
-                writer.WriteInt32(monster.SpawnPosFixedX);
-                writer.WriteInt32(monster.SpawnPosFixedY);
-            }
-            else
-            {
-                writer.WriteByte(0x00);
+                switch (kind)
+                {
+                    case MonsterLiveActionKind.Spawn when current:
+                        AdmissionWire.Spawn(writer, snapshot.FixedX, snapshot.FixedY, snapshot.FixedZ, snapshot.SpawnPhase, snapshot.SpawnCounter);
+                        break;
+                    case MonsterLiveActionKind.Wander:
+                        AdmissionWire.Wander(writer, GCDatabase.RoundFixed32ToInt(monster.WanderRangeF32), current,
+                            snapshot.Wander.State, snapshot.Wander.Timer, snapshot.Wander.CanWander);
+                        break;
+                    case MonsterLiveActionKind.AttackTarget2:
+                        AdmissionWire.Attack(writer, snapshot.ActionTargetEntityId, current, monster.Behavior.AttackStartPending);
+                        break;
+                    case MonsterLiveActionKind.Follow:
+                        AdmissionWire.Track(writer, snapshot.ActionTargetEntityId, false);
+                        if (!current) break;
+                        WriteStateMachineSnapshot(writer, snapshot.FollowPreviousState, snapshot.FollowCurrentState,
+                            snapshot.FollowNextState, snapshot.FollowStateMachine);
+                        writer.WriteUInt16(100);
+                        writer.WriteUInt16(100);
+                        break;
+                    case MonsterLiveActionKind.SearchForAttack:
+                        AdmissionWire.Track(writer, snapshot.ActionTargetEntityId, true);
+                        if (!current) break;
+                        var s = monster.Behavior.SearchSnapshot;
+                        WriteStateMachineSnapshot(writer, 0, s.Current, s.Next, s.Clock, s.Pending);
+                        AdmissionWire.Search(writer, s.Steps, s.Heading, s.X, s.Y, s.Score,
+                            s.Range.AttackMin, s.Range.AttackMax, s.Range.RetreatMin, s.Range.RetreatMax);
+                        break;
+                    case MonsterLiveActionKind.MoveTo:
+                        AdmissionWire.MoveTo(writer, current ? snapshot.TargetFixedX : monster.SpawnPosFixedX,
+                            current ? snapshot.TargetFixedY : monster.SpawnPosFixedY, current, monster.ReturnMoveActive);
+                        break;
+                    default:
+                        writer.WriteByte(0);
+                        break;
+                }
             }
             writer.WriteByte(snapshot.ActionGeneration);
 
@@ -630,7 +609,7 @@ namespace DungeonRunners.Combat
                 uint id = GetManipulatorUInt(manipulator, "ID");
                 WriteGCType(writer, manipulator.gcType, true);
                 if (entry.Key == "primaryweapon")
-                    WriteMonsterWeaponInit(writer, id, IsRangedManipulator(manipulator));
+                    WriteMonsterWeaponInit(writer, id, IsRangedManipulator(manipulator), monster, liveSnapshot);
                 else
                     WriteMonsterSkillInit(writer, monster, manipulator, id);
             }
@@ -796,13 +775,16 @@ namespace DungeonRunners.Combat
                 writer.WriteUInt16((ushort)Math.Min(remaining, ushort.MaxValue));
         }
 
-        private static void WriteMonsterWeaponInit(LEWriter writer, uint id, bool ranged)
+        private static void WriteMonsterWeaponInit(LEWriter writer, uint id, bool ranged, Monster monster, MonsterLiveSnapshot snapshot)
         {
             WriteMonsterItemReadDataNoModifiers(writer, id);
-            writer.WriteUInt16(0);
-            if (!ranged)
-                writer.WriteByte(0);
-            writer.WriteUInt16(0);
+            uint tick = CombatRuntime.Instance.CombatTick;
+            ushort target = snapshot?.ActionTargetEntityId ?? 0;
+            uint frames = HealthWire.WeaponFrames(monster.WeaponCountdownEndTick, tick,
+                monster.AttackPending, monster.AttackCommitTick, monster.UsePrimaryActiveSkillThisAttack, target);
+            AdmissionWire.Weapon(writer, ranged, snapshot == null ? 0 : monster.NextAttackTick, tick,
+                snapshot == null ? (byte)0 : monster.AttackAnimationIndex, frames,
+                frames == 0 ? 0 : CombatRuntime.ResolveMonsterAttackSpeed(monster), target);
         }
 
         private static void WriteMonsterItemReadDataNoModifiers(LEWriter writer, uint itemId)

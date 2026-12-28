@@ -291,7 +291,7 @@ public partial class GameServer
                 }
                 else if (messageType == 0x08)
                 {
-                    if (data is { Length: 1 } && data[0] == 1 && conn.TickUpdatesActive)
+                    if (data is { Length: 1 } && data[0] == 1 && conn.TickUpdatesActive && conn.AllowFlush && !conn.PortalClientEntityEpochClosing)
                         HandleClientRequestRespawn(conn, zoneErrorTransfer: true);
                 }
                 else if (messageType == 0x0C)

@@ -1731,18 +1731,8 @@ namespace DungeonRunners.Networking
         private readonly HashSet<string> _pvpControllerReady =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        private readonly Dictionary<string, ulong> _pvpGateDropDue =
-            new Dictionary<string, ulong>(StringComparer.OrdinalIgnoreCase);
-
-        private readonly List<string> _pvpGateDropOrder = new List<string>();
-
         private readonly Dictionary<string, ushort> _pvpControllerIdByLogin =
             new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase);
-
-        private readonly Dictionary<string, List<(ulong dueTick, string msg)>> _pvpCombatReminders =
-            new Dictionary<string, List<(ulong, string)>>(StringComparer.OrdinalIgnoreCase);
-
-        private readonly List<string> _pvpCombatReminderOrder = new List<string>();
 
         private static void SetOrderedValue<T>(Dictionary<string, T> values, List<string> order, string key, T value)
         {
@@ -1781,7 +1771,8 @@ namespace DungeonRunners.Networking
             foreach (var ent in entities)
             {
                 var data = ent.Data;
-                if (IsBossGate(data) && PathMapCatalog.Instance.HasOpenBossGate(conn.RuntimeInstanceKey))
+                if (IsBossGate(data) && PathMapCatalog.Instance.HasOpenBossGate(conn.RuntimeInstanceKey)
+                    || data.IsGate && Gameplay.PVPMatchmaking.Instance.GetMatchForPlayer(conn.LoginName)?.Phase == Gameplay.PVPMatchmaking.Match.MatchPhase.Combat)
                     continue;
                 if (IsWorldEntityActivationConsumed(conn, data))
                     continue;
@@ -1833,6 +1824,11 @@ namespace DungeonRunners.Networking
 
             QueueTargetActionAck(conn, componentId, targetEntityId, responseId, sessionId, "TELEPORTER");
             HandleQuestWorldEntityActivation(conn, teleporter);
+            if (string.Equals(teleporter.TargetSpawn, "!pvp", StringComparison.OrdinalIgnoreCase))
+            {
+                QueuePvpGroup(conn, PVPMatchmaking.Archetype.GroupPracticeMatch);
+                return;
+            }
 
             if (!string.IsNullOrEmpty(teleporter.TargetZone))
             {
@@ -1909,65 +1905,66 @@ namespace DungeonRunners.Networking
                 }
             }
 
-            uint charSqlId = conn.CharSqlId;
-            if (HasPendingPvpResultFence(charSqlId))
-            {
-                DrainPendingPvpMatchResults(characterId: charSqlId);
-                if (HasPendingPvpResultFence(charSqlId))
-                {
-                    Debug.LogError($"[PVP] {conn.LoginName} could not be enqueued while a durable match result is pending");
-                    return;
-                }
-            }
-            int rating;
-            byte ratingFraction;
+            QueuePvpGroup(conn, archetype);
+        }
+
+        internal bool QueuePvpGroup(RRConnection conn, PVPMatchmaking.Archetype archetype)
+        {
+            var group = GroupDirectory.Instance.GetGroupForConn(conn.ConnId);
+            if (group != null && group.LeaderConnId != conn.ConnId)
+                return false;
+            RRConnection[] members = group == null ? [conn] : group.Members
+                .Where(m => m.IsOnline).Select(m => FindConnectionById(m.ConnId)).ToArray();
+            if (!members.Contains(conn)) return false;
+            var roster = new PVPMatchmaking.QueueEntry[members.Length];
             try
             {
-                var dbChar = GetActiveCharacter(conn);
-                if (dbChar == null || dbChar.id != charSqlId || dbChar.pvpRating < SavedCharacter.MinPvpRating || dbChar.pvpRating > SavedCharacter.MaxPvpRating)
+                for (int i = 0; i < members.Length; i++)
                 {
-                    Debug.LogError($"[PVP] Could not load an exact valid PvP rating for {conn.LoginName}");
-                    return;
+                    var member = members[i];
+                    if (member == null || !member.IsConnected || !member.IsSpawned) return false;
+                    if (HasPendingPvpResultFence(member.CharSqlId))
+                        DrainPendingPvpMatchResults(characterId: member.CharSqlId);
+                    if (HasPendingPvpResultFence(member.CharSqlId)) return false;
+                    var character = GetActiveCharacter(member);
+                    if (character == null || character.id != member.CharSqlId) return false;
+                    roster[i] = new PVPMatchmaking.QueueEntry {
+                        LoginName = member.LoginName, CharSqlId = member.CharSqlId,
+                        PvpRating = character.pvpRating, PvpRatingFraction = character.pvpRatingFraction
+                    };
                 }
-                rating = dbChar.pvpRating;
-                ratingFraction = dbChar.pvpRatingFraction;
             }
             catch (Exception ex)
             {
                 Debug.LogError($"[PVP] Could not load PvP rating: {ex.Message}");
-                return;
+                return false;
             }
-            var pvpGroup = Gameplay.GroupDirectory.Instance.GetGroupForConn(conn.ConnId);
-            string teamKey = (pvpGroup != null && pvpGroup.Members.Count(m => m.IsOnline) > 1)
-                ? "grp:" + pvpGroup.GroupId
-                : "solo:" + conn.LoginName;
-            bool ok = Gameplay.PVPMatchmaking.Instance.EnqueuePlayer(
-                conn.LoginName, charSqlId, archetype, rating, teamKey, _combatTick, ratingFraction);
-
-            if (!ok)
-            {
-                Debug.LogError($"[PVP] {conn.LoginName} could not be enqueued");
-                return;
-            }
-
-            uint pvpGroupId = Gameplay.GroupDirectory.Instance.GetGroupForConn(conn.ConnId)?.GroupId ?? 1u;
-            SendToClient(conn, PVPPackets.BuildPVPMatchStatus(pvpGroupId, 0, 0, Gameplay.PVPMatchmaking.GetGcPath(archetype)));
-            Debug.LogError($"[PVP] {conn.LoginName} now-in-queue status sent ({archetype}, group {pvpGroupId})");
-
+            string teamKey = members.Length > 1 ? "grp:" + group.GroupId : "solo:" + conn.LoginName;
+            if (!PVPMatchmaking.Instance.EnqueueTeam(roster, archetype, teamKey, _combatTick))
+                return false;
+            var status = PVPPackets.BuildPVPMatchStatus(group?.GroupId ?? 1u, 0, 0, PVPMatchmaking.GetGcPath(archetype));
+            foreach (var member in members)
+                SendToClient(member, status);
             ProcessMatchmakingTick(forceRun: true);
+            return true;
         }
 
-        private void HandleCancelPvpMatch(RRConnection conn)
+        internal bool HandleCancelPvpMatch(RRConnection conn)
         {
-            bool removed = Gameplay.PVPMatchmaking.Instance.DequeuePlayer(conn.LoginName);
-            Debug.LogError($"[PVP] cancel queue for {conn.LoginName}: {(removed ? "OK" : "was not queued")}");
-            if (removed)
-                SendToClient(conn, PVPPackets.BuildPVPMatchStatus(Gameplay.GroupDirectory.Instance.GetGroupForConn(conn.ConnId)?.GroupId ?? 1u, 0, 0, null));
+            if (!PVPMatchmaking.Instance.DequeuePlayer(conn.LoginName)) return false;
+            var group = GroupDirectory.Instance.GetGroupForConn(conn.ConnId);
+            var status = PVPPackets.BuildPVPMatchStatus(group?.GroupId ?? 1u, 0, 0, null);
+            if (group == null)
+                SendToClient(conn, status);
+            else foreach (var member in group.Members)
+                if (member.IsOnline && FindConnectionById(member.ConnId) is { } peer)
+                    SendToClient(peer, status);
+            return true;
         }
 
         private void HandleLeavePvp(RRConnection conn)
         {
-            Gameplay.PVPMatchmaking.Instance.DequeuePlayer(conn.LoginName);
+            HandleCancelPvpMatch(conn);
             var match = Gameplay.PVPMatchmaking.Instance.HandleDisconnect(conn.LoginName, _combatTick);
             if (match != null)
             {
@@ -2020,59 +2017,6 @@ namespace DungeonRunners.Networking
                 BeginPvpCombat(match);
             foreach (var match in endedMatches)
                 FinalizeMatchResults(match);
-
-            if (_pvpGateDropDue.Count > 0)
-            {
-                for (int gateIndex = 0; gateIndex < _pvpGateDropOrder.Count;)
-                {
-                    string login = _pvpGateDropOrder[gateIndex];
-                    if (!_pvpGateDropDue.TryGetValue(login, out ulong dueTick))
-                    {
-                        _pvpGateDropOrder.RemoveAt(gateIndex);
-                        continue;
-                    }
-                    if (nowTick < dueTick)
-                    {
-                        gateIndex++;
-                        continue;
-                    }
-                    var gConn = GetConnectionInsertionOrderSnapshot().FirstOrDefault(c => c.IsConnected && c.IsSpawned
-                        && c.LoginName?.Equals(login, StringComparison.OrdinalIgnoreCase) == true);
-                    if (gConn != null)
-                    {
-                        DropPvpGatesFor(gConn);
-                        SendPVPControllerTransition(gConn, 0x17);
-                        ScheduleCombatTimeReminders(gConn);
-                    }
-                    RemoveOrderedValue(_pvpGateDropDue, _pvpGateDropOrder, login);
-                }
-            }
-
-            if (_pvpCombatReminders.Count > 0)
-            {
-                for (int reminderIndex = 0; reminderIndex < _pvpCombatReminderOrder.Count;)
-                {
-                    string login = _pvpCombatReminderOrder[reminderIndex];
-                    if (!_pvpCombatReminders.TryGetValue(login, out var list))
-                    {
-                        _pvpCombatReminderOrder.RemoveAt(reminderIndex);
-                        continue;
-                    }
-                    while (list.Count > 0 && nowTick >= list[0].dueTick)
-                    {
-                        var rConn = GetConnectionInsertionOrderSnapshot().FirstOrDefault(c => c.IsConnected && c.IsSpawned
-                            && c.LoginName?.Equals(login, StringComparison.OrdinalIgnoreCase) == true
-                            && _zones.TryGetValue(c.CurrentZoneId, out var rz) && IsPvpZone(rz.name));
-                        if (rConn != null) SendSystemMessage(rConn, list[0].msg);
-                        list.RemoveAt(0);
-                    }
-                    if (list.Count == 0)
-                        RemoveOrderedValue(_pvpCombatReminders, _pvpCombatReminderOrder, login);
-                    else
-                        reminderIndex++;
-                }
-            }
-
         }
 
         private void SpawnMatchParticipants(Gameplay.PVPMatchmaking.Match match)
@@ -2102,6 +2046,8 @@ namespace DungeonRunners.Networking
 
         private void BeginPvpCombat(Gameplay.PVPMatchmaking.Match match)
         {
+            foreach (var login in match.ParticipantLogins)
+                DropPvpGatesFor(FindConnectionByLogin(login));
             Debug.LogError($"[PVP-MATCH] BeginPvpCombat {match.ZoneName}#{match.InstanceId} (combat phase begun)");
         }
 
@@ -2129,18 +2075,26 @@ namespace DungeonRunners.Networking
         {
             if (conn == null) return;
             var match = Gameplay.PVPMatchmaking.Instance.GetMatchForPlayer(conn.LoginName);
+            var roots = new List<ClientEntityRootRecord>();
+            string points = AuthoredGameplayCatalog.Entrances.GetString("pvp.points." + conn.CurrentZoneName, true);
+            foreach (string init in System.Text.Json.JsonSerializer.Deserialize<string[]>(points ?? "[]"))
+            {
+                var point = new ClientEntityRootRecord((ushort)AllocateZoneEntityId(conn));
+                WriteGCType(point.Type, "Waypoint", preserveCase: true);
+                point.Initialize.WriteBytes(Convert.FromHexString(init));
+                roots.Add(point);
+            }
             ushort controllerId = (ushort)AllocateZoneEntityId(conn);
+            roots.Add(BuildPvpControllerRootRecord(controllerId, match));
             var w = new LEWriter();
             w.WriteByte(0x07);
-            ClientEntityRootRecord.WriteSnapshot(w, new[] { BuildPvpControllerRootRecord(controllerId, match) });
+            ClientEntityRootRecord.WriteSnapshot(w, roots);
             w.WriteByte(0x06);
             SendToClient(conn, w.ToArray());
             if (conn.LoginName != null)
             {
                 _pvpControllerReady.Add(conn.LoginName);
                 _pvpControllerIdByLogin[conn.LoginName] = controllerId;
-                int setupSec = match?.SetupTimeSec ?? 15;
-                SetOrderedValue(_pvpGateDropDue, _pvpGateDropOrder, conn.LoginName, checked((ulong)_combatTick + (ulong)setupSec * SimulationClock.TicksPerSecond));
             }
             Debug.LogError($"[PVP-MATCH] Sent PVPMatchController entity {controllerId} (+team scores) to {conn.LoginName} (zone={conn.CurrentZoneName})");
 
@@ -2175,33 +2129,12 @@ namespace DungeonRunners.Networking
             Debug.LogError($"[PVP-MATCH] Drove controller {controllerId} -> FSM next-state 0x{nextState:X2} for {conn.LoginName} (server-timed)");
         }
 
-        private void ScheduleCombatTimeReminders(RRConnection conn)
-        {
-            if (conn?.LoginName == null) return;
-            var match = Gameplay.PVPMatchmaking.Instance.GetMatchForPlayer(conn.LoginName);
-            int combatSec = match?.CombatTimeSec ?? 300;
-            ulong nowTick = _combatTick;
-            var list = new List<(ulong, string)>();
-            for (int elapsed = 60; elapsed < combatSec; elapsed += 60)
-            {
-                int remMin = (combatSec - elapsed) / 60;
-                if (remMin < 1) continue;
-                string msg = remMin == 1
-                    ? "The battle will end in 1 minute!"
-                    : $"The battle will end in {remMin} minutes!";
-                list.Add((checked(nowTick + (ulong)elapsed * SimulationClock.TicksPerSecond), msg));
-            }
-            if (list.Count > 0) SetOrderedValue(_pvpCombatReminders, _pvpCombatReminderOrder, conn.LoginName, list);
-        }
-
         private void FinalizeMatchResults(Gameplay.PVPMatchmaking.Match match)
         {
             if (match == null || string.IsNullOrEmpty(match.ResultId))
                 return;
             if (TryDeferPvpMatchForPendingDisconnect(match))
                 return;
-            foreach (var login in match.ParticipantLogins)
-                RemoveOrderedValue(_pvpCombatReminders, _pvpCombatReminderOrder, login);
             DrainPendingPvpMatchResults(resultId: match.ResultId);
         }
 
@@ -3488,7 +3421,7 @@ namespace DungeonRunners.Networking
                 return;
             }
             Debug.LogError($"[STAT-SPEND] STR={savedChar.statStrength} AGI={savedChar.statAgility} END={savedChar.statEndurance} INT={savedChar.statIntellect} pts={remaining - numPoints}");
-            SendHeroStatUpdate(conn, 0x11, numPoints, statType, savedChar);
+            QueueAvatarUpdate(conn, 0x11, numPoints, statType, savedChar);
         }
 
         private void HandleStatReturnRequest(RRConnection conn, LEReader reader)
@@ -3528,7 +3461,7 @@ namespace DungeonRunners.Networking
                 return;
             }
             Debug.LogError($"[STAT-RETURN] STR={savedChar.statStrength} AGI={savedChar.statAgility} END={savedChar.statEndurance} INT={savedChar.statIntellect}");
-            SendHeroStatUpdate(conn, 0x12, numPoints, statType, savedChar);
+            QueueAvatarUpdate(conn, 0x12, numPoints, statType, savedChar);
         }
 
         private List<(int level, int fx32Value)> _respecCostCurveFx;
@@ -3702,14 +3635,16 @@ namespace DungeonRunners.Networking
             Debug.LogError($"[RESPEC] Sent respec packet, avatar={avatarId}");
         }
 
-        private void SendHeroStatUpdate(RRConnection conn, byte subType, byte numPoints, byte statType, SavedCharacter savedChar)
+        private void QueueAvatarUpdate(RRConnection conn, byte subType, byte numPoints, byte statType, SavedCharacter savedChar)
         {
             uint avatarId = GetPlayerAvatarId(conn.LoginName);
             if (avatarId == 0) return;
 
-            QueueHeroStatInput(conn, (ushort)avatarId, subType, statType, numPoints, savedChar);
-            conn.MessageQueue.EnqueueDeferred(() => BuildHeroStatUpdate(conn, (ushort)avatarId, subType, numPoints, statType), role: ClientEntityMessageRole.OwnerHeroStatUpdate);
-            Debug.LogError($"[STAT-UPDATE] Queued 0x03 sub=0x{subType:X2} pts={numPoints} stat={statType} avatar={avatarId}");
+            if (savedChar != null)
+                QueueHeroStatInput(conn, (ushort)avatarId, subType, statType, numPoints, savedChar);
+            conn.MessageQueue.EnqueueDeferred(() => BuildAvatarUpdate(conn, conn, (ushort)avatarId, subType, numPoints, statType, (ushort)avatarId),
+                role: savedChar == null ? ClientEntityMessageRole.None : ClientEntityMessageRole.OwnerHeroStatUpdate);
+            Debug.LogError($"[AVATAR-UPDATE] Queued 0x03 sub=0x{subType:X2} pts={numPoints} stat={statType} avatar={avatarId}");
 
             foreach (RRConnection viewer in GetConnectionInsertionOrderSnapshot())
             {
@@ -3718,54 +3653,36 @@ namespace DungeonRunners.Networking
                 if (!IsSameMovementRuntime(viewer, conn))
                     continue;
                 if (!_remoteAvatarIds.TryGetValue(viewer.LoginName, out Dictionary<string, ushort> avatarMap)
-                    || !avatarMap.TryGetValue(conn.LoginName, out ushort remoteAvatarId)
-                    || remoteAvatarId == 0)
+                    || !avatarMap.TryGetValue(conn.LoginName, out ushort viewerAvatarId)
+                    || viewerAvatarId == 0)
                     continue;
 
                 RRConnection capturedViewer = viewer;
-                ushort capturedRemoteAvatarId = remoteAvatarId;
-                capturedViewer.MessageQueue.EnqueueDeferred(() => BuildRemoteHeroStatUpdate(conn, capturedViewer, capturedRemoteAvatarId, subType, numPoints, statType, (ushort)avatarId));
-                Debug.LogError($"[STAT-UPDATE] Queued remote 0x03 sub=0x{subType:X2} pts={numPoints} stat={statType} avatar={remoteAvatarId} source={conn.LoginName} viewer={viewer.LoginName}");
+                ushort capturedAvatarId = viewerAvatarId;
+                capturedViewer.MessageQueue.EnqueueDeferred(() => BuildAvatarUpdate(conn, capturedViewer, capturedAvatarId, subType, numPoints, statType, (ushort)avatarId));
+                if (subType == 0x15) QueueRemoteClientControl(viewer, conn);
+                Debug.LogError($"[AVATAR-UPDATE] Queued remote 0x03 sub=0x{subType:X2} pts={numPoints} stat={statType} avatar={viewerAvatarId} source={conn.LoginName} viewer={viewer.LoginName}");
             }
         }
 
-        private byte[] BuildHeroStatUpdate(RRConnection conn, ushort avatarId, byte subType, byte numPoints, byte statType)
+        private byte[] BuildAvatarUpdate(RRConnection source, RRConnection viewer, ushort viewerAvatarId, byte subType, byte numPoints, byte statType, ushort sourceAvatarId)
         {
-            if (conn == null || !conn.IsConnected || avatarId == 0)
+            if (source == null || viewer == null || !source.IsConnected || !viewer.IsConnected || viewerAvatarId == 0
+                || source.Avatar?.Id != sourceAvatarId || (source != viewer && !IsSameMovementRuntime(source, viewer)))
                 return Array.Empty<byte>();
             var writer = new LEWriter();
             writer.WriteByte(0x03);
-            writer.WriteUInt16(avatarId);
+            writer.WriteUInt16(viewerAvatarId);
             writer.WriteByte(subType);
-            if (subType != 0x13)
-            {
-                writer.WriteByte(statType);
-                writer.WriteByte(numPoints);
-            }
-            uint capturedHPWire = GetPlayerState(conn.ConnId.ToString()).EntitySynchInfoHP;
-            if (!TryWriteCapturedPlayerEntitySynchInfo(conn, writer, avatarId, capturedHPWire, "STAT-UPDATE"))
-                return Array.Empty<byte>();
-            Debug.LogError($"[STAT-UPDATE] Built 0x03 sub=0x{subType:X2} pts={numPoints} stat={statType} avatar={avatarId} hp={capturedHPWire} tick={_combatTick}");
-            return writer.ToArray();
-        }
-
-        private byte[] BuildRemoteHeroStatUpdate(RRConnection source, RRConnection viewer, ushort remoteAvatarId, byte subType, byte numPoints, byte statType, ushort sourceAvatarId)
-        {
-            if (source == null || viewer == null || !source.IsConnected || !viewer.IsConnected || remoteAvatarId == 0)
-                return Array.Empty<byte>();
-            var writer = new LEWriter();
-            writer.WriteByte(0x03);
-            writer.WriteUInt16(remoteAvatarId);
-            writer.WriteByte(subType);
-            if (subType != 0x13)
+            if (subType is 0x11 or 0x12)
             {
                 writer.WriteByte(statType);
                 writer.WriteByte(numPoints);
             }
             uint capturedHPWire = GetPlayerState(source.ConnId.ToString()).EntitySynchInfoHP;
-            if (!TryWriteCapturedPlayerEntitySynchInfo(source, writer, sourceAvatarId, capturedHPWire, "MP-STAT"))
+            if (!TryWriteCapturedPlayerEntitySynchInfo(source, writer, sourceAvatarId, capturedHPWire, source == viewer ? "STAT-UPDATE" : "MP-STAT"))
                 return Array.Empty<byte>();
-            Debug.LogError($"[STAT-UPDATE] Built remote 0x03 sub=0x{subType:X2} pts={numPoints} stat={statType} avatar={remoteAvatarId} hp={capturedHPWire} source={source.LoginName} viewer={viewer.LoginName} tick={_combatTick}");
+            Debug.LogError($"[STAT-UPDATE] Built remote 0x03 sub=0x{subType:X2} pts={numPoints} stat={statType} avatar={viewerAvatarId} hp={capturedHPWire} source={source.LoginName} viewer={viewer.LoginName} tick={_combatTick}");
             return writer.ToArray();
         }
 
@@ -3902,7 +3819,7 @@ namespace DungeonRunners.Networking
         {
             byte level = (byte)Math.Clamp(remoteState.Level, 1, byte.MaxValue);
 
-            writer.WriteUInt32(0x06);
+            writer.WriteUInt32(HealthWire.AvatarFlags(hpWire));
             writer.WriteInt32(posX);
             writer.WriteInt32(posY);
             writer.WriteInt32(posZ);
@@ -4216,18 +4133,21 @@ namespace DungeonRunners.Networking
             if (!WriteRemoteZoneSpawnInvulnerabilityAdd(writer, playerConn, remoteModId))
                 return null;
 
-            writer.WriteByte(0x35);
-            writer.WriteUInt16(remoteBehaviorId);
-            writer.WriteByte(0x04);
-            writer.WriteByte(0x04);
-            writer.WriteByte(0xFF);
-            writer.WriteInt32(posX);
-            writer.WriteInt32(posY);
-            writer.WriteInt32(posZ);
-            writer.WriteUInt16(0);
-            GetValidationCutoff(out uint spawnCutoffTick);
-            if (!TryWriteResolvedEntitySynchInfo(writer, remoteBehaviorId, 0x04, EntitySynchInfoContext.PlayerActionResponse, "MP-SPAWN-ACTION", EntitySynchInfoDecision.HP(EntitySynchInfoOwner.Avatar, remoteHPWire, $"MP-SPAWN-ACTION source={playerConn.LoginName}", remoteBehaviorId, remoteBehaviorId, 0x04, $"remote-spawn-action; validationCutoffTick={spawnCutoffTick}", spawnCutoffTick)))
-                return null;
+            if (remoteHPWire != 0)
+            {
+                writer.WriteByte(0x35);
+                writer.WriteUInt16(remoteBehaviorId);
+                writer.WriteByte(0x04);
+                writer.WriteByte(0x04);
+                writer.WriteByte(0xFF);
+                writer.WriteInt32(posX);
+                writer.WriteInt32(posY);
+                writer.WriteInt32(posZ);
+                writer.WriteUInt16(0);
+                GetValidationCutoff(out uint spawnCutoffTick);
+                if (!TryWriteResolvedEntitySynchInfo(writer, remoteBehaviorId, 0x04, EntitySynchInfoContext.PlayerActionResponse, "MP-SPAWN-ACTION", EntitySynchInfoDecision.HP(EntitySynchInfoOwner.Avatar, remoteHPWire, $"MP-SPAWN-ACTION source={playerConn.LoginName}", remoteBehaviorId, remoteBehaviorId, 0x04, $"remote-spawn-action; validationCutoffTick={spawnCutoffTick}", spawnCutoffTick)))
+                    return null;
+            }
 
             writer.WriteByte(0x06);
 
@@ -4331,8 +4251,7 @@ namespace DungeonRunners.Networking
             _remotePlayerIds.Remove(leavingConn.LoginName);
             _pvpControllerReady.Remove(leavingConn.LoginName);
             _pvpControllerIdByLogin.Remove(leavingConn.LoginName);
-            RemoveOrderedValue(_pvpGateDropDue, _pvpGateDropOrder, leavingConn.LoginName);
-            RemoveOrderedValue(_pvpCombatReminders, _pvpCombatReminderOrder, leavingConn.LoginName);
+            _pvpGateIdsByLogin.Remove(leavingConn.LoginName);
             leavingConn.ReplicaAvatarId = 0;
             leavingConn.ReplicaBehaviorId = 0;
             leavingConn.ReplicaPlayerId = 0;
@@ -4483,15 +4402,8 @@ namespace DungeonRunners.Networking
                 if (!behaviorMap.TryGetValue(deadConn.LoginName, out ushort remoteBehaviorId)) continue;
 
                 var remoteDeathMessage = new LEWriter();
-                remoteDeathMessage.WriteByte(0x07);
-                remoteDeathMessage.WriteByte(0x36);
-                remoteDeathMessage.WriteUInt16(remoteBehaviorId);
-                GetValidationCutoff(out uint deathCutoffTick);
-                if (!TryWriteResolvedEntitySynchInfo(remoteDeathMessage, remoteBehaviorId, 0x00, EntitySynchInfoContext.PlayerActionResponse, "MP-DEATH", EntitySynchInfoDecision.HP(EntitySynchInfoOwner.Avatar, 0, $"MP-DEATH source={deadConn.LoginName}", remoteBehaviorId, remoteBehaviorId, 0x00, $"remote-death; validationCutoffTick={deathCutoffTick}", deathCutoffTick)))
-                    continue;
-                remoteDeathMessage.WriteByte(0x06);
-                SendToClient(other, remoteDeathMessage.ToArray());
-                Debug.LogError($"[MULTIPLAYER-DEATH] Sent EntitySynchInfo HP=0 to {other.LoginName} for {deadConn.LoginName}");
+                if (WriteRemoteFollowClientControlUpdate(other, deadConn, remoteDeathMessage, remoteBehaviorId, false))
+                    QueuePeerFollowClientControlBlock(other, deadConn, remoteBehaviorId, remoteDeathMessage.ToArray(), 0, false);
             }
         }
 
@@ -4632,7 +4544,7 @@ namespace DungeonRunners.Networking
                 Debug.LogError($"[SPAWN] Named waypoint '{namedWp.name}' in {conn.CurrentZoneName}: fixed=({spawnFixedX},{spawnFixedY},{spawnFixedZ}) headingFixed={conn.PlayerHeadingFixed}");
                 conn.PendingSpawnPoint = "";
             }
-            else if (!persistedPositionSpawn && _zones.TryGetValue(conn.CurrentZoneId, out Zone currentZone) && (currentZone.SpawnFixedX != 0 || currentZone.SpawnFixedY != 0))
+            else if (!persistedPositionSpawn && _zones.TryGetValue(conn.CurrentZoneId, out Zone currentZone) && (currentZone.SpawnFixedX | currentZone.SpawnFixedY | currentZone.SpawnFixedZ) != 0)
             {
                 spawnFixedX = currentZone.SpawnFixedX;
                 spawnFixedY = currentZone.SpawnFixedY;
@@ -4683,7 +4595,7 @@ namespace DungeonRunners.Networking
                 if (other.CurrentZoneGcType == conn.CurrentZoneGcType && other.InstanceId == conn.InstanceId)
                     playersInZone++;
             }
-            if (playersInZone > 0 && !proceduralSnapshotSpawn && !persistedPositionSpawn)
+            if (playersInZone > 0 && !proceduralSnapshotSpawn && !persistedPositionSpawn && !preserveAuthoredPosition)
             {
                 int angleDegrees = (playersInZone * 72) % 360;
                 spawnFixedX += UnitMover.ZRotateCosFixed(angleDegrees) * 5;
@@ -4700,21 +4612,9 @@ namespace DungeonRunners.Networking
 
         private void QueueRemoteClientControl(RRConnection viewer, RRConnection source, int delayFlushes = 0)
         {
-            if (viewer == null || source == null || string.IsNullOrEmpty(viewer.LoginName)) return;
-            if (!_remoteBehaviorIds.TryGetValue(viewer.LoginName, out var behaviorMap)
-                || !behaviorMap.TryGetValue(source.LoginName, out ushort remoteBehaviorId)
-                || remoteBehaviorId == 0) return;
-            var writer = new LEWriter();
-            writer.WriteByte(0x35);
-            writer.WriteUInt16(remoteBehaviorId);
-            writer.WriteByte(0x64);
-            writer.WriteByte(0x01);
-            if (!TryWriteRemoteAvatarEntitySynchInfo(source, writer, remoteBehaviorId, 0x64, "MP-CONTROL")) return;
-            if (delayFlushes > 0)
-                viewer.MessageQueue.EnqueueAfterFlushes(writer.ToArray(), delayFlushes);
-            else
-                QueueClientEntityStream(viewer, writer.ToArray());
-            Debug.LogError($"[MP-CONTROL] FollowClient grant queued viewer={viewer.LoginName} source={source.LoginName} behavior={remoteBehaviorId} delayFlushes={delayFlushes} sourceFunction=UnitBehavior::FollowClient@0x5202F0");
+            if (TryResolveRemoteBehaviorForViewer(viewer, source, out ushort remoteBehaviorId)
+                && TryResolvePlayerEntitySynchInfoHP(source, "MP-CONTROL", out uint hpWire) && hpWire != 0)
+                QueueRemoteFollowClientGrant(viewer, source, remoteBehaviorId, "MP-CONTROL", delayFlushes);
         }
 
         private void QueueInitialClientControl(RRConnection conn, ushort behaviorId)

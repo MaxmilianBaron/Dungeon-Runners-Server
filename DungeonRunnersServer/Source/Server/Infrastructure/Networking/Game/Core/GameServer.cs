@@ -1052,7 +1052,7 @@ namespace DungeonRunners.Networking
                     if (recordCompletion)
                     {
                         questState.CompletedQuests.Add(active.QuestId);
-                        questState.CompletedAtUnixSeconds[active.QuestId] = new DateTimeOffset(active.AcceptedAt).ToUnixTimeSeconds();
+                        questState.CompletedAtUnixSeconds[active.QuestId] = Infrastructure.ServerRuntime.ReadUnixTimeSeconds();
                     }
                     else
                     {
@@ -1374,8 +1374,11 @@ namespace DungeonRunners.Networking
                         }
                         RRConnection onlineConn = FindConnectionByCharacterId(grant.charId);
 
-                        if (onlineConn != null && onlineConn.UnitContainerId != 0)
+                        if (onlineConn != null)
                         {
+                            if (!HealthWire.CanDeliverInventory(onlineConn.IsConnected, onlineConn.IsSpawned,
+                                onlineConn.AllowFlush, onlineConn.PortalClientEntityEpochClosing, onlineConn.UnitContainerId != 0))
+                                continue;
                             string connId = onlineConn.ConnId.ToString();
                             GeneralItemData authoredItem = AuthoredGameplayCatalog.FindGeneralItem(grant.gcClass);
                             if (authoredItem == null || authoredItem.InventoryWidth <= 0 || authoredItem.InventoryHeight <= 0)
@@ -1658,19 +1661,6 @@ namespace DungeonRunners.Networking
             monster.ServerReconstructionItemLevelBonus = 0;
             monster.ServerReconstructionScalingApplied = true;
             Debug.LogError($"[SERVER-RECONSTRUCTION] area=spawn instance='{monsterInstanceKey}' monster={monster.Name}#{monster.EntityId} partySize={partySize} difficulty={monster.ServerReconstructionDifficulty} hpWire={monster.MaxHPWire} healthFactorF32={monster.HealthFactorF32} damageFactorF32={monster.DamageFactorF32} lootFactorF32={monster.LootFactorF32} policy=native-difficulty");
-        }
-
-        public void SendMonsterToGroupInZone(string zoneName, uint instanceId, Monster monster)
-        {
-            foreach (var conn in GetConnectionInsertionOrderSnapshot())
-            {
-                if (!conn.IsConnected || !conn.IsSpawned) continue;
-                if (!string.Equals(conn.CurrentZoneName, zoneName, StringComparison.OrdinalIgnoreCase)) continue;
-                if (conn.InstanceId != instanceId) continue;
-
-                SendMonsterToClient(conn, monster);
-                Debug.LogError($"[GROUP-SPAWN] Sent {monster.Name} to {conn.LoginName} in {zoneName} inst={instanceId}");
-            }
         }
 
         public void BroadcastMonsterDespawnToZone(string zoneName, uint instanceId, uint entityId)

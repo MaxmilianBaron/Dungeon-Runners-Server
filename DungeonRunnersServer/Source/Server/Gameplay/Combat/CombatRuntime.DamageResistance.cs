@@ -32,9 +32,13 @@ public partial class CombatRuntime
         return result is not (DamageResistResult.Immune or DamageResistResult.Resisted);
     }
 
-    public bool ResolveSpellDamageResistance(Monster monster, int damageTypeId, int attackerLevel, string source, out bool vulnerable)
+    public bool ResolveSpellDamageResistance(CombatTarget target, int damageTypeId, int attackerLevel, string source, out bool vulnerable, MersenneTwister rng = null)
     {
-        DamageResistResult result = CheckMonsterDamageResist(monster, 3, damageTypeId, 0x100, attackerLevel, out _, out _, source);
+        DamageResistResult result = target?.Monster is Monster monster
+            ? CheckMonsterDamageResist(monster, 3, damageTypeId, 0x100, attackerLevel, out _, out _, source)
+            : target?.PlayerState == null || target.PlayerState.HasAnyDamageImmunity || rng == null
+                ? DamageResistResult.Immune
+                : CheckPlayerDamageResist(target, null, 3, damageTypeId, 0x100, attackerLevel, rng, out _, out _, source);
         vulnerable = result == DamageResistResult.Vulnerable;
         return result != DamageResistResult.Immune && result != DamageResistResult.Resisted;
     }

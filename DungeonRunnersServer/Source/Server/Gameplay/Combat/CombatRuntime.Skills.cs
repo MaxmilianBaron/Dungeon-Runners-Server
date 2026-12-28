@@ -405,25 +405,11 @@ namespace DungeonRunners.Combat
             return false;
         }
 
-        private static ushort ComputeSpellModDurationTicks(int durationF32)
-        {
-            if (durationF32 <= 0)
-                return 0;
-            long ticks = ((long)durationF32 * CLIENT_TICKS_PER_SECOND + 0x100L) >> 8;
-            if (ticks <= 0) return 0;
-            if (ticks > ushort.MaxValue) return ushort.MaxValue;
-            return (ushort)ticks;
-        }
+        internal static ushort ComputeSpellModDurationTicks(int durationF32) =>
+            (ushort)HealthWire.EffectTimer(durationF32, true);
 
-        private static ushort ComputeEffectModFrequencyTicks(int frequencyF32)
-        {
-            if (frequencyF32 <= 0)
-                return 0;
-            long ticks = ((long)frequencyF32 * CLIENT_TICKS_PER_SECOND) >> 8;
-            if (ticks <= 0) return 0;
-            if (ticks > ushort.MaxValue) return ushort.MaxValue;
-            return (ushort)ticks;
-        }
+        internal static ushort ComputeEffectModFrequencyTicks(int frequencyF32) =>
+            (ushort)HealthWire.EffectTimer(frequencyF32, false);
 
         private static int ComputeEffectModApplyTickBudget(ushort durationTicks, ushort frequencyTicks) =>
             HealthWire.EffectBudget(durationTicks, frequencyTicks, false);

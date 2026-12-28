@@ -262,6 +262,12 @@ namespace DungeonRunners.Combat.Behavior
         public ActionSlot AlternateAction => _alternateAction;
         public ActionSlot PendingAction => _pendingAction;
         public bool CurrentActionInterruptLocked => _currentActionInterruptLocked;
+        internal bool AttackStartPending => _attackTarget2State5Pending;
+        internal (ushort Current, ushort Next, bool Pending, StateMachineSnapshot Clock, int Steps,
+            int Heading, int X, int Y, int Score, SearchDistances Range) SearchSnapshot =>
+            ((ushort)_scanSub, (ushort)(_maneuverStartPending ? ScanSubScan : _searchPendingState >= 0 ? _searchPendingState : _scanSub),
+             _maneuverStartPending || _searchPendingState >= 0, _searchSm.GetSnapshot(), _scanCountdown,
+             _scanHeadingFixed, _scanBestFixedX, _scanBestFixedY, _scanBestScore, _searchDistances);
         public uint PrimaryTargetEntityId => _primaryTargetEntityId;
         public uint AlternateTargetEntityId => _alternateTargetEntityId;
         public bool PrimaryTargetObserved => _primaryTargetObserved;

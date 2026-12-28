@@ -270,10 +270,8 @@ public partial class CombatRuntime
             int centerFixedY,
             int centerFixedZ)
         {
-            long dx = (long)centerFixedX - unitFixedX;
-            long dy = (long)centerFixedY - unitFixedY;
-            long dz = (long)centerFixedZ - unitFixedZ;
-            return ((dx * dx) >> 8) + ((dy * dy) >> 8) + ((dz * dz) >> 8);
+            return HealthWire.ImpactDistance(centerFixedX, centerFixedY, unitFixedX, unitFixedY)
+                + HealthWire.AxisSquare(centerFixedZ, unitFixedZ);
         }
 
         public static uint ProjectileFinderTieId(Monster monster)
@@ -1101,24 +1099,14 @@ public partial class CombatRuntime
             }
         }
 
-        private int ResolveMonsterAttackFrameTicks(Monster monster, int frame)
-        {
-            if (frame <= 0)
-                return 0;
-            int authoredSpeedF32 = GCDatabase.Instance.GetRequiredKnobFixed32("MonsterAttackSpeed");
-            int multiplierF32 = monster != null && monster.AttackSpeedF32 > 0
-                ? monster.AttackSpeedF32
-                : 0x100;
-            int attackSpeedF32 = (int)Math.Min(int.MaxValue, ((long)authoredSpeedF32 * Math.Max(1, multiplierF32)) >> 8);
-            int speedField = Math.Max(1, GCDatabase.RoundFixed32ToInt(attackSpeedF32)
-                + (monster?.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD") ?? 0));
-            if (monster != null && !monster.WeaponUsesProjectile && !monster.UsePrimaryActiveSkillThisAttack)
-            {
-                speedField = Math.Max(1, monster.WeaponSpeed * speedField / 100);
-                return Math.Max(1, (frame * 100) / speedField);
-            }
-            return (frame * 100) / speedField;
-        }
+        internal static int ResolveMonsterAttackSpeed(Monster monster) =>
+            HealthWire.AttackSpeed(GCDatabase.Instance.GetRequiredKnobFixed32("MonsterAttackSpeed"),
+                monster?.AttackSpeedF32 ?? 0, monster?.GetActiveAttributeModifierValue("ATTACK_SPEED_MOD") ?? 0,
+                monster is { WeaponUsesProjectile: false, UsePrimaryActiveSkillThisAttack: false } ? monster.WeaponSpeed : 100);
+
+        private static int ResolveMonsterAttackFrameTicks(Monster monster, int frame) =>
+            HealthWire.FrameDelay(frame, ResolveMonsterAttackSpeed(monster),
+                monster is { WeaponUsesProjectile: false, UsePrimaryActiveSkillThisAttack: false });
 
         private static int Fixed32SecondsToClientTicks(int secondsF32)
         {

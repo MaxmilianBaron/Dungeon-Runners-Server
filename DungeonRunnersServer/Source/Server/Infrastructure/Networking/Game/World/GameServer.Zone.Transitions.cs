@@ -12,8 +12,10 @@ namespace DungeonRunners.Networking
     {
         public void ChatChangeZone(RRConnection conn, string zoneName)
         {
-            Debug.LogError($"[CHAT-ZONE] @z command: {zoneName}");
-            ChangeZone(conn, zoneName, "");
+            if (PVPMatchmaking.Instance.GetMatchForPlayer(conn.LoginName)?.ZoneName.Equals(zoneName, StringComparison.OrdinalIgnoreCase) == true)
+                HandleClientRequestRespawn(conn, zoneErrorTransfer: true);
+            else
+                ChangeZone(conn, zoneName, AuthoredGameplayCatalog.Entrances.GetString("preview." + zoneName, true) ?? "");
         }
 
         private bool ChangeZone(
@@ -345,7 +347,7 @@ namespace DungeonRunners.Networking
         {
             // Start the idle interval when leaving a floor, after the transition
             // has been accepted and while the source instance is still selected.
-            TouchSoloDungeonInstance(conn, "zone-exit");
+            LeaveDungeonInstance(conn, "zone-exit");
             if (rememberRespawnSource && !IsPublicZone(conn.CurrentZoneName) && IsPublicZone(zoneName))
                 conn.ZonePortalSource = conn.CurrentZoneName;
             conn.CurrentZoneId = id;

@@ -7,6 +7,103 @@ module VerifiedHealth {
   newtype {:native "long"} Offset = n: int | -0x8000000000000000 <= n <= 0x7FFFFFFFFFFFFFFF
 
   class HealthWire {
+    static lemma SquareBound(n: int, bound: int)
+      requires 0 <= n <= bound
+      ensures 0 <= n*n <= bound*bound
+    {
+      assert 0 <= (bound-n)*(bound+n);
+    }
+
+    // The client truncates each squared axis before summing in fixed8.
+    // Difference of two signed world coordinates needs up to 33 signed bits.
+    static function AxisSquare(a: Signed, b: Signed): Offset
+      ensures AxisSquare(a,b) as int ==
+        ((a as int)-(b as int))*((a as int)-(b as int))/256
+      ensures 0 <= AxisSquare(a,b) <= 0xFFFFFFFFFFFFFF
+    {
+      var delta := (a as Offset) - (b as Offset);
+      var magnitude := ((if delta < 0 then -delta else delta) as Wire) as Wide;
+      SquareBound(magnitude as int,0xFFFFFFFF);
+      ((magnitude*magnitude)/256) as Offset
+    }
+
+    // Award eligibility uses the sum of three fixed8 squares. Preserve every
+    // representable result and saturate remote coordinates before narrowing.
+    static function RewardDistance(x: Signed, y: Signed, z: Signed,
+                                   cx: Signed, cy: Signed, cz: Signed): Signed
+      ensures 0 <= RewardDistance(x,y,z,cx,cy,cz)
+      ensures var d := AxisSquare(x,cx) + AxisSquare(y,cy) + AxisSquare(z,cz);
+              RewardDistance(x,y,z,cx,cy,cz) as int ==
+                (if d <= 0x7FFFFFFF then d as int else 0x7FFFFFFF)
+      ensures RewardDistance(x,y,z,cx,cy,cz) < 0x049DA400 <==>
+                AxisSquare(x,cx) + AxisSquare(y,cy) + AxisSquare(z,cz) < 0x049DA400
+    {
+      var d := AxisSquare(x,cx) + AxisSquare(y,cy) + AxisSquare(z,cz);
+      (if d <= 0x7FFFFFFF then d else 0x7FFFFFFF) as Signed
+    }
+
+    static function ImpactDistance(x: Signed, y: Signed, cx: Signed, cy: Signed): Offset
+      ensures ImpactDistance(x,y,cx,cy) as int ==
+        ((x as int)-(cx as int))*((x as int)-(cx as int))/256 +
+        ((y as int)-(cy as int))*((y as int)-(cy as int))/256
+      ensures 0 <= ImpactDistance(x,y,cx,cy) <= 0x1FFFFFFFFFFFFFE
+    { AxisSquare(x,cx) + AxisSquare(y,cy) }
+
+    static function ProjectileOverlap(distance: Offset, radius: Signed): bool
+      ensures ProjectileOverlap(distance,radius) <==>
+        radius > 0 && 0 <= (distance as int) <= (radius as int)*(radius as int)/256
+          && (radius as int)*(radius as int)/256 > 0
+    { radius >= 16 && 0 <= distance <= AxisSquare(radius,0) }
+
+    static function ImpactRank(x: Signed, y: Signed, z: Signed,
+                                cx: Signed, cy: Signed, cz: Signed,
+                                scan: Signed, radius: Signed): Offset
+      ensures ImpactRank(x,y,z,cx,cy,cz,scan,radius) ==
+        (var horizontal := ImpactDistance(x,y,cx,cy);
+         var spatial := horizontal + AxisSquare(z,cz);
+         if scan > 0 && spatial <= AxisSquare(scan,0) && ProjectileOverlap(horizontal,radius)
+         then spatial else 0x7FFFFFFFFFFFFFFF)
+      ensures ImpactRank(x,y,z,cx,cy,cz,scan,radius) == 0x7FFFFFFFFFFFFFFF ||
+              0 <= ImpactRank(x,y,z,cx,cy,cz,scan,radius) <= 0x2FFFFFFFFFFFFFD
+    {
+      var horizontal := ImpactDistance(x,y,cx,cy);
+      if !ProjectileOverlap(horizontal,radius) || scan <= 0 then 0x7FFFFFFFFFFFFFFF
+      else var spatial := horizontal + AxisSquare(z,cz);
+           if spatial <= AxisSquare(scan,0) then spatial else 0x7FFFFFFFFFFFFFFF
+    }
+
+    static function PreferImpact(distance: Offset, id: Wire, best: Offset, bestId: Wire): bool
+      ensures PreferImpact(distance,id,best,bestId) ==>
+         0 <= distance < 0x7FFFFFFFFFFFFFFF && (distance < best || (distance == best && id < bestId))
+      ensures !PreferImpact(distance,id,best,bestId) && 0 <= distance < 0x7FFFFFFFFFFFFFFF ==>
+         best < distance || (best == distance && bestId <= id)
+    { 0 <= distance < 0x7FFFFFFFFFFFFFFF && (distance < best || (distance == best && id < bestId)) }
+
+    // Reserve 1 KiB of a 1 MiB transport frame for framing and compression
+    // overhead. The stream opener is already counted, its terminator is not.
+    // -1 rejects a single oversized record, 0 rolls to a new frame, 1 appends.
+    static function SnapshotStep(used: Signed, record: Signed): Signed
+      ensures SnapshotStep(used,record) in {-1,0,1}
+      ensures SnapshotStep(used,record) == -1 <==>
+        used < 1 || used > 1047551 || record < 0 || record > 1047550
+      ensures SnapshotStep(used,record) == 1 ==>
+        (used as int) + (record as int) + 1 <= 1047552
+      ensures SnapshotStep(used,record) == 0 ==>
+        (used as int) + (record as int) + 1 > 1047552 &&
+        1 + (record as int) + 1 <= 1047552
+    {
+      if used < 1 || used > 1047551 || record < 0 || record > 1047550 then -1
+      else if record > 1047551 - used then 0 else 1
+    }
+
+    static lemma SnapshotBoundary()
+      ensures SnapshotStep(1,1047550) == 1
+      ensures SnapshotStep(2,1047550) == 0
+      ensures SnapshotStep(1,1047551) == -1
+      ensures SnapshotStep(1047551,0) == 1
+      ensures SnapshotStep(1047551,1) == 0
+    {}
+
     static function AddDamage(a: Wire, b: Wire): Wire
       ensures AddDamage(a,b) as int == (if (a as int) + (b as int) > 0xFFFFFFFF then 0xFFFFFFFF else (a as int) + (b as int))
     { AfterHealing(a,b,0xFFFFFFFF) }
@@ -49,6 +146,232 @@ module VerifiedHealth {
       var positive := ((p + 0x3FFFFFFF80000000) as Wide) + 0x80000000;
       var bits := (positive / 256 + 0x80000000) % 0x100000000;
       ((bits as Offset) - 0x80000000) as Signed
+    }
+
+    // Truncating signed quotient. Native integer division differs from
+    // Euclidean division for a negative attacker or defender offset.
+    static function TruncateRatio(n: Offset, d: Offset): Offset
+      requires -0x7FFFFFFFFFFFFFFF <= n && -0x7FFFFFFFFFFFFFFF <= d
+      ensures d == 0 ==> TruncateRatio(n,d) == 0
+      ensures d != 0 ==> (TruncateRatio(n,d) as int ==
+        (var q := (if n < 0 then -(n as int) else n as int) /
+                  (if d < 0 then -(d as int) else d as int);
+         if (n < 0) != (d < 0) then -q else q))
+    {
+      if d == 0 then 0 else
+        var a := (if n < 0 then -n else n) as Wide;
+        var b := (if d < 0 then -d else d) as Wide;
+        PeriodBound(a as int,b as int);
+        var q := (a / b) as Offset;
+        if (n < 0) != (d < 0) then -q else q
+    }
+
+    static function ClampSigned(a: Offset): Signed
+      ensures ClampSigned(a) as int == (if a < -0x80000000 then -0x80000000
+        else if a > 0x7FFFFFFF then 0x7FFFFFFF else a as int)
+    { if a < -0x80000000 then -0x80000000 else if a > 0x7FFFFFFF then 0x7FFFFFFF else a as Signed }
+
+    static function PvpDefense(rating: Signed, average: Signed, curve: Signed): Signed
+      ensures -0x800000 <= PvpDefense(rating,average,curve) <= 0x7FFFFF
+      ensures rating == 140 ==> PvpDefense(rating,average,curve) == 0
+    {
+      var adjusted := (if rating > 0 then rating as Offset else 0) - 140;
+      var ratio := ClampSigned(TruncateRatio(adjusted * 65536, average as Offset));
+      var scaled := FixedProduct(curve, ratio);
+      (((((scaled as Offset) + 0x80000000) as Wide) / 256) as Offset - 0x800000) as Signed
+    }
+
+    static function ClampedLevel(level: Signed): Signed
+      ensures 0 <= ClampedLevel(level) <= 110
+    { if level < 0 then 0 else if level > 110 then 110 else level }
+
+    static function ContactThreshold(attack: Signed, defense: Signed, attacker: Signed,
+                                     defender: Signed, pvp: bool): Signed
+      ensures !pvp ==> ContactThreshold(attack,defense,attacker,defender,pvp) >= 0xA00
+    {
+      var ar := (if attack < 0 then 0 else attack as Offset) - (if pvp then 140 else 0);
+      var dr := if pvp || defense >= 0 then defense as Offset else 0;
+      var pct := TruncateRatio(ar * 100, ar + dr);
+      var delta := if pvp then 0 else ClampedLevel(attacker) - ClampedLevel(defender);
+      var fixed := ClampSigned((ClampSigned(pct) as Offset) * 256 + (delta as Offset) * 1280);
+      if !pvp && fixed < 0xA00 then 0xA00 else fixed
+    }
+
+    static function PvpCrit(chance: Signed): Signed
+      ensures 0 <= PvpCrit(chance) <= 0x4B00
+      ensures 0 <= chance <= 0x6400 ==> PvpCrit(chance) as int == (chance as int) * 3 / 4
+    {
+      var scale := if chance <= 0 then 0 else if chance >= 0x6400 then 0x6400 else chance as Wire;
+      ((scale * 3) / 4) as Signed
+    }
+
+    static function ContactRoll(raw: Wire): Signed
+      ensures 0 <= ContactRoll(raw) < 25700
+    { (raw % 25700) as Signed }
+
+    static function ShieldRoll(raw: Wire): Signed
+      ensures 1 <= ShieldRoll(raw) <= 100
+    { (((raw / 256) % 256) % 100 + 1) as Signed }
+
+    static lemma EqualizedDuel()
+      ensures PvpDefense(99,25600,25600) == -41
+      ensures PvpDefense(140,25600,25600) == 0
+      ensures PvpCrit(768) == 576
+      ensures ContactThreshold(210,30,1,20,true) == ContactThreshold(210,30,20,1,true) == 70 * 256
+      ensures ContactThreshold(140,0,20,1,true) == 0
+      ensures ContactThreshold(0,0,1,20,false) == 10 * 256
+      ensures ContactThreshold(210,-42,1,20,true) == 250 * 256
+    {}
+
+    static function AvatarFlags(hp: Wire): Wire
+      ensures hp == 0 <==> AvatarFlags(hp) == 0x806
+      ensures hp != 0 <==> AvatarFlags(hp) == 6
+    { if hp == 0 then 0x806 else 6 }
+
+    static function StartsActivation(restore: bool, target: Wire, locked: bool): bool
+      ensures StartsActivation(restore,target,locked) <==> !restore && target != 0 && !locked
+    { !restore && target != 0 && !locked }
+
+    static lemma DropControlOnDeath()
+      ensures !StartsActivation(false,0,false)
+      ensures !StartsActivation(true,0,false)
+      ensures StartsActivation(false,1,false)
+      ensures !StartsActivation(false,1,true)
+    {}
+
+    // A unit is registered by the cell containing its center. The broad phase
+    // scans the actor's cells before the narrow phase adds both radii.
+    static function FinderCell(x: Offset): Offset
+      requires -0x100000000 <= x < 0x100000000
+      ensures FinderCell(x) as int == (x as int) / 0x8000
+      ensures -0x20000 <= FinderCell(x) < 0x20000
+    {
+      (((x + 0x100000000) as Wide / 0x8000) as Offset) - 0x20000
+    }
+
+    static function FinderAxis(x: Signed, r: Signed, other: Signed): bool
+      ensures FinderAxis(x,r,other) <==>
+        ((x as int) - (if r < 0 then 0 else r as int))/32768 <= (other as int)/32768 <=
+        ((x as int) + (if r < 0 then 0 else r as int))/32768
+    {
+      var radius := if r < 0 then 0 as Offset else r as Offset;
+      var cell := FinderCell(other as Offset);
+      FinderCell((x as Offset)-radius) <= cell <= FinderCell((x as Offset)+radius)
+    }
+
+    static function ContactRadius(actor: Signed, target: Signed): Signed
+      ensures 0 <= ContactRadius(actor,target)
+      ensures ContactRadius(actor,target) as int ==
+        var r := (if actor < 0 then 0 else actor as int) + (if target < 0 then 0 else target as int);
+        if r > 0x7FFFFFFF then 0x7FFFFFFF else r
+    {
+      var a := if actor < 0 then 0 as Signed else actor;
+      var b := if target < 0 then 0 as Signed else target;
+      if a > 0x7FFFFFFF - b then 0x7FFFFFFF else a+b
+    }
+
+    static function Contact(x: Signed, y: Signed, r: Signed,
+                            cx: Signed, cy: Signed, cr: Signed): bool
+      ensures Contact(x,y,r,cx,cy,cr) <==>
+        ImpactDistance(x,y,cx,cy) <= AxisSquare(ContactRadius(r,cr),0)
+    {
+      var radius := ContactRadius(r,cr);
+      ImpactDistance(x,y,cx,cy) <= AxisSquare(radius,0)
+    }
+
+    static lemma ContactCases()
+      ensures !FinderAxis(-1,0,0) && FinderAxis(-1,1,0)
+      ensures FinderAxis(-32768,0,-1) && !FinderAxis(-32769,0,-1)
+      ensures Contact(-110347,36291,1280,-112245,37055,1280)
+      ensures !Contact(-109832,36106,1280,-112245,37055,1280)
+      ensures Contact(-2560,0,1280,0,0,1280)
+      ensures !Contact(-0x80000000,0,0x7FFFFFFF,0x7FFFFFFF,0,0x7FFFFFFF)
+    { }
+
+    // The clock is sampled before the first replicated update. Cooldowns
+    // expire at their deadline. A weapon still plays its final frame there.
+    static function FramesLeft(deadline: Signed, now: Wire, inclusive: bool): Wire
+      ensures FramesLeft(deadline,now,inclusive) <= 65535
+      ensures FramesLeft(deadline,now,inclusive) as int ==
+        (var n := (deadline as int) - (now as int) + (if inclusive then 1 else 0);
+         if deadline <= 0 || n <= 0 then 0 else if n >= 65535 then 65535 else n)
+    {
+      if deadline <= 0 || (deadline as Wire) < now then 0 else
+        var n := (deadline as Wire) - now + (if inclusive then 1 else 0);
+        if n > 65535 then 65535 else n
+    }
+
+    static function WeaponFrames(deadline: Signed, now: Wire, pending: bool,
+                                 commit: Signed, skill: bool, target: Wire): Wire
+      ensures WeaponFrames(deadline,now,pending,commit,skill,target) <= 65535
+      ensures WeaponFrames(deadline,now,pending,commit,skill,target) ==
+        (if !pending || commit <= 0 || skill || target == 0 then 0
+         else FramesLeft(deadline,now,true))
+    {
+      if pending && commit > 0 && !skill && target != 0
+      then FramesLeft(deadline,now,true) else 0
+    }
+
+    static lemma ProductBound(m: int, n: int, bound: int)
+      requires 0 <= m <= bound && 0 <= n <= bound
+      ensures 0 <= m*n <= bound*bound
+    {
+      assert 0 <= (bound-m)*n;
+      assert 0 <= (bound-n)*bound;
+    }
+
+    static function WidenProduct(a: Wire, b: Wire): Wide
+      ensures WidenProduct(a,b) as int == (a as int) * (b as int)
+    {
+      ProductBound(a as int,b as int,0xFFFFFFFF);
+      (a as Wide) * (b as Wide)
+    }
+
+    // Round fixed8 to nearest even. Both admission and hit scheduling use
+    // the same positive speed that fits the weapon's unsigned 16-bit field.
+    static function AttackSpeed(base: Signed, mult: Signed, bonus: Signed, weapon: Signed): Signed
+      ensures 1 <= AttackSpeed(base,mult,bonus,weapon) <= 65535
+      ensures base == 25600 && mult == 256 && bonus == 0 && 1 <= weapon <= 65535 ==>
+          AttackSpeed(base,mult,bonus,weapon) == weapon
+    {
+      var scaled := if base <= 0 then (0 as Wide)
+                    else WidenProduct(base as Wire, if mult <= 0 then 256 else mult as Wire) / 256;
+      var raw := if scaled > 0x7FFFFFFF then 0x7FFFFFFF else scaled;
+      var rounded := (raw + 127 + raw / 256 % 2) / 256;
+      var sum := (rounded as Offset) + (bonus as Offset);
+      var pct := if sum <= 0 then (1 as Wide) else sum as Wide;
+      var result := if weapon <= 0 then 0 else WidenProduct(pct as Wire,weapon as Wire) / 100;
+      if result <= 0 then 1 else if result > 65535 then 65535 else result as Signed
+    }
+
+    static function FrameDelay(frame: Signed, speed: Signed, melee: bool): Signed
+      ensures FrameDelay(frame,speed,melee) >= 0
+      ensures frame > 0 && melee ==> FrameDelay(frame,speed,melee) >= 1
+      ensures frame > 0 && speed > 0 ==>
+        FrameDelay(frame,speed,melee) as int ==
+        (var n := (frame as int) * 100 / (speed as int);
+         if n == 0 && melee then 1 else if n > 0x7FFFFFFF then 0x7FFFFFFF else n)
+    {
+      if frame <= 0 then 0 else
+      var divisor := if speed <= 0 then (1 as Wide) else speed as Wide;
+      var ticks := (frame as Wide) * 100 / divisor;
+      if ticks == 0 && melee then 1 else if ticks > 0x7FFFFFFF then 0x7FFFFFFF else ticks as Signed
+    }
+
+    static function WanderDelay(raw: Wire, grouped: bool): Wire
+      ensures 90 <= WanderDelay(raw,grouped) <= 717
+      ensures grouped ==> WanderDelay(raw,grouped) as int == 3 * (90 + (raw as int) % 150)
+      ensures !grouped ==> WanderDelay(raw,grouped) as int == 90 + (raw as int) % 150
+    {
+      var delay := 90 + raw % 150;
+      if grouped then 3 * delay else delay
+    }
+
+    static function WanderRetry(raw: Wire): Wire
+      ensures (WanderRetry(raw) == 0) <==> (raw as int) % 100 < 30
+      ensures WanderRetry(raw) == 0 || WanderRetry(raw) == 450
+    {
+      if raw % 100 < 30 then 0 else 450
     }
 
     static function RoundDamage(value: Signed): Signed
@@ -115,6 +438,63 @@ module VerifiedHealth {
       assert 0 <= q;
       PositivePeriod(q,p);
     }
+
+    // Both counters start in the same frame. Only lifetime includes the
+    // last possible pulse, so the frequency must not be rounded up.
+    static function EffectTimer(secondsF32: Signed, lifetime: bool): Wire
+      ensures EffectTimer(secondsF32, lifetime) <= 65535
+      ensures secondsF32 <= 0 ==> EffectTimer(secondsF32, lifetime) == 0
+      ensures secondsF32 > 0 ==>
+        var frames := (secondsF32 as int)*30/256 + (if lifetime then 1 else 0);
+        EffectTimer(secondsF32, lifetime) as int == (if frames > 65535 then 65535 else frames)
+    {
+      if secondsF32 <= 0 then 0 else
+      var frames := (secondsF32 as Wide)*30/256 + (if lifetime then 1 else 0);
+      if frames > 65535 then 65535 else frames as Wire
+    }
+
+    static function PointIndex(draw: Wire, count: Signed): Signed
+      ensures count <= 1 ==> PointIndex(draw, count) == 0
+      ensures count > 0 ==> 0 <= PointIndex(draw, count) < count
+      ensures count > 0 ==> PointIndex(draw, count) as int == (draw as int) % (count as int)
+    {
+      if count <= 1 then 0 else (draw % (count as Wire)) as Signed
+    }
+
+    // One update belongs to the target, independent of caster order.
+    // -1 removes an expired modifier, 0 waits, 1 applies a pulse.
+    static function EffectStep(age: Wire, lifetime: Wire, period: Wire): Signed
+      ensures -1 <= EffectStep(age,lifetime,period) <= 1
+      ensures EffectStep(age,lifetime,period) == -1 <==> age >= lifetime || period == 0
+      ensures EffectStep(age,lifetime,period) == 1 <==>
+        0 < age < lifetime && period > 0 && age % period == 0
+    {
+      if age >= lifetime || period == 0 then -1
+      else if age > 0 && age % period == 0 then 1 else 0
+    }
+
+    static lemma FourPulseModifier()
+      ensures EffectTimer(256, false) == 30
+      ensures EffectTimer(1024, true) == 121
+      ensures EffectBudget(EffectTimer(1024, true), EffectTimer(256, false), false) == 4
+      ensures EffectStep(29,121,30) == 0 && EffectStep(30,121,30) == 1
+      ensures EffectStep(120,121,30) == 1 && EffectStep(121,121,30) == -1
+      ensures PointIndex(0xFFFFFFFF, 4) == 3
+    {}
+
+    // A selected character keeps its live inventory across a room transfer.
+    // Its previous component number is not usable in the new room.
+    static function CanDeliverInventory(connected: bool, spawned: bool, flushed: bool,
+                                        closing: bool, container: bool): bool
+      ensures CanDeliverInventory(connected,spawned,flushed,closing,container)
+              <==> (connected && spawned && flushed && !closing && container)
+    { connected && spawned && flushed && !closing && container }
+
+    static function AdmitRevive(request: Wire, room: Wire, ready: bool, closing: bool): bool
+      ensures AdmitRevive(request,room,ready,closing) ==> request == room && ready && !closing
+      ensures request == 0 || !ready || closing || request != room ==> !AdmitRevive(request,room,ready,closing)
+      ensures request != 0 && request == room && ready && !closing ==> AdmitRevive(request,room,ready,closing)
+    { request != 0 && request == room && ready && !closing }
 
     // A regular modifier first fires after one period. An aura also fires
     // immediately. Expiry is exclusive and duration zero has no deadline.
@@ -246,6 +626,45 @@ module VerifiedHealth {
         <= 0xFFFFFFFFFFFFFFFF;
       }
     }
+
+    // The damage amount already carries eight fractional bits. The extra
+    // fixed-point division and the one-unit bias are both part of the curve.
+    static lemma CurveProduct(r: nat, d: nat)
+      requires d > 0
+      ensures (r > 0xFFFFFFFFFFFF / d) <==> (r*d > 0xFFFFFFFFFFFF)
+    {
+      var q := 0xFFFFFFFFFFFF / d;
+      assert 0xFFFFFFFFFFFF == q*d + 0xFFFFFFFFFFFF % d;
+      if r > q {
+        MulLe(q+1, r, d);
+        assert (q+1)*d == q*d + d;
+      } else {
+        MulLe(r, q, d);
+      }
+    }
+
+    static function PvpCurve(amount: Wire, source: Signed, target: Signed): Wire
+      ensures source <= 0 || target <= 0 ==> PvpCurve(amount,source,target) == 0
+      ensures source > 0 && target > 0 ==>
+        var ratio := ((amount as int)*65536)/(source as int) + 1;
+        var damage := (ratio*(target as int))/65536;
+        PvpCurve(amount,source,target) as int ==
+          (if damage > 0xFFFFFFFF then 0xFFFFFFFF else damage)
+    {
+      if source <= 0 || target <= 0 then 0 else
+        var divisor := source as Wide;
+        var factor := target as Wide;
+        var ratio := (amount as Wide)*65536/divisor + 1;
+        CurveProduct(ratio as int, factor as int);
+        if ratio > 0xFFFFFFFFFFFF/factor then 0xFFFFFFFF
+        else (ratio*factor/65536) as Wire
+    }
+
+    static lemma FractionalImpact()
+      ensures PvpCurve(3876,76800,1048114) == 52904
+      ensures PvpCurve(4547,76800,1048114) == 62068
+      ensures PvpCurve(0xFFFFFFFF,1,0x7FFFFFFF) == 0xFFFFFFFF
+    {}
 
     static function Scale(damageWire: Wire, percent: Signed): Wire
       ensures percent <= 0 ==> Scale(damageWire, percent) == 0

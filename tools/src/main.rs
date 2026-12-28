@@ -1,6 +1,8 @@
 mod audit;
+mod content;
 mod healthtrace;
 mod package;
+mod persistence;
 mod replay;
 mod runtime;
 #[cfg(test)]
@@ -26,6 +28,16 @@ fn run(command: &mut Command) -> Result<()> {
 
 fn execute() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if let [cmd, dest] = args.as_slice()
+        && cmd == "quests"
+    {
+        return content::quests::audit(Some(dest));
+    }
+    if let [cmd, dest] = args.as_slice()
+        && cmd == "catalog"
+    {
+        return content::catalog(false, Some(dest));
+    }
     if let [cmd, server, client, id] = args.as_slice()
         && cmd == "healthtrace"
     {
@@ -86,6 +98,9 @@ fn execute() -> Result<()> {
     }
     match cmd.as_str() {
         "generate" | "verify" => verify::proofs(cmd == "generate"),
+        "catalog" | "generate-entries" => content::catalog(cmd == "generate-entries", None),
+        "quests" => content::quests::audit(None),
+        "benchmark-saves" => persistence::benchmark(),
         "architecture" => audit::architecture(),
         "coverage" => audit::coverage(None),
         "doctor" => runtime::doctor(),
@@ -95,6 +110,8 @@ fn execute() -> Result<()> {
         "check" => {
             runtime::doctor()?;
             audit::architecture()?;
+            content::catalog(false, None)?;
+            content::quests::audit(None)?;
             runtime::test(true)?;
             audit::coverage(None)?;
             verify::proofs(false)?;
@@ -112,7 +129,7 @@ fn execute() -> Result<()> {
         _ => Err(USAGE.into()),
     }
 }
-const USAGE: &str = "dr-tools doctor | check | matrix | clean | verify | generate | test | package | benchmark | worlds | architecture | coverage [CATALOG] | fuzz ZONE SEED_HEX | profile SERVER_LOG | report RESULTS... | replay VISIT.json | healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID";
+const USAGE: &str = "dr-tools doctor | check | matrix | clean | verify | generate | test | package | benchmark | worlds | architecture | catalog [ZONES.json] | generate-entries | quests [QUESTS.json] | benchmark-saves | coverage [CATALOG] | fuzz ZONE SEED_HEX | profile SERVER_LOG | report RESULTS... | replay VISIT.json | healthtrace SERVER_LOG CLIENT_LOG ENTITY_ID";
 
 fn main() -> ExitCode {
     match execute() {

@@ -180,9 +180,8 @@ namespace DungeonRunners.Networking
         {
             var root = new ClientEntityRootRecord(id);
             WriteGCType(root.Type, "PVPMatchController", preserveCase: true);
-            root.Initialize.WriteUInt32(0);
-            root.Initialize.WriteByte(0x00);
-            root.Initialize.WriteByte(0x00);
+            root.Initialize.WriteBytes(System.Convert.FromHexString(AuthoredGameplayCatalog.Entrances.GetString(
+                "pvp.controller." + (match?.Phase ?? PVPMatchmaking.Match.MatchPhase.Setup))));
             if (match != null && match.Archetype == PVPMatchmaking.Archetype.GroupPracticeMatch)
             {
                 root.Initialize.WriteByte(0x01);

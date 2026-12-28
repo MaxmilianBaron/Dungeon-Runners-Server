@@ -344,7 +344,7 @@ public partial class CombatRuntime
             AuthoredArchetypeAncestry = BuildAuthoredArchetypeAncestry(spawnGcType, creatureData.gcType),
             EncounterGroupKey = encounterGroupKey,
             SpawnBehaviourType = spawnBehaviourType,
-            PlainUnitBehavior = !isAlive && isOneHit && string.Equals(
+            PlainUnitBehavior = string.Equals(
                 authoredCreature?.GetChild("Behavior")?.Extends, "UnitBehavior", StringComparison.OrdinalIgnoreCase)
         };
 

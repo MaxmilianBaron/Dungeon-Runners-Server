@@ -480,18 +480,10 @@ namespace DungeonRunners.Combat
                         int rngBeforeTimer = roomRng?.CallsSinceReseed ?? -1;
                         uint raw = RngLedger.Generate(roomRng, "room", "Wander::timer", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}", ws.EntityId);
                         ws.InitialTimerInitialized = true;
-                        uint decision = raw % 150;
-                        ushort timer = (ushort)(decision + 90);
-
-                        if (ws.CanWander)
-                        {
-                            timer = (ushort)(timer * 3);
-                        }
-
-                        ws.Timer = timer;
+                        ws.Timer = (ushort)HealthWire.WanderDelay(raw, ws.CanWander);
                         ws.State = 4;
                         Debug.LogError($"[WANDER-PHASE] entity={ws.EntityId} event=timer-start tick={SimulationClock.SimulationTick} state={ws.State} raw=0x{raw:X8} timer={ws.Timer} rng={rngBeforeTimer}->{roomRng?.CallsSinceReseed ?? -1}");
-                        LogVerboseWander($"[WANDER-RNG] entity={ws.EntityId} state=3 timer raw=0x{raw:X8} roll={decision} timer={timer} canWander={ws.CanWander} rng={rngBeforeTimer}->{roomRng?.CallsSinceReseed ?? -1} stream=room");
+                        LogVerboseWander($"[WANDER-RNG] entity={ws.EntityId} state=3 timer raw=0x{raw:X8} roll={raw % 150u} timer={ws.Timer} canWander={ws.CanWander} rng={rngBeforeTimer}->{roomRng?.CallsSinceReseed ?? -1} stream=room");
                     }
                     break;
 
@@ -510,18 +502,12 @@ namespace DungeonRunners.Combat
                     {
                         int rngBeforeMoveCheck = roomRng?.CallsSinceReseed ?? -1;
                         uint raw = RngLedger.Generate(roomRng, "room", "Wander::move-check", $"{ws.Monster?.Name ?? "monster"}#{ws.EntityId}", ws.EntityId);
-                        uint roll = raw % 100;
-                        Debug.LogError($"[WANDER-PHASE] entity={ws.EntityId} event=move-check tick={SimulationClock.SimulationTick} state={ws.State} raw=0x{raw:X8} roll={roll} timer={ws.Timer} rng={rngBeforeMoveCheck}->{roomRng?.CallsSinceReseed ?? -1}");
-                        LogVerboseWander($"[WANDER-RNG] entity={ws.EntityId} state=4 move-check raw=0x{raw:X8} roll={roll} rng={rngBeforeMoveCheck}->{roomRng?.CallsSinceReseed ?? -1} stream=room");
+                        ws.Timer = (ushort)HealthWire.WanderRetry(raw);
+                        Debug.LogError($"[WANDER-PHASE] entity={ws.EntityId} event=move-check tick={SimulationClock.SimulationTick} state={ws.State} raw=0x{raw:X8} roll={raw % 100u} timer={ws.Timer} rng={rngBeforeMoveCheck}->{roomRng?.CallsSinceReseed ?? -1}");
+                        LogVerboseWander($"[WANDER-RNG] entity={ws.EntityId} state=4 move-check raw=0x{raw:X8} roll={raw % 100u} rng={rngBeforeMoveCheck}->{roomRng?.CallsSinceReseed ?? -1} stream=room");
 
-                        if (roll < 30)
-                        {
+                        if (ws.Timer == 0)
                             ws.State = 1;
-                        }
-                        else
-                        {
-                            ws.Timer = 450;
-                        }
                     }
                     break;
 

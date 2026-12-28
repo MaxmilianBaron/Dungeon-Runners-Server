@@ -70,7 +70,7 @@ namespace DungeonRunners.Combat
             return target != null;
         }
 
-        private IEnumerable<CombatTarget> GetCombatTargetsInEntityOrder()
+        internal IEnumerable<CombatTarget> GetCombatTargetsInEntityOrder()
         {
             foreach (uint entityId in _entityUpdates)
                 if (!IsSummonInitializationPending(entityId) && TryGetCombatTarget(entityId, out CombatTarget target))

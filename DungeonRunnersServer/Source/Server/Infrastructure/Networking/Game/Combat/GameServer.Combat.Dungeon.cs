@@ -199,12 +199,10 @@ public partial class GameServer
             return $"{owner}:{zoneName ?? string.Empty}";
         }
 
-        private void ForgetSoloDungeonInstance(string key, string zoneName, uint instanceId, string reason)
+        private void ReleaseDungeonInstance(string key, string zoneName, uint instanceId, string reason)
         {
-            if (string.IsNullOrEmpty(key))
-                return;
-
-            _soloDungeons.Remove(key);
+            if (key != null)
+                _soloDungeons.Remove(key);
             string instanceKey = $"{zoneName ?? string.Empty}_inst{instanceId}";
             _zoneInstanceLayoutSeeds.Remove(instanceKey);
             _zoneInstanceRoomSeeds.Remove(instanceKey);
@@ -229,7 +227,7 @@ public partial class GameServer
             if (_soloDungeons.IsExpired(key, _combatTick))
             {
                 expired = true;
-                ForgetSoloDungeonInstance(key, zoneName, instanceId, "memory-expired");
+                ReleaseDungeonInstance(key, zoneName, instanceId, "memory-expired");
                 instanceId = 0;
                 return false;
             }
@@ -238,15 +236,20 @@ public partial class GameServer
             return true;
         }
 
-        private void TouchSoloDungeonInstance(RRConnection conn, string reason)
+        private void LeaveDungeonInstance(RRConnection conn, string reason)
         {
             if (conn == null || string.IsNullOrEmpty(conn.CurrentZoneName) || IsPublicZone(conn.CurrentZoneName))
                 return;
-            if (GroupDirectory.Instance.GetGroupForConn(conn.ConnId) != null)
-                return;
-
             string key = GetSoloDungeonInstanceOwnerKey(conn, conn.CurrentZoneName);
-            if (!_soloDungeons.Touch(key, _combatTick)) return;
+            if (!_soloDungeons.TryGet(key, out uint room) || room != conn.InstanceId)
+            {
+                if (conn.InstanceId is > 0 and < 0x80000000 && !GetConnectionInsertionOrderSnapshot().Any(other =>
+                    other != conn && other.IsConnected && other.InstanceId == conn.InstanceId &&
+                    string.Equals(other.CurrentZoneName, conn.CurrentZoneName, StringComparison.OrdinalIgnoreCase)))
+                    ReleaseDungeonInstance(null, conn.CurrentZoneName, conn.InstanceId, reason);
+                return;
+            }
+            _soloDungeons.Touch(key, _combatTick);
             Debug.LogError($"[INSTANCE-STATE] zone={conn.CurrentZoneName} owner={key} instance={conn.InstanceId:X8} state=touch reason={reason ?? "unknown"}");
         }
 
@@ -289,7 +292,7 @@ public partial class GameServer
             {
                 if (_soloDungeons.IsExpired(key, _combatTick))
                 {
-                    ForgetSoloDungeonInstance(key, zoneName, instanceId, "allocate-expired");
+                    ReleaseDungeonInstance(key, zoneName, instanceId, "allocate-expired");
                 }
                 else
                 {
@@ -304,27 +307,23 @@ public partial class GameServer
             return instanceId;
         }
 
-        public int ResetSoloDungeonInstances(RRConnection conn)
+        public int ResetSoloDungeonInstances(RRConnection conn) => conn == null ? 0 : SweepSoloDungeons(conn);
+
+        private int SweepSoloDungeons(RRConnection owner)
         {
-            if (conn == null)
-                return 0;
-
-            uint charId = GetCharSqlId(conn);
-            string ownerPrefix = (charId != 0 ? $"char{charId}" : "char0") + ":";
-            var ownerKeys = _soloDungeons.SnapshotKeys(ownerPrefix);
-
+            string prefix = owner == null ? string.Empty : GetSoloDungeonInstanceOwnerKey(owner, "");
+            var connections = GetConnectionInsertionOrderSnapshot();
             int resetCount = 0;
-            foreach (string key in ownerKeys)
+            foreach (string key in _soloDungeons.SnapshotKeys(prefix))
             {
-                if (!_soloDungeons.TryGet(key, out uint instanceId))
-                    continue;
-                string zoneName = key.Substring(ownerPrefix.Length);
-                ForgetSoloDungeonInstance(key, zoneName, instanceId, "reset-instances");
+                if (!_soloDungeons.TryGet(key, out uint instanceId)) continue;
+                if (owner == null && (!_soloDungeons.IsExpired(key, _combatTick) ||
+                    connections.Any(c => c.IsConnected && c.InstanceId == instanceId))) continue;
+                string zoneName = key.Substring(key.IndexOf(':') + 1);
+                ReleaseDungeonInstance(key, zoneName, instanceId, owner == null ? "memory-expired" : "reset-instances");
                 resetCount++;
             }
-
-            ClearStaleSoloWaypoint(conn, ClearTownPortalFromDB);
-            Debug.LogError($"[GROUP] ResetSoloDungeonInstances conn={conn.ConnId} char={charId:X8} reset {resetCount} solo instance(s)");
+            if (owner != null) ClearStaleSoloWaypoint(owner, ClearTownPortalFromDB);
             return resetCount;
         }
 

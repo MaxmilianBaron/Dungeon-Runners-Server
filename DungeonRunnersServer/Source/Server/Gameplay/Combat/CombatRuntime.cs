@@ -479,6 +479,7 @@ namespace DungeonRunners.Combat
 
         public event Action<Monster> OnMonsterSpawned;
         public Func<Monster, byte> ResolveMonsterDifficulty { get; set; }
+        internal Func<uint, uint, bool> ArePvpOpponents { get; set; }
         public event Action<Monster> OnMonsterDespawned;
         public event Action<Monster> OnStockUnitDead;
         public event Action<Monster> OnStockUnitRespawned;
@@ -636,9 +637,6 @@ namespace DungeonRunners.Combat
             _entityUpdates.Remove(entityId);
         }
 
-        // A returning client initializes its avatar before receiving the
-        // surviving monsters. Their first movement query must see this tick's
-        // avatar update. Preserve admission/removal times and monster order.
         internal void PrepareSoloRoomSnapshot(uint avatarId, string instanceKey)
         {
             if (!_players.TryGetValue(avatarId, out var avatar)
@@ -704,10 +702,13 @@ namespace DungeonRunners.Combat
                     RestoreSoloWander(unit);
                 }
             }
+            AdmitRoomAvatar(avatarId, instanceKey);
+        }
 
+        // Room snapshots initialize the avatar before the surviving monsters.
+        internal void AdmitRoomAvatar(uint avatarId, string instanceKey) =>
             _entityUpdates.MoveBeforeFirst(avatarId, id =>
                 _activeMonsters.TryGetValue(id, out var monster) && MatchesInstance(monster, instanceKey));
-        }
 
         private static void RestoreSoloWander(Monster unit)
         {
@@ -1103,45 +1104,36 @@ namespace DungeonRunners.Combat
                 || player.PlayerState == null)
                 return;
 
-            bool touchingMonsters = false;
-            uint touchingMonsterEntityId = 0;
-            int actorRadiusFixed = ResolveAvatarCombatRadiusFixed();
+            uint contact = 0;
+            int radius = ResolvePlayerUnitBehaviorRadiusF32(player.PlayerState);
+            int x = player.PredictedLocation2DFixedX, y = player.PredictedLocation2DFixedY;
             string instanceKey = RoomRuntime.NormalizeInstanceKey(player.InstanceKey);
-
-            foreach (uint candidateEntityId in _entityUpdates)
+            foreach (uint candidateId in _entityUpdates)
             {
-                if (!_activeMonsters.TryGetValue(candidateEntityId, out Monster monster)
-                    || monster == null
-                    || !monster.IsAlive
-                    || !monster.UnitDescIsAlive
-                    || monster.Behavior?.SpawnActive == true
-                    // UnitFinder2 first visits cells covered by the predicted avatar
-                    // radius. Only the subsequent overlap test adds the other radius.
-                    || !UnitFinderScanContainsMembershipFixed(player.PredictedLocation2DFixedX, player.PredictedLocation2DFixedY,
-                        actorRadiusFixed, monster.PosFixedX, monster.PosFixedY)
-                    || !IsMonsterEntityUpdateAdmitted(monster, simulationTick)
-                    || !string.Equals(instanceKey, RoomRuntime.NormalizeInstanceKey(monster.InstanceKey), StringComparison.OrdinalIgnoreCase)
-                    || !TryPeekMonsterClientVisiblePositionFixed(monster, entityId, out int monsterFixedX, out int monsterFixedY, out _))
+                if (candidateId == entityId || !TryGetCombatTarget(candidateId, out var other) || !other.IsAlive
+                    || !UnitFinderScanContainsMembershipFixed(x, y, radius, other.UnitFinderMembershipPosFixedX, other.UnitFinderMembershipPosFixedY)
+                    || !string.Equals(instanceKey, RoomRuntime.NormalizeInstanceKey(other.InstanceKey), StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                if (!TestUnitCollisionFixed(
-                    player.PredictedLocation2DFixedX,
-                    player.PredictedLocation2DFixedY,
-                    actorRadiusFixed,
-                    monsterFixedX,
-                    monsterFixedY,
-                    ResolveUnitBehaviorRadius130F32(monster)))
+                if (other.Monster is Monster monster)
+                {
+                    if (!monster.UnitDescIsAlive || monster.Behavior?.SpawnActive == true
+                        || !IsMonsterEntityUpdateAdmitted(monster, simulationTick)
+                        || !TryPeekMonsterClientVisiblePositionFixed(monster, entityId, out int mx, out int my, out _)
+                        || !TestUnitCollisionFixed(x, y, radius, mx, my, ResolveUnitBehaviorRadius130F32(monster)))
+                        continue;
+                }
+                else if (!TestUnitCollisionFixed(x, y, radius, other.ClientSimulationPosFixedX, other.ClientSimulationPosFixedY,
+                    ResolvePlayerUnitBehaviorRadiusF32(other.PlayerState)) || ArePvpOpponents?.Invoke(entityId, candidateId) != true)
                     continue;
-
-                touchingMonsters = true;
-                touchingMonsterEntityId = monster.EntityId;
+                contact = candidateId;
                 break;
             }
 
-            player.OwnerAckFollowClientTouchingMonsters = touchingMonsters;
-            player.OwnerAckFollowClientTouchingMonsterEntityId = touchingMonsterEntityId;
+            player.OwnerAckFollowClientTouchingMonsters = contact != 0;
+            player.OwnerAckFollowClientTouchingMonsterEntityId = contact;
             player.OwnerAckFollowClientSpeedPerFrameF32 = player.PlayerState.CacheAvatarMovementSpeedPerFrame(
-                touchingMonsters,
+                contact != 0,
                 out player.OwnerAckFollowClientEffectiveSpeedModF32,
                 out player.OwnerAckFollowClientEffectiveSpeedF32);
         }

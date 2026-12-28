@@ -1085,7 +1085,7 @@ public static class AuthoredGameplayCatalog
                     });
                     continue;
                 }
-                if (IsCreature(placement, placementDescription))
+                if (AuthoredWorldLayout.IsKindOf(placement, "StockUnit"))
                 {
                     if (!DungeonSpawns.TryGetValue(zone, out List<DungeonSpawnData> spawns))
                     {
@@ -1216,14 +1216,14 @@ public static class AuthoredGameplayCatalog
         return data;
     }
 
+    internal static readonly System.Resources.ResourceSet Entrances = new(typeof(AuthoredGameplayCatalog).Assembly.GetManifestResourceStream("DungeonRunners.Resources.ZoneEntries.resources"));
     private static void FinalizeZoneSpawns()
     {
         foreach (AuthoredZoneData zone in Zones)
         {
             if (!WaypointsByZone.TryGetValue(zone.Name, out List<ZoneWaypointData> waypoints))
                 continue;
-            string requested = zone.RespawnSpawnPoint;
-            ZoneWaypointData spawn = waypoints.FirstOrDefault(waypoint => string.Equals(waypoint.name, requested, StringComparison.OrdinalIgnoreCase));
+            ZoneWaypointData spawn = waypoints.Find(waypoint => string.Equals(waypoint.name, Entrances.GetString(zone.Name, true) ?? zone.RespawnSpawnPoint, StringComparison.OrdinalIgnoreCase));
             if (spawn == null)
                 continue;
             zone.SpawnFixedX = spawn.PosFixedX;
@@ -1675,7 +1675,7 @@ public static class AuthoredGameplayCatalog
         string evidence = string.Join("|", GCDatabase.Instance.GetInheritanceChainPaths(placement.Extends)).ToLowerInvariant();
         if (!evidence.Contains("noncombatinteractive") && !evidence.Contains("interactives."))
             return null;
-        if (evidence.Contains("chest") || description.EnumeratePropertiesInOrder().Any(property => property.Key.StartsWith("ItemGenerator", StringComparison.OrdinalIgnoreCase))) return "chest";
+        if (evidence.Contains("chest") || description.EnumeratePropertiesInOrder().Any(property => property.Key.StartsWith("ItemGenerator", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(property.Value))) return "chest";
         if (evidence.Contains("teleport") || description.HasProperty("TeleportZone")) return "teleporter";
         if (evidence.Contains("shrine") || description.HasProperty("SpellEffect")) return "shrine";
         if (evidence.Contains("gate") || evidence.Contains("door")) return "gate";

@@ -75,7 +75,7 @@ namespace DungeonRunners.Combat
 
         public static int ProjectileCollisionRadiusF32(int targetCollisionRadiusF32, int projectileSizeF32)
         {
-            return Math.Max(0, targetCollisionRadiusF32) + ProjectileRadiusFromAuthoredSizeF32(projectileSizeF32);
+            return HealthWire.AddSigned(Math.Max(0, targetCollisionRadiusF32), ProjectileRadiusFromAuthoredSizeF32(projectileSizeF32));
         }
 
         public static bool TestProjectilePointUnitCollisionFixed(
@@ -90,32 +90,8 @@ namespace DungeonRunners.Combat
             radiusFixed = Math.Max(0, radiusFixed);
             if (radiusFixed <= 0)
                 return false;
-            long dxFixed = (long)pointFixedX - centerFixedX;
-            long dyFixed = (long)pointFixedY - centerFixedY;
-            distSqFixed = NativeUnitTestCollisionDistanceSqFixed8(dxFixed, dyFixed);
-            long nativeRadiusSqFixed8 = NativeUnitTestCollisionRadiusSqFixed8(radiusFixed);
-            return NativeUnitTestCollisionSqFixed8(distSqFixed, nativeRadiusSqFixed8);
-        }
-
-        private static long NativeUnitTestCollisionDistanceSqFixed8(long dxFixed, long dyFixed)
-        {
-            return ((dxFixed * dxFixed) >> 8) + ((dyFixed * dyFixed) >> 8);
-        }
-
-        private static long NativeUnitTestCollisionRadiusSqFixed8(int radiusFixed)
-        {
-            if (radiusFixed <= 0)
-                return 0;
-            return ((long)radiusFixed * radiusFixed) >> 8;
-        }
-
-        private static bool NativeUnitTestCollisionSqFixed8(long distanceSqFixed8, long radiusSqFixed8)
-        {
-            if (radiusSqFixed8 <= 0)
-                return false;
-            if (distanceSqFixed8 < 0)
-                distanceSqFixed8 = 0;
-            return distanceSqFixed8 <= radiusSqFixed8;
+            distSqFixed = HealthWire.ImpactDistance(pointFixedX, pointFixedY, centerFixedX, centerFixedY);
+            return HealthWire.ProjectileOverlap(distSqFixed, radiusFixed);
         }
 
         public static int ProjectileInitialDistanceF32(int ownerRadiusF32)

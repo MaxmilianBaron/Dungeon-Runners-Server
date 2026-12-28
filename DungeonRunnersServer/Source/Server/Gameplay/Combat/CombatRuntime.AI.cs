@@ -478,50 +478,11 @@ public partial class CombatRuntime
             return (actorBand & candidateBand) != 0 && actorPriority <= candidatePriority;
         }
 
-        private static bool TestUnitCollisionFixed(
-            int candidateFixedX,
-            int candidateFixedY,
-            int actorRadiusFixed,
-            int unitFixedX,
-            int unitFixedY,
-            int unitRadiusFixed)
-        {
-            long dxFixed = (long)unitFixedX - candidateFixedX;
-            long dyFixed = (long)unitFixedY - candidateFixedY;
-            long distanceSquaredFixed = ((dxFixed * dxFixed) >> 8) + ((dyFixed * dyFixed) >> 8);
-            int radiusFixed = SaturatingAddFixed8(Math.Max(0, actorRadiusFixed), Math.Max(0, unitRadiusFixed));
-            long radiusSquaredFixed = ((long)radiusFixed * radiusFixed) >> 8;
-            return distanceSquaredFixed <= radiusSquaredFixed;
-        }
+        private static bool TestUnitCollisionFixed(int x, int y, int radius, int otherX, int otherY, int otherRadius)
+            => HealthWire.Contact(x, y, radius, otherX, otherY, otherRadius);
 
-        internal static bool UnitFinderScanContainsMembershipFixed(
-            int candidateFixedX,
-            int candidateFixedY,
-            int scanRadiusFixed,
-            int membershipFixedX,
-            int membershipFixedY)
-        {
-            int radiusFixed = Math.Max(0, scanRadiusFixed);
-            int minGridX = UnitFinderGridIndexFixed((long)candidateFixedX - radiusFixed);
-            int maxGridX = UnitFinderGridIndexFixed((long)candidateFixedX + radiusFixed);
-            int minGridY = UnitFinderGridIndexFixed((long)candidateFixedY - radiusFixed);
-            int maxGridY = UnitFinderGridIndexFixed((long)candidateFixedY + radiusFixed);
-            int membershipGridX = UnitFinderGridIndexFixed(membershipFixedX);
-            int membershipGridY = UnitFinderGridIndexFixed(membershipFixedY);
-            return membershipGridX >= minGridX
-                && membershipGridX <= maxGridX
-                && membershipGridY >= minGridY
-                && membershipGridY <= maxGridY;
-        }
-
-        private static int UnitFinderGridIndexFixed(long fixedCoordinate)
-        {
-            const int cellSizeFixed = 128 << 8;
-            long quotient = fixedCoordinate / cellSizeFixed;
-            if (fixedCoordinate < 0 && fixedCoordinate % cellSizeFixed != 0)
-                quotient--;
-            return (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, quotient));
-        }
+        internal static bool UnitFinderScanContainsMembershipFixed(int x, int y, int radius, int otherX, int otherY)
+            => HealthWire.FinderAxis(x, radius, otherX) && HealthWire.FinderAxis(y, radius, otherY);
 
         private int ResolveAvatarCollisionBand()
         {
@@ -571,7 +532,7 @@ public partial class CombatRuntime
 
         private bool DispatchMonsterBehaviorUpdateTargets(MeleeBehaviorContext context)
         {
-            if (context?.Monster == null)
+            if (context?.Monster == null || (AuthoredGameplayCatalog.ZonesByName.TryGetValue(context.Monster.ZoneName ?? "", out var zone) && zone.IsTown))
                 return false;
             Monster monster = context.Monster;
             uint previousTargetEntityId = monster.TargetId;
@@ -1664,12 +1625,9 @@ public partial class CombatRuntime
                 !ShouldRegisterWander(monster.IdleAction, monster.WanderRangeF32))
                 return;
             ResumeIdleWander(monster);
-            if (!WanderSimulator.Instance.IsRegisteredEntity(monster.EntityId))
-            {
-                bool canWander = !string.IsNullOrWhiteSpace(monster.EncounterGroupKey);
-                Debug.LogError($"[WANDER-LEASH] {monster.Name}#{monster.EntityId} canWander={canWander} encGroup='{monster.EncounterGroupKey}' source=Unit+0x30c-EncounterObject");
-                WanderSimulator.Instance.RegisterMonster(monster, canWander, false);
-            }
+            bool canWander = !string.IsNullOrWhiteSpace(monster.EncounterGroupKey);
+            Debug.LogError($"[WANDER-LEASH] {monster.Name}#{monster.EntityId} canWander={canWander} encGroup='{monster.EncounterGroupKey}' source=Unit+0x30c-EncounterObject");
+            WanderSimulator.Instance.RegisterMonster(monster, canWander, false);
         }
 
     }

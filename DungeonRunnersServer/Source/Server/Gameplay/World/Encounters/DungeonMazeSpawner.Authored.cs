@@ -131,6 +131,7 @@ namespace DungeonRunners.Gameplay
             ReservePlacements(snapshot, world.Entities, 0, 0);
             var rng = new CombatRandom(seed);
             PopulatePlacements(snapshot, world.Root, null, null, world.Entities, rng);
+            snapshot.PathMap = PathMapBuilder.ApplyPlacementBlockers(map, snapshot.WorldEntities);
             snapshot.LayoutRandomCalls = rng.CallsSinceReseed;
             return snapshot;
         }

@@ -35,13 +35,13 @@ namespace DungeonRunners.Networking
             return _soloDungeons.TryGet(key, out uint roomId) && roomId == conn.InstanceId;
         }
 
-        private void HandleClientRequestRespawn(RRConnection conn, bool zoneErrorTransfer = false)
+        private void HandleClientRequestRespawn(RRConnection conn, bool zoneErrorTransfer = false, bool admitted = false)
         {
             using var trace = SimulationParityLedger.EnterOperationPhase("respawn", conn == null ? null : GetInstanceZoneKey(conn), (uint?)conn?.Avatar?.Id);
             if (SimulationParityLedger.OperationTracking)
                 SimulationParityLedger.RecordOperation("respawn", "request", new
                 {
-                    zoneErrorTransfer, SourceAddress = conn?.ZoneSourceAddressId, CompletedAddress = conn?.CompletedZoneErrorRespawnAddress
+                    zoneErrorTransfer, SourceAddress = conn?.ZoneSourceAddressId
                 });
             Debug.LogError($"[RESPAWN] HandleClientRequestRespawn for {conn?.LoginName ?? ""}");
 
@@ -63,14 +63,6 @@ namespace DungeonRunners.Networking
                     return;
                 }
 
-                if (zoneErrorTransfer && !restoreFullHealth && conn.CompletedZoneErrorRespawnAddress == conn.ZoneSourceAddressId)
-                {
-                    if (SimulationParityLedger.OperationTracking)
-                        SimulationParityLedger.RecordOperation("respawn", "duplicate", new { conn.ZoneSourceAddressId });
-                    Debug.LogError("[RESPAWN] state=ignored reason=zone-error-recovery-already-committed");
-                    return;
-                }
-
                 if (_duelRuntime.IsInDuel(conn.LoginName))
                 {
                     Debug.LogError("[RESPAWN] state=blocked reason=duel-does-not-allow-respawn");
@@ -78,9 +70,10 @@ namespace DungeonRunners.Networking
                 }
 
                 Gameplay.PVPMatchmaking.Match match = Gameplay.PVPMatchmaking.Instance.GetMatchForPlayer(conn.LoginName);
+                if (admitted && match == null) return;
                 if (match != null)
                 {
-                    if (match.Phase != Gameplay.PVPMatchmaking.Match.MatchPhase.Combat || !match.AllowRespawn)
+                    if (match.Phase != Gameplay.PVPMatchmaking.Match.MatchPhase.Combat || (restoreFullHealth && !match.AllowRespawn))
                     {
                         Debug.LogError($"[RESPAWN] state=blocked reason=pvp-rules phase={match.Phase} allowRespawn={match.AllowRespawn}");
                         return;
@@ -89,7 +82,22 @@ namespace DungeonRunners.Networking
                     string entryPoint = match.FreeForAll
                         ? "ffa_respawn"
                         : match.IsRed(conn.LoginName) ? "red_team_respawn" : "blue_team_respawn";
-                    if (!TryResolveRespawnDestination(match.ZoneName, entryPoint, out ResolvedRespawnDestination pvpDestination, out string pvpFailure))
+                    if (conn.InstanceId != (uint)match.InstanceId)
+                        return;
+                    if (!zoneErrorTransfer && !admitted)
+                    {
+                        conn.PendingReviveAddress = conn.ZoneSourceAddressId;
+                        return;
+                    }
+                    if (zoneErrorTransfer && !restoreFullHealth)
+                    {
+                        ChangeZone(conn, match.ZoneName, "", conn.InstanceId, exactSpawnFixedX: combatPlayer.ClientSimulationPosFixedX,
+                            exactSpawnFixedY: combatPlayer.ClientSimulationPosFixedY, exactSpawnFixedZ: combatPlayer.ClientSimulationPosFixedZ, exactSpawnHeadingFixed: conn.PlayerHeadingFixed);
+                        return;
+                    }
+                    string pvpSourceInstance = RoomRuntime.NormalizeInstanceKey(GetInstanceZoneKey(conn));
+                    if (!TryResolveRespawnDestination(match.ZoneName, entryPoint, out ResolvedRespawnDestination pvpDestination,
+                        out string pvpFailure, zoneErrorTransfer ? null : pvpSourceInstance))
                     {
                         Debug.LogError($"[RESPAWN] state=blocked reason={pvpFailure} zone='{match.ZoneName}' spawnPoint='{entryPoint}'");
                         if (RespawnTracking)
@@ -97,25 +105,22 @@ namespace DungeonRunners.Networking
                         return;
                     }
                     string pvpSourceZone = conn.CurrentZoneName ?? string.Empty;
-                    string pvpSourceInstance = RoomRuntime.NormalizeInstanceKey(GetInstanceZoneKey(conn));
-                    if (!ChangeZone(
-                        conn,
-                        pvpDestination.Zone.name,
-                        pvpDestination.SpawnPoint,
-                        (uint)match.InstanceId,
-                        restoreFullHealth: restoreFullHealth,
-                        exactSpawnFixedX: pvpDestination.PosFixedX,
-                        exactSpawnFixedY: pvpDestination.PosFixedY,
-                        exactSpawnFixedZ: pvpDestination.PosFixedZ,
-                        exactSpawnHeadingFixed: pvpDestination.HeadingFixed))
+                    if (zoneErrorTransfer)
                     {
-                        Debug.LogError($"[RESPAWN] state=blocked reason=persist-failed zone='{pvpDestination.Zone.name}' spawnPoint='{pvpDestination.SpawnPoint}'");
-                        if (RespawnTracking)
-                            Debug.LogError($"[RESPAWN-TRACK] phase=persist result=blocked characterId={GetCharSqlId(conn)} mode=pvp sourceZone='{pvpSourceZone}' sourceInstance='{pvpSourceInstance}' targetZone='{pvpDestination.Zone.name}' targetInstance={match.InstanceId:X8} spawnPoint='{pvpDestination.SpawnPoint}' reason=persist-failed hp={playerState.CurrentHPWire} alive={combatPlayer?.IsAlive}");
+                        ChangeZone(conn, pvpDestination.Zone.name, pvpDestination.SpawnPoint, conn.InstanceId,
+                            restoreFullHealth: restoreFullHealth, exactSpawnFixedX: pvpDestination.PosFixedX,
+                            exactSpawnFixedY: pvpDestination.PosFixedY, exactSpawnFixedZ: pvpDestination.PosFixedZ,
+                            exactSpawnHeadingFixed: pvpDestination.HeadingFixed);
                         return;
                     }
-                    if (zoneErrorTransfer)
-                        conn.CompletedZoneErrorRespawnAddress = conn.ZoneSourceAddressId;
+                    ClearPvpConnectionRuntime(conn, "pvp-respawn", true);
+                    playerState.RestoreToFull(false);
+                    combatPlayer.IsAlive = true;
+                    ApplyAvatarRelocation(conn, pvpDestination.PosFixedX, pvpDestination.PosFixedY,
+                        pvpDestination.PosFixedZ, pvpDestination.HeadingFixed, _combatTick);
+                    RemarryClientToLogicalMovement(conn, "Avatar::processUpdate");
+                    QueueAvatarUpdate(conn, 0x15, 0, 0, null);
+                    QueueInitialClientControl(conn, (ushort)conn.UnitBehaviorId);
                     Debug.LogError($"[RESPAWN] mode=pvp match={match.MatchId} zone={pvpDestination.Zone.name}#{match.InstanceId} entry={pvpDestination.SpawnPoint} fixed=({pvpDestination.PosFixedX},{pvpDestination.PosFixedY},{pvpDestination.PosFixedZ}) headingFixed={pvpDestination.HeadingFixed} hp={playerState.CurrentHPWire} mana={playerState.CurrentManaWire}");
                     if (RespawnTracking)
                         Debug.LogError($"[RESPAWN-TRACK] phase=commit characterId={GetCharSqlId(conn)} mode=pvp sourceZone='{pvpSourceZone}' sourceInstance='{pvpSourceInstance}' targetZone='{pvpDestination.Zone.name}' targetInstance={match.InstanceId:X8} spawnPoint='{pvpDestination.SpawnPoint}' fixed=({pvpDestination.PosFixedX},{pvpDestination.PosFixedY},{pvpDestination.PosFixedZ}) headingFixed={pvpDestination.HeadingFixed} pathMap=walkable hp={playerState.CurrentHPWire} alive={combatPlayer?.IsAlive}");
@@ -160,8 +165,6 @@ namespace DungeonRunners.Networking
                         Debug.LogError($"[RESPAWN-TRACK] phase=persist result=blocked characterId={GetCharSqlId(conn)} mode=pve sourceGc='{sourceGcType}' sourceZone='{sourceZone}' sourceInstance='{sourceInstance}' targetZone='{destination.Zone.name}' spawnPoint='{destination.SpawnPoint}' reason=persist-failed hp={playerState.CurrentHPWire} alive={combatPlayer?.IsAlive}");
                     return;
                 }
-                if (zoneErrorTransfer)
-                    conn.CompletedZoneErrorRespawnAddress = conn.ZoneSourceAddressId;
                 Debug.LogError($"[RESPAWN] {sourceGcType} -> {destination.Zone.name} spawnPoint='{destination.SpawnPoint}' fixed=({destination.PosFixedX},{destination.PosFixedY},{destination.PosFixedZ}) headingFixed={destination.HeadingFixed} hp={playerState.CurrentHPWire} mana={playerState.CurrentManaWire}");
                 if (SimulationParityLedger.OperationTracking)
                     SimulationParityLedger.RecordOperation("respawn", "commit", new
@@ -186,7 +189,7 @@ namespace DungeonRunners.Networking
             }
         }
 
-        private bool TryResolveRespawnDestination(string zoneName, string spawnPoint, out ResolvedRespawnDestination destination, out string failure)
+        private bool TryResolveRespawnDestination(string zoneName, string spawnPoint, out ResolvedRespawnDestination destination, out string failure, string matchInstance = null)
         {
             destination = null;
             failure = string.Empty;
@@ -206,9 +209,9 @@ namespace DungeonRunners.Networking
                 failure = "missing-authored-respawn-spawn-point";
                 return false;
             }
-            ZoneWaypointData waypoint = AuthoredGameplayCatalog.GetWaypointsForZone(zone.name).FirstOrDefault(candidate =>
-                string.Equals(candidate.name, spawnPoint, StringComparison.OrdinalIgnoreCase));
-            if (waypoint == null)
+            var points = AuthoredGameplayCatalog.GetWaypointsForZone(zone.name).Where(candidate =>
+                string.Equals(candidate.name, spawnPoint, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (points.Length == 0)
             {
                 failure = "unresolved-respawn-spawn-point";
                 return false;
@@ -219,6 +222,8 @@ namespace DungeonRunners.Networking
                 failure = "missing-respawn-pathmap";
                 return false;
             }
+            var waypoint = points[matchInstance == null || points.Length == 1 ? 0 : HealthWire.PointIndex(
+                RngLedger.Generate(CombatRuntime.Instance.GetRoomRngForInstance(matchInstance), "room", "World::findRandomWaypoint"), points.Length)];
             if (!pathMap.IsWalkableFixed(waypoint.PosFixedX, waypoint.PosFixedY))
             {
                 failure = "respawn-spawn-point-not-walkable";

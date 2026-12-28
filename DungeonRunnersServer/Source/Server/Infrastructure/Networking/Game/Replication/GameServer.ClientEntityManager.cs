@@ -20,6 +20,7 @@ using DungeonRunners.Database;
 using DungeonRunners.Engine.Playables;
 using System.Security.Cryptography;
 using DungeonRunners.Combat;
+using MonsterLiveActionKind = DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot;
 using DungeonRunners.Networking.EntitySynchInfo;
 
 namespace DungeonRunners.Networking
@@ -614,9 +615,7 @@ namespace DungeonRunners.Networking
                 (ushort)monster.SkillsId, (ushort)monster.ManipulatorsId,
                 (ushort)monster.ModifiersId);
             if (monster.Summoner != null)
-                foreach (RRConnection recipient in GetConnectionInsertionOrderSnapshot())
-                    if (recipient.IsConnected && recipient.IsSpawned && CombatRuntime.Instance.MatchesInstance(monster, recipient.RuntimeInstanceKey))
-                        SendMonsterToClient(recipient, monster, true);
+                SendMonsterToInstance(monster);
         }
 
         private Dictionary<uint, int> _monsterOwnerConnId = new Dictionary<uint, int>();
@@ -821,31 +820,14 @@ namespace DungeonRunners.Networking
             return true;
         }
 
-        private static int WorldEntityDistanceToSquaredF32(int sourceX, int sourceY, int sourceZ, int targetX, int targetY, int targetZ)
-        {
-            int dx = unchecked(sourceX - targetX);
-            int dy = unchecked(sourceY - targetY);
-            int dz = unchecked(sourceZ - targetZ);
-            int xSquaredF32 = Fixed32Multiply(dx, dx);
-            int ySquaredF32 = Fixed32Multiply(dy, dy);
-            int zSquaredF32 = Fixed32Multiply(dz, dz);
-            return unchecked(unchecked(xSquaredF32 + ySquaredF32) + zSquaredF32);
-        }
+        private static int WorldEntityDistanceToSquaredF32(int sourceX, int sourceY, int sourceZ, int targetX, int targetY, int targetZ) =>
+            Combat.HealthWire.RewardDistance(sourceX, sourceY, sourceZ, targetX, targetY, targetZ);
 
-        private List<RRConnection> GetMonsterInstanceRecipients(uint entityId)
-        {
-            var recipients = new List<RRConnection>();
-            if (!_monsterOwnerConnId.TryGetValue(entityId, out int ownerConnId)) return recipients;
-            if (!_connections.TryGetValue(ownerConnId, out var ownerConn) || ownerConn == null) return recipients;
-            foreach (var conn in GetConnectionInsertionOrderSnapshot())
-            {
-                if (conn == null || !conn.IsConnected) continue;
-                if (conn.InstanceId != ownerConn.InstanceId) continue;
-                if (!string.Equals(conn.CurrentZoneGcType, ownerConn.CurrentZoneGcType, StringComparison.OrdinalIgnoreCase)) continue;
-                recipients.Add(conn);
-            }
-            return recipients;
-        }
+        private List<RRConnection> GetMonsterInstanceRecipients(uint entityId) =>
+            _monsterOwnerConnId.TryGetValue(entityId, out int ownerId) &&
+            _connections.TryGetValue(ownerId, out var owner)
+                ? GetInstanceRecipients(owner)
+                : new List<RRConnection>();
 
         internal List<RRConnection> GetInstanceRecipients(RRConnection origin)
         {
@@ -1158,8 +1140,7 @@ namespace DungeonRunners.Networking
             playerDeathControlMessage.WriteByte(0x06);
 
             QueueClientEntityStream(conn, playerDeathControlMessage.ToArray());
-            conn.OwnerUnitBehaviorMoverMode = UnitMover.StoppedMode;
-            SyncReflectedAvatarCombatPosition(conn);
+            ReleaseOwnerClientControl(conn, _combatTick);
             BroadcastPlayerDeath(conn);
             Debug.LogError($"[PLAYER-DEATH] Sent local control release player={target?.Name ?? conn.LoginName ?? conn.ConnId.ToString()} monster={monster?.Name ?? "unknown"}#{monster?.EntityId ?? 0} component=0x{componentId:X4} hp={hpWire}");
         }
@@ -1348,9 +1329,11 @@ namespace DungeonRunners.Networking
             return queued;
         }
 
-        public void SendMonsterToClient(RRConnection conn, Monster monster)
+        public void SendMonsterToInstance(Monster monster)
         {
-            SendMonsterToClient(conn, monster, true);
+            foreach (RRConnection recipient in GetConnectionInsertionOrderSnapshot())
+                if (recipient.IsConnected && recipient.IsSpawned && CombatRuntime.Instance.MatchesInstance(monster, recipient.RuntimeInstanceKey))
+                    SendMonsterToClient(recipient, monster, true);
         }
 
         private void SendMonsterToClient(RRConnection conn, Monster monster, bool queueForTickFlush)
@@ -1468,6 +1451,8 @@ namespace DungeonRunners.Networking
             _equipment = new Equipment(this);
             CombatRuntime.Instance.OnMonsterSpawned += OnMonsterSpawned;
             CombatRuntime.Instance.ResolveMonsterDifficulty = ResolveSpawnDifficulty;
+            CombatRuntime.Instance.ArePvpOpponents = (a, b) => IsPvpActionTargetAvailable(
+                FindConnectionByAvatarEntityId(a), FindConnectionByAvatarEntityId(b), 10);
             CombatRuntime.Instance.OnPlayerWeaponSkillHit += OnPlayerWeaponSkillHit;
             CombatRuntime.Instance.OnPlayerHitEvent += OnPlayerFriendlySummonHit;
             CombatRuntime.Instance.OnMonsterDespawned += OnMonsterDespawned;
@@ -1512,7 +1497,10 @@ namespace DungeonRunners.Networking
         void OnDestroy()
         {
             if (CombatRuntime.Instance.ResolveMonsterDifficulty == ResolveSpawnDifficulty)
+            {
                 CombatRuntime.Instance.ResolveMonsterDifficulty = null;
+                CombatRuntime.Instance.ArePvpOpponents = null;
+            }
             CombatRuntime.Instance.OnMonsterSpawned -= OnMonsterSpawned;
             CombatRuntime.Instance.OnMonsterDespawned -= OnMonsterDespawned;
             DungeonRunners.Talkback.TalkbackServer.Instance.ResolveMemberFlag = null;
@@ -1694,24 +1682,13 @@ namespace DungeonRunners.Networking
                 actionGeneration = behavior.ActionGeneration;
                 spawnPhase = behavior.SpawnPhase;
                 spawnCounter = behavior.SpawnCounter;
-                if (behavior.CurrentAction == DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot.Spawn)
-                    actionKind = MonsterLiveActionKind.Spawn;
-                else if (behavior.CurrentAction == DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot.Wander && hasWander)
-                    actionKind = MonsterLiveActionKind.Wander;
-                else if (behavior.CurrentAction == DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot.Follow)
-                    actionKind = MonsterLiveActionKind.Follow;
-                else if (behavior.CurrentAction == DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot.MoveTo)
+                actionKind = behavior.CurrentAction;
+                pendingActionKind = behavior.PendingAction;
+                if (actionKind == MonsterLiveActionKind.MoveTo)
                 {
-                    actionKind = MonsterLiveActionKind.MoveTo;
                     targetFixedX = monster.ReturnMoveTargetFixedX;
                     targetFixedY = monster.ReturnMoveTargetFixedY;
                 }
-                else if (behavior.CurrentAction == DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot.None)
-                    actionKind = MonsterLiveActionKind.None;
-                if (behavior.PendingAction == DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot.Wander)
-                    pendingActionKind = MonsterLiveActionKind.Wander;
-                else if (behavior.PendingAction == DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot.MoveTo)
-                    pendingActionKind = MonsterLiveActionKind.MoveTo;
                 topStateMachine = behavior.StateMachine;
                 if (behavior.FollowActive)
                 {
@@ -2689,8 +2666,7 @@ namespace DungeonRunners.Networking
                 npc.HitPointsWire = npcHPWire;
             }
             var writer = new LEWriter();
-            writer.WriteByte(0x07);
-            ClientEntityRootRecord.WriteSnapshot(writer, roots);
+            ClientEntityRootRecord.WriteSnapshot(writer, roots, conn.MessageQueue.Enqueue);
             foreach (ZoneNPC npc in npcs)
             {
                 if (!npc.IsInteractiveObject)
@@ -2700,11 +2676,8 @@ namespace DungeonRunners.Networking
                         Debug.LogError($"[NPC-PLACEMENT] entity={npc.Id} type={npc.GCClass} behavior={npc.UnitBehaviorId} level={NpcPlacementLevel} hp={npc.HitPointsWire}");
                 }
             }
-            writer.WriteByte(0x06);
-            byte[] packetData = writer.ToArray();
-            SendCompressedA(conn, 0x01, 0x0f, packetData);
+            conn.MessageQueue.Enqueue(writer.ToArray());
             MarkSimulationParityNpcsKnown(conn, zoneId, npcs);
-            if (VerbosePacketLogging) Debug.LogError($"[SEND-ZONE-NPCS] sent={npcs.Count} bytes={packetData.Length}");
         }
 
         private readonly Dictionary<string, (string subPath, string matchType)?> _pvpAccessPointCache =

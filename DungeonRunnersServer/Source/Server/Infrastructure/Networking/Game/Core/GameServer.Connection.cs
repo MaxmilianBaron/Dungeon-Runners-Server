@@ -520,7 +520,7 @@ namespace DungeonRunners.Networking
             }
         }
 
-        private void MarkPeerUsePositionTerminated(RRConnection source, byte actionSessionId, uint simulationTick)
+        private void MarkPeerUsePositionTerminated(RRConnection source, byte? actionSessionId, uint simulationTick)
         {
             if (source == null || string.IsNullOrWhiteSpace(source.LoginName))
                 return;
@@ -532,10 +532,11 @@ namespace DungeonRunners.Networking
                 var state = GetRemotePeerActionState(viewer, source, false);
                 if (state?.ActionActive != true
                     || state.ActionOpcode != 0x51
-                    || state.ActionSessionId != actionSessionId
+                    || (actionSessionId.HasValue && state.ActionSessionId != actionSessionId.Value)
                     || state.ActionTerminationTick == 0
                     || simulationTick < state.ActionTerminationTick)
                     continue;
+                state.ActionTerminationTick = 0;
                 byte moverSessionBeforeTermination = GetRemoteBehaviorSession(viewer, source);
                 bool followingClientBeforeTermination = state.FollowingClient;
                 StopPeerUsePositionFollowingClientAtTermination(viewer, source, state, simulationTick);
@@ -549,7 +550,6 @@ namespace DungeonRunners.Networking
                             remoteBehaviorId,
                             "MP-ACTION-STOP-use-position-terminate"))
                     {
-                        state.ActionTerminationTick = 0;
                         state.AwaitingOwnerMovement = true;
                         state.FollowingClient = followingClientBeforeTermination;
                         SetRemoteBehaviorSession(viewer, source, moverSessionBeforeTermination);
@@ -564,7 +564,6 @@ namespace DungeonRunners.Networking
                             remoteBehaviorId,
                             "MP-CONTROL-use-position-terminate"))
                         {
-                            state.ActionTerminationTick = 0;
                             state.AwaitingOwnerMovement = true;
                             RefreshRemoteActionRelayCache(source);
                             continue;
@@ -573,43 +572,20 @@ namespace DungeonRunners.Networking
                 }
                 terminated++;
             }
+            if (terminated == 0)
+                return;
             RefreshRemoteActionRelayCache(source);
-            if (terminated > 0 && VerboseMovementEvidence)
+            if (VerboseMovementEvidence)
                 Debug.LogError($"[MP-ACTION-TERMINATE] source={source.LoginName} action=0x51 session={actionSessionId} peers={terminated} tick={simulationTick} sourceFunction=Behavior::terminate@0x00515CC0");
         }
 
         private void AdvancePeerUsePositionTerminations(uint simulationTick)
         {
             foreach (RRConnection source in GetConnectionInsertionOrderSnapshot())
-            {
-                if (source == null || string.IsNullOrWhiteSpace(source.LoginName))
-                    continue;
-                while (true)
-                {
-                    bool found = false;
-                    byte actionSessionId = 0;
-                    foreach (RRConnection viewer in GetConnectionInsertionOrderSnapshot())
-                    {
-                        if (viewer == null || viewer == source || !IsSameMovementRuntime(viewer, source))
-                            continue;
-                        RemotePeerActionState state = GetRemotePeerActionState(viewer, source, false);
-                        if (state?.ActionActive != true
-                            || state.ActionOpcode != 0x51
-                            || state.ActionTerminationTick == 0
-                            || simulationTick < state.ActionTerminationTick)
-                            continue;
-                        actionSessionId = state.ActionSessionId;
-                        found = true;
-                        break;
-                    }
-                    if (!found)
-                        break;
-                    MarkPeerUsePositionTerminated(source, actionSessionId, simulationTick);
-                }
-            }
+                MarkPeerUsePositionTerminated(source, null, simulationTick);
         }
 
-        private void MarkPeerUseTargetTerminated(RRConnection source, byte actionSessionId, uint simulationTick)
+        private void MarkPeerUseTargetTerminated(RRConnection source, byte? actionSessionId, uint simulationTick)
         {
             if (source == null || string.IsNullOrWhiteSpace(source.LoginName))
                 return;
@@ -622,7 +598,9 @@ namespace DungeonRunners.Networking
                 if (state?.ActionActive != true
                     || state.ActionOpcode != 0x50
                     || !state.HasSourceUseTargetSession
-                    || state.SourceUseTargetSessionId != actionSessionId)
+                    || (actionSessionId.HasValue
+                        ? state.SourceUseTargetSessionId != actionSessionId.Value
+                        : state.ActionTerminationTick == 0 || simulationTick < state.ActionTerminationTick))
                     continue;
                 if (!PromotePeerPendingAction(viewer, source, state))
                 {
@@ -639,8 +617,10 @@ namespace DungeonRunners.Networking
                 }
                 terminated++;
             }
+            if (terminated == 0)
+                return;
             RefreshRemoteActionRelayCache(source);
-            if (terminated > 0 && VerboseMovementEvidence)
+            if (VerboseMovementEvidence)
                 Debug.LogError($"[MP-ACTION-TERMINATE] source={source.LoginName} action=0x50 session={actionSessionId} peers={terminated} tick={simulationTick} sourceFunction=Behavior::terminate@0x00515CC0");
         }
 
@@ -665,33 +645,7 @@ namespace DungeonRunners.Networking
         private void AdvancePeerUseTargetTerminations(uint simulationTick)
         {
             foreach (RRConnection source in GetConnectionInsertionOrderSnapshot())
-            {
-                if (source == null || string.IsNullOrWhiteSpace(source.LoginName))
-                    continue;
-                while (true)
-                {
-                    bool found = false;
-                    byte sourceActionSessionId = 0;
-                    foreach (RRConnection viewer in GetConnectionInsertionOrderSnapshot())
-                    {
-                        if (viewer == null || viewer == source || !IsSameMovementRuntime(viewer, source))
-                            continue;
-                        RemotePeerActionState state = GetRemotePeerActionState(viewer, source, false);
-                        if (state?.ActionActive != true
-                            || state.ActionOpcode != 0x50
-                            || !state.HasSourceUseTargetSession
-                            || state.ActionTerminationTick == 0
-                            || simulationTick < state.ActionTerminationTick)
-                            continue;
-                        sourceActionSessionId = state.SourceUseTargetSessionId;
-                        found = true;
-                        break;
-                    }
-                    if (!found)
-                        break;
-                    MarkPeerUseTargetTerminated(source, sourceActionSessionId, simulationTick);
-                }
-            }
+                MarkPeerUseTargetTerminated(source, null, simulationTick);
         }
 
         private void AdmitPeerGroupGotoWarp(PeerGroupGotoWarp warp)
@@ -1378,7 +1332,6 @@ namespace DungeonRunners.Networking
                 if (!TryWriteRemoteAvatarEntitySynchInfo(source, message, remoteBehaviorId, 0x04, tag))
                     continue;
                 other.MessageQueue.Enqueue(message.ToArray());
-                MarkPeerActionStarted(other, source, 0, 0x52, slotId, currentActionInterruptLocked: true);
                 relayedTo++;
             }
 
@@ -1474,58 +1427,9 @@ namespace DungeonRunners.Networking
             out byte actionSessionId,
             out ushort peerTargetEntityId)
         {
-            remoteBehaviorId = 0;
-            directInterrupt = false;
-            wireGeneration = 0;
-            actionOpcode = 0;
-            actionSessionId = 0;
-            peerTargetEntityId = 0;
-            if (message == null || message.Length < 6 || message[0] != 0x35)
-                return false;
-            remoteBehaviorId = (ushort)(message[1] | (message[2] << 8));
-            if (message[3] == 0x04)
-            {
-                directInterrupt = true;
-                actionOpcode = message[4];
-                if (actionOpcode == 0x50)
-                {
-                    if (message.Length < 9)
-                        return false;
-                    actionSessionId = message[5];
-                    peerTargetEntityId = (ushort)(message[7] | (message[8] << 8));
-                    return true;
-                }
-                if (actionOpcode == 0x51)
-                {
-                    if (message.Length < 19)
-                        return false;
-                    actionSessionId = message[5];
-                    return true;
-                }
-                if (actionOpcode == 0x11)
-                    return message.Length >= 19;
-                return false;
-            }
-            if (message[3] != 0x01 || message.Length < 7)
-                return false;
-            wireGeneration = message[4];
-            actionOpcode = message[5];
-            if (actionOpcode == 0x50)
-            {
-                if (message.Length < 10)
-                    return false;
-                actionSessionId = message[6];
-                peerTargetEntityId = (ushort)(message[8] | (message[9] << 8));
-                return true;
-            }
-            if (actionOpcode == 0x51)
-            {
-                if (message.Length < 20)
-                    return false;
-                actionSessionId = message[6];
-                return true;
-            }
-            return false;
+            AdmissionWire.ReadPlayerAction(message ?? [], message?.Length ?? 0, out remoteBehaviorId, out directInterrupt,
+                out wireGeneration, out actionOpcode, out actionSessionId, out peerTargetEntityId, out bool accepted);
+            return accepted;
         }
 
         private static bool TryReadPeerPlayerCancelMessage(
@@ -1593,7 +1497,7 @@ namespace DungeonRunners.Networking
                 state.ClientControl = reset.RestoreControl;
                 if (reset.RestoreControl && !state.ActionActive)
                     state.FollowingClient = true;
-                reset.ActivateAccepted = !reset.RestoreControl && !locked;
+                reset.ActivateAccepted = HealthWire.StartsActivation(reset.RestoreControl, reset.ActivateTargetId, locked);
                 if (reset.ActivateAccepted)
                 {
                     state.ActionActive = true;
@@ -1644,7 +1548,11 @@ namespace DungeonRunners.Networking
                 {
                     if (!boundary.Completed && boundary.Viewer == viewer
                         && ReferenceEquals(GetRemotePeerActionState(viewer, boundary.Source, false), boundary.State))
+                    {
+                        if (GetPlayerState(boundary.Source.ConnId.ToString()) is { } actor)
+                            AdmissionWire.PeerValidation(message, message.Length, boundary.ComponentId, actor.EntitySynchInfoHP);
                         PreviewPeerMoverBoundary(boundary, WriterState(boundary.State));
+                    }
                     continue;
                 }
                 if (_peerStampedMovement.TryGetValue(message, out PeerMoverStamp movement))
@@ -1676,6 +1584,8 @@ namespace DungeonRunners.Networking
                 RRConnection source = ResolvePeerPlayerActionSource(viewer, remoteBehaviorId);
                 if (source == null)
                     continue;
+                if (GetPlayerState(source.ConnId.ToString()) is { } current)
+                    AdmissionWire.PeerValidation(message, message.Length, remoteBehaviorId, current.EntitySynchInfoHP);
                 RemotePeerActionState peerState = GetRemotePeerActionState(viewer, source, false);
                 if (peerState == null)
                 {

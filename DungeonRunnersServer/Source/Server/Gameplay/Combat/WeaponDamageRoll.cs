@@ -4,7 +4,7 @@ namespace DungeonRunners.Combat;
 
 internal static class WeaponDamageRoll
 {
-    internal static WeaponDamageResult Resolve(WeaponDamageInput input, bool isSpellEffect)
+    internal static WeaponDamageResult Resolve(WeaponDamageInput input, bool isSpellEffect, bool pvp)
     {
         if (input == null) return new WeaponDamageResult();
         var result = DescribeAttack(input, isSpellEffect);
@@ -15,7 +15,7 @@ internal static class WeaponDamageRoll
             return result;
         }
 
-        RollContact(input, result);
+        RollContact(input, result, pvp);
         if (!result.IsHit || result.IsBlocked)
         {
             result.Type = result.IsBlocked ? AttackResultType.Block : AttackResultType.Miss;
@@ -52,20 +52,20 @@ internal static class WeaponDamageRoll
         return result;
     }
 
-    private static void RollContact(WeaponDamageInput input, WeaponDamageResult result)
+    private static void RollContact(WeaponDamageInput input, WeaponDamageResult result, bool pvp)
     {
-        result.HitThreshold = ResolveHitThreshold(
+        result.HitThreshold = HealthWire.ContactThreshold(
             input.AttackRating,
             input.DefenseRating,
             input.AttackerLevel,
-            input.IgnoreLevelDifference ? input.AttackerLevel : input.DefenderLevel);
+            input.IgnoreLevelDifference ? input.AttackerLevel : input.DefenderLevel, pvp);
 
         uint? combatEntityId = input.AttackerEntityId ?? input.DefenderEntityId;
         result.HitRaw = RngLedger.Generate(input.Rng, "unitOwnedCombat", $"{input.Source ?? "Weapon::applyDamage"}:hit", "Weapon::applyDamage", combatEntityId, input.AttackerEntityId, input.DefenderEntityId);
-        result.HitRoll = (int)(result.HitRaw % 25700u);
+        result.HitRoll = HealthWire.ContactRoll(result.HitRaw);
 
         result.BlockRaw = RngLedger.Generate(input.Rng, "unitOwnedCombat", $"{input.Source ?? "Weapon::applyDamage"}:block", "Weapon::applyDamage", combatEntityId, input.AttackerEntityId, input.DefenderEntityId);
-        result.BlockRoll = (int)(((result.BlockRaw >> 8) & 0xFF) % 100) + 1;
+        result.BlockRoll = HealthWire.ShieldRoll(result.BlockRaw);
 
         result.IsHit = result.HitRoll < result.HitThreshold;
         result.IsBlocked = result.IsHit && result.BlockRoll < result.BlockChance;

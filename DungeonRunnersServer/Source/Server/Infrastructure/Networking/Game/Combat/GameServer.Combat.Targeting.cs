@@ -418,47 +418,13 @@ public partial class GameServer
                 return;
             }
             // A solo cast has no observer writing movement state.
-            if (CanonicalActionOwnsUnitMover(conn))
-            {
-                int fixedX = conn.HasUnitFollowClientPosition
-                    ? conn.UnitFollowClientPosFixedX
-                    : conn.HasOwnerAckFollowClientPosition
-                        ? conn.OwnerAckFollowClientPosFixedX
-                        : conn.PlayerPosFixedX;
-                int fixedY = conn.HasUnitFollowClientPosition
-                    ? conn.UnitFollowClientPosFixedY
-                    : conn.HasOwnerAckFollowClientPosition
-                        ? conn.OwnerAckFollowClientPosFixedY
-                        : conn.PlayerPosFixedY;
-                int fixedZ = conn.HasUnitFollowClientPosition
-                    ? conn.UnitFollowClientPosFixedZ
-                    : conn.HasOwnerAckFollowClientPosition
-                        ? conn.OwnerAckFollowClientPosFixedZ
-                        : conn.PlayerPosFixedZ;
-                int headingFixed = conn.HasUnitFollowClientPosition
-                    ? conn.UnitFollowClientHeadingFixed
-                    : conn.HasOwnerAckFollowClientPosition
-                        ? conn.OwnerAckFollowClientHeadingFixed
-                        : conn.PlayerHeadingFixed;
-                StopFollowingClientAtCurrentPosition(
-                    conn,
-                    fixedX,
-                    fixedY,
-                    fixedZ,
-                    headingFixed,
-                    "UsePosition::States@0x00547360+0x294->UnitBehavior::StopMoving@0x005202D0");
-                conn.UsePositionActionStoppedFollowClient = true;
-                SyncOwnerAckFollowClientCurrentState(conn);
-                SyncUnitFollowClientCurrentState(conn);
-                SyncReflectedAvatarCombatPosition(conn);
-                Debug.LogError($"[OWNER-ACK-FOLLOWCLIENT] state=stopped-at-writer-action-start conn={conn.ConnId} tick={simulationTick} unitQueuedAtAdmission={queuedUnitFollowClientSamplesAtAdmission} unitQueuedNow={conn.UnitFollowClientMovementSamples.Count} positionFixed=({fixedX},{fixedY},{fixedZ}) headingFixed={headingFixed} ownerMode={conn.OwnerUnitBehaviorMoverMode} reflectedMode={conn.ReflectedAvatarUnitMoverMode} sourceFunction=UsePosition::States@0x00547360+0x294->UnitBehavior::StopMoving@0x005202D0");
-                return;
-            }
+            StopOwnerMotion(conn,
+                "UsePosition::States@0x00547360+0x294->UnitBehavior::StopMoving@0x005202D0");
+            conn.UsePositionActionStoppedFollowClient = true;
             SyncOwnerAckFollowClientCurrentState(conn);
             SyncUnitFollowClientCurrentState(conn);
             SyncReflectedAvatarCombatPosition(conn);
-            Debug.LogError($"[OWNER-ACK-FOLLOWCLIENT] state=unit-queue-drained conn={conn.ConnId} tick={simulationTick} unitQueuedAtAdmission={queuedUnitFollowClientSamplesAtAdmission} unitQueuedNow={conn.UnitFollowClientMovementSamples.Count} ownerMode={conn.OwnerUnitBehaviorMoverMode} reflectedMode={conn.ReflectedAvatarUnitMoverMode} sourceFunction=UsePosition::States@0x00547360 state=0x1D->0x02");
-            return;
+            Debug.LogError($"[OWNER-ACK-FOLLOWCLIENT] state=stopped-at-writer-action-start conn={conn.ConnId} tick={simulationTick} unitQueuedAtAdmission={queuedUnitFollowClientSamplesAtAdmission} unitQueuedNow={conn.UnitFollowClientMovementSamples.Count} positionFixed=({conn.OwnerAckFollowClientPosFixedX},{conn.OwnerAckFollowClientPosFixedY},{conn.OwnerAckFollowClientPosFixedZ}) headingFixed={conn.OwnerAckFollowClientHeadingFixed} ownerMode={conn.OwnerUnitBehaviorMoverMode} reflectedMode={conn.ReflectedAvatarUnitMoverMode} sourceFunction=UsePosition::States@0x00547360+0x294->UnitBehavior::StopMoving@0x005202D0");
         }
 
         private void StopPlayerUsePositionAction(
@@ -2238,7 +2204,17 @@ public partial class GameServer
 
         private void FlushAllQueues(bool heartbeatIfEmpty = false, int nativeMoverRecordBudgetPerComponent = CLIENT_ENTITY_MOVEMENT_RECORD_BUDGET_PER_FLUSH, uint clientEntityUpdateSerial = 0)
         {
-            foreach (var conn in GetConnectionInsertionOrderSnapshot())
+            var peers = GetConnectionInsertionOrderSnapshot();
+            foreach (var conn in peers)
+            {
+                ushort request = conn.PendingReviveAddress;
+                if (request == 0) continue;
+                conn.PendingReviveAddress = 0;
+                if (HealthWire.AdmitRevive(request, conn.ZoneSourceAddressId,
+                    conn.IsConnected && conn.AllowFlush && conn.IsSpawned, conn.PortalClientEntityEpochClosing))
+                    HandleClientRequestRespawn(conn, admitted: true);
+            }
+            foreach (var conn in peers)
                 FlushConnQueue(conn, heartbeatIfEmpty, nativeMoverRecordBudgetPerComponent, clientEntityUpdateSerial);
         }
 
@@ -2379,59 +2355,63 @@ public partial class GameServer
                     || !conn.IsConnected
                     || conn.UnitBehaviorId != input.ComponentId)
                     continue;
-                int fixedX = conn.HasUnitFollowClientPosition
-                    ? conn.UnitFollowClientPosFixedX
-                    : conn.HasOwnerAckFollowClientPosition
-                        ? conn.OwnerAckFollowClientPosFixedX
-                        : conn.PlayerPosFixedX;
-                int fixedY = conn.HasUnitFollowClientPosition
-                    ? conn.UnitFollowClientPosFixedY
-                    : conn.HasOwnerAckFollowClientPosition
-                        ? conn.OwnerAckFollowClientPosFixedY
-                        : conn.PlayerPosFixedY;
-                int fixedZ = conn.HasUnitFollowClientPosition
-                    ? conn.UnitFollowClientPosFixedZ
-                    : conn.HasOwnerAckFollowClientPosition
-                        ? conn.OwnerAckFollowClientPosFixedZ
-                        : conn.PlayerPosFixedZ;
-                int headingFixed = conn.HasUnitFollowClientPosition
-                    ? conn.UnitFollowClientHeadingFixed
-                    : conn.HasOwnerAckFollowClientPosition
-                        ? conn.OwnerAckFollowClientHeadingFixed
-                        : conn.PlayerHeadingFixed;
-                if (conn.UnitFollowClientClientControlEnabled)
-                {
-                    conn.UnitFollowClientClientControlEnabled = false;
-                    conn.UnitFollowClientFollowingClient = false;
-                    StopFollowingClientAtCurrentPosition(
-                        conn,
-                        fixedX,
-                        fixedY,
-                        fixedZ,
-                        headingFixed,
-                        "UnitBehavior::ClearClientControl@0x00520A50->UnitBehavior::StopFollowingClient@0x005203A0");
-                    if (conn.UnitFollowClientMoverMode == UnitMover.FollowClientMode)
-                    {
-                        conn.UnitFollowClientMovementSamples.Clear();
-                        conn.UnitFollowClientAppliedOrdinal = conn.UnitFollowClientReceivedOrdinal;
-                        conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
-                        conn.UnitFollowClientMovingThisFrame = false;
-                        SyncUnitFollowClientCurrentState(conn);
-                    }
-                    if (conn.UsePositionActionMirrored)
-                    {
-                        conn.UsePositionActionStoppedFollowClient = true;
-                        MarkPeerUsePositionStoppedFollowingClient(conn, simulationTick);
-                    }
-                }
+                ReleaseOwnerClientControl(conn, simulationTick);
                 conn.UnitFollowClientClientControlEnabled = true;
                 if (!HasCurrentPlayerBehaviorAction(conn, conn.Avatar?.Id ?? 0)
                     && !(conn.UseTargetMovingActive && conn.UseTargetMovingActivate)
                     && !conn.UnitFollowClientActionActive)
                     RemarryClientToLogicalMovement(conn, "UnitBehavior::processUpdate@0x0052015E");
-                Debug.LogError($"[OWNER-CONTROL-INPUT] state=apply conn={conn.ConnId} component={input.ComponentId} value=false packetWriterTick={input.PacketWriterTick} simulationApplyTick={simulationTick} messageIndex={input.WireMessageIndex} positionFixed=({fixedX},{fixedY},{fixedZ}) headingFixed={headingFixed} sourceFunction=UnitBehavior::processUpdate@0x00520020->UnitBehavior::ClearClientControl@0x00520A50");
-                Debug.LogError($"[OWNER-CONTROL-INPUT] state=apply conn={conn.ConnId} component={input.ComponentId} value=true packetWriterTick={input.PacketWriterTick} simulationApplyTick={simulationTick} messageIndex={input.WireMessageIndex} positionFixed=({fixedX},{fixedY},{fixedZ}) headingFixed={headingFixed} sourceFunction=UnitBehavior::processUpdate@0x00520020");
+                Debug.LogError($"[OWNER-CONTROL-INPUT] state=apply conn={conn.ConnId} component={input.ComponentId} value=false packetWriterTick={input.PacketWriterTick} simulationApplyTick={simulationTick} messageIndex={input.WireMessageIndex} sourceFunction=UnitBehavior::processUpdate@0x00520020->UnitBehavior::ClearClientControl@0x00520A50");
+                Debug.LogError($"[OWNER-CONTROL-INPUT] state=apply conn={conn.ConnId} component={input.ComponentId} value=true packetWriterTick={input.PacketWriterTick} simulationApplyTick={simulationTick} messageIndex={input.WireMessageIndex} sourceFunction=UnitBehavior::processUpdate@0x00520020");
             }
+        }
+
+        private void ReleaseOwnerClientControl(RRConnection conn, uint simulationTick)
+        {
+            if (!conn.UnitFollowClientClientControlEnabled)
+                return;
+            conn.UnitFollowClientClientControlEnabled = false;
+            conn.UnitFollowClientFollowingClient = false;
+            StopOwnerMotion(conn,
+                "UnitBehavior::ClearClientControl@0x00520A50->UnitBehavior::StopFollowingClient@0x005203A0");
+            if (conn.UnitFollowClientMoverMode == UnitMover.FollowClientMode)
+            {
+                conn.UnitFollowClientMovementSamples.Clear();
+                conn.UnitFollowClientAppliedOrdinal = conn.UnitFollowClientReceivedOrdinal;
+                conn.UnitFollowClientMoverMode = UnitMover.StoppedMode;
+                conn.UnitFollowClientMovingThisFrame = false;
+                SyncUnitFollowClientCurrentState(conn);
+            }
+            if (conn.UsePositionActionMirrored)
+            {
+                conn.UsePositionActionStoppedFollowClient = true;
+                MarkPeerUsePositionStoppedFollowingClient(conn, simulationTick);
+            }
+        }
+
+        private void StopOwnerMotion(RRConnection conn, string source)
+        {
+            int fixedX = conn.HasUnitFollowClientPosition
+                ? conn.UnitFollowClientPosFixedX
+                : conn.HasOwnerAckFollowClientPosition
+                    ? conn.OwnerAckFollowClientPosFixedX
+                    : conn.PlayerPosFixedX;
+            int fixedY = conn.HasUnitFollowClientPosition
+                ? conn.UnitFollowClientPosFixedY
+                : conn.HasOwnerAckFollowClientPosition
+                    ? conn.OwnerAckFollowClientPosFixedY
+                    : conn.PlayerPosFixedY;
+            int fixedZ = conn.HasUnitFollowClientPosition
+                ? conn.UnitFollowClientPosFixedZ
+                : conn.HasOwnerAckFollowClientPosition
+                    ? conn.OwnerAckFollowClientPosFixedZ
+                    : conn.PlayerPosFixedZ;
+            int headingFixed = conn.HasUnitFollowClientPosition
+                ? conn.UnitFollowClientHeadingFixed
+                : conn.HasOwnerAckFollowClientPosition
+                    ? conn.OwnerAckFollowClientHeadingFixed
+                    : conn.PlayerHeadingFixed;
+            StopFollowingClientAtCurrentPosition(conn, fixedX, fixedY, fixedZ, headingFixed, source);
         }
 
         private static void KeepPendingPortalResponseOnly(RRConnection conn, List<byte[]> messages)
@@ -3165,10 +3145,6 @@ public partial class GameServer
                 return false;
             }
             byte[] inner = StripClientEntityStreamEnvelope(data);
-            if (_pendingRoomClientTokens.ContainsKey(conn.ConnId)
-                && inner.Length > 0
-                && inner[inner.Length - 1] == 0x46)
-                Array.Resize(ref inner, inner.Length - 1);
             if (inner.Length == 0)
                 return false;
             conn.MessageQueue.EnqueueWithRole(inner, role);

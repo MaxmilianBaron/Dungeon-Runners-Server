@@ -89,9 +89,9 @@ namespace DungeonRunners.Combat
         public static int RollSpellDamageRange(int minDmg, int maxDmg, uint raw)
             => DamageMath.RollSpellDamageRange(minDmg, maxDmg, raw);
 
-        public static WeaponDamageResult ResolveWeaponDamage(WeaponDamageInput input, bool isSpellEffect = false)
+        public static WeaponDamageResult ResolveWeaponDamage(WeaponDamageInput input, bool isSpellEffect = false, bool pvp = false)
         {
-            var result = WeaponDamageRoll.Resolve(input, isSpellEffect);
+            var result = WeaponDamageRoll.Resolve(input, isSpellEffect, pvp);
             if (!result.IsHit || result.IsBlocked) return result;
 
             if (input.IncludeWeaponDamageAdds && input.AttackerState != null)

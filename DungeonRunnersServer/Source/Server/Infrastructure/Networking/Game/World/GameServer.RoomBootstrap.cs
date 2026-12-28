@@ -223,6 +223,8 @@ namespace DungeonRunners.Networking
             {
                 if (SendPendingRoomSnapshot(pending.Connection, simulationTick))
                 {
+                    if (hadActiveParticipant && pending.Connection.Avatar is { } member)
+                        CombatRuntime.Instance.AdmitRoomAvatar((uint)member.Id, instanceKey);
                     successfulPendingCount++;
                     continue;
                 }
@@ -425,7 +427,23 @@ namespace DungeonRunners.Networking
             writer.WriteUInt16(100);
             writer.WriteUInt16(20);
             foreach (byte[] message in messages)
+            {
+                int step = HealthWire.SnapshotStep(writer.Length, message.Length);
+                if (step < 0)
+                {
+                    Debug.LogError($"[INTERVAL] initial snapshot record too large bytes={message.Length}");
+                    return false;
+                }
+                if (step == 0)
+                {
+                    writer.WriteByte(0x06);
+                    if (!SendCompressedAImmediate(conn, 0x01, 0x0F, writer.ToArray(), EntitySynchInfoContext.WorldInterval, "ROOM-EPOCH-PART"))
+                        return false;
+                    writer.Clear();
+                    writer.WriteByte(0x07);
+                }
                 writer.WriteBytes(message);
+            }
             writer.WriteByte(0x46);
             byte[] packet = writer.ToArray();
             Debug.LogError($"[INTERVAL] tick={simulationTick} tickInterval=0x21 messageRatio={CLIENT_ENTITY_MESSAGE_RATIO} queuedSubmessages={messages.Count} block=ROOM-EPOCH-INITIAL-SNAPSHOT sourceFunction=ServerEntityManager::initNewClient@0x005DF320->writeIntervals@0x005E0E70");

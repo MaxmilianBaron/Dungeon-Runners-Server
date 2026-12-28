@@ -252,19 +252,22 @@ namespace DungeonRunners.Networking
                 string hpState = CombatRuntime.Instance.DescribeMonsterHPState(monster);
                 Debug.LogError($"[MON-ATTACK] primer unresolved; continuing with client-writer HP {monster.Name}->{target.Name} behavior={update.BehaviorId} session={update.SessionId} hp={decision.HPWire} hpState={hpState}");
             }
-            bool ownerActionAlreadyAdmitted = IsOwnerMonsterAttackAlreadyAdmitted(update, targetConn, monster);
-            if (!ownerActionAlreadyAdmitted)
+            if (IsOwnerMonsterAttackAlreadyAdmitted(update, targetConn, monster))
             {
-                byte[] packet = CombatPackets.BuildMonsterAttackPacket(
-                    monster.EntityId,
-                    update.BehaviorId,
-                    (ushort)update.TargetEntityId,
-                    update.UseFlags,
-                    decision.ToResolved(monster.EntityId, update.BehaviorId, 0x04, "MON-ATTACK client-writer"),
-                    update.UseTargetAction,
-                    false);
-                targetConn.MessageQueue.Enqueue(packet);
+                monster.AttackClientVisible = true;
+                LogPlayerHPVisibleEvent(targetConn, $"MonsterAttackStarted {monster.Name}#{monster.EntityId}");
+                Debug.LogError($"[MON-ATTACK-FLUSH] client AttackTarget2 {monster.Name}->{target.Name} behavior={update.BehaviorId} session={update.SessionId} flags={update.UseFlags} target={update.TargetEntityId} hp={decision.HPWire} hpSource={(ownerUsesPreLocalDamageHP ? "client-prelocal-damage" : "simulation-current-hp")} ownerAction=already-admitted queuedTick={update.QueuedTick} writerTick={writerTick} localApplyTick={update.SimulationApplyTick} queue={targetConn.MessageQueue.Count}");
+                return;
             }
+            byte[] packet = CombatPackets.BuildMonsterAttackPacket(
+                monster.EntityId,
+                update.BehaviorId,
+                (ushort)update.TargetEntityId,
+                update.UseFlags,
+                decision.ToResolved(monster.EntityId, update.BehaviorId, 0x04, "MON-ATTACK client-writer"),
+                update.UseTargetAction,
+                false);
+            targetConn.MessageQueue.Enqueue(packet);
             foreach (var recipient in GetMonsterInstanceRecipients(update.EntityId))
             {
                 if (recipient == null || recipient.ConnId == targetConn.ConnId || !recipient.IsConnected) continue;
@@ -287,13 +290,6 @@ namespace DungeonRunners.Networking
                     update.UseTargetAction,
                     false);
                 recipient.MessageQueue.Enqueue(recipientPacket);
-            }
-            if (ownerActionAlreadyAdmitted)
-            {
-                monster.AttackClientVisible = true;
-                LogPlayerHPVisibleEvent(targetConn, $"MonsterAttackStarted {monster.Name}#{monster.EntityId}");
-                Debug.LogError($"[MON-ATTACK-FLUSH] client AttackTarget2 {monster.Name}->{target.Name} behavior={update.BehaviorId} session={update.SessionId} flags={update.UseFlags} target={update.TargetEntityId} hp={decision.HPWire} hpSource={(ownerUsesPreLocalDamageHP ? "client-prelocal-damage" : "simulation-current-hp")} ownerAction=already-admitted queuedTick={update.QueuedTick} writerTick={writerTick} localApplyTick={update.SimulationApplyTick} queue={targetConn.MessageQueue.Count}");
-                return;
             }
             if (!update.SimulationApplied && update.SimulationApplyTick == 0)
                 update.SimulationApplyTick = writerTick;

@@ -34,9 +34,9 @@ namespace DungeonRunners.Gameplay
             return scaled >> 8;
         }
 
-        public static bool RepeatWaitElapsed(long now, long acceptedAt, int seconds)
+        public static bool RepeatWaitElapsed(long now, long completedAt, int seconds)
         {
-            return now >= acceptedAt && now - acceptedAt >= seconds;
+            return now >= completedAt && now - completedAt >= seconds;
         }
 
         public static bool MatchesTargetZone(string currentZone, string targetZone)

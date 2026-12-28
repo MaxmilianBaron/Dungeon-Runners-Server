@@ -991,7 +991,6 @@ public partial class GameServer
                 out string monsterInstanceKey,
                 out string ownerInstanceKey,
                 out string ownerRewardReason);
-            PlayerState playerState = ownerRewardEligible ? GetPlayerState(conn.ConnId.ToString()) : null;
             CombatRuntime.Instance.SetMonsterHPWire(monster, 0, true);
             CombatRuntime.Instance.MarkMonsterDead(monster, source);
             _serverKillCount++;
@@ -1076,24 +1075,13 @@ public partial class GameServer
             if (!string.IsNullOrEmpty(monster.GCType))
                 if (!candidateGcTypes.Contains(monster.GCType, StringComparer.OrdinalIgnoreCase))
                     candidateGcTypes.Add(monster.GCType);
-            QuestProgressMutation killQuestMutation = QuestManager.Instance.StageCreatureKill(conn, candidateGcTypes);
-            if (killQuestMutation.Updates.Count > 0)
-            {
-                if (!SavePlayerQuests(conn))
-                {
-                    QuestManager.Instance.RollbackProgress(killQuestMutation);
-                    Debug.LogError($"[KILL] Quest objectives state=rollback count={killQuestMutation.Updates.Count} reason=save-failed");
-                }
-                else
-                {
-                    QuestManager.Instance.CommitProgress(conn, killQuestMutation);
-                    Debug.LogError($"[KILL] Quest objectives state=committed count={killQuestMutation.Updates.Count}");
-                }
-            }
+            var lootRecipients = ResolvePartyLootRecipients(conn, monster, out Group lootGroup);
+            IEnumerable<RRConnection> questRecipients = lootRecipients.Contains(conn) ? lootRecipients : lootRecipients.Prepend(conn);
+            foreach (var recipient in questRecipients)
+                ApplyKillQuestProgress(recipient, candidateGcTypes);
 
             try
             {
-                List<RRConnection> lootRecipients = ResolvePartyLootRecipients(conn, monster, out Group lootGroup);
                 List<LootGenerationProfile> lootProfiles = BuildLootGenerationProfiles(lootRecipients, ZoneSpawner.Instance.ScalingFor(monster.InstanceKey));
                 List<LootDrop> drops = new List<LootDrop>();
                 int recipientAssignments = 0;
@@ -1275,29 +1263,36 @@ public partial class GameServer
                 Debug.LogError($"[LOOT] state=failed message='{lootEx.Message}' stack='{lootEx.StackTrace}'");
             }
 
+            foreach (var recipient in questRecipients)
+                RollQuestKillDrops(recipient, monster, candidateGcTypes);
+        }
+
+        private void ApplyKillQuestProgress(RRConnection conn, List<string> candidateGcTypes)
+        {
+            QuestProgressMutation killQuestMutation = QuestManager.Instance.StageCreatureKill(conn, candidateGcTypes);
+            if (killQuestMutation.Updates.Count > 0)
+            {
+                if (!SavePlayerQuests(conn))
+                {
+                    QuestManager.Instance.RollbackProgress(killQuestMutation);
+                    Debug.LogError($"[KILL] Quest objectives state=rollback count={killQuestMutation.Updates.Count} reason=save-failed");
+                }
+                else
+                {
+                    QuestManager.Instance.CommitProgress(conn, killQuestMutation);
+                    Debug.LogError($"[KILL] Quest objectives state=committed count={killQuestMutation.Updates.Count}");
+                }
+            }
+        }
+
+        private void RollQuestKillDrops(RRConnection conn, Monster monster, List<string> questDropCandidates)
+        {
             try
             {
                 var questState = QuestManager.Instance.GetPlayerState(conn.ConnId.ToString());
                 if (questState != null && questState.ActiveQuests != null && questState.ActiveQuests.Count > 0)
                 {
-                    int questPlayerLevel = playerState?.Level ?? 1;
-                    var questDropCandidates = new System.Collections.Generic.List<string>();
-                    if (monster.AuthoredArchetypeAncestry != null)
-                    {
-                        foreach (string ancestryPath in monster.AuthoredArchetypeAncestry)
-                        {
-                            if (!string.IsNullOrWhiteSpace(ancestryPath) &&
-                                !questDropCandidates.Contains(ancestryPath, StringComparer.OrdinalIgnoreCase))
-                                questDropCandidates.Add(ancestryPath);
-                        }
-                    }
-                    if (!string.IsNullOrEmpty(monster.SpawnGCType))
-                        if (!questDropCandidates.Contains(monster.SpawnGCType, StringComparer.OrdinalIgnoreCase))
-                            questDropCandidates.Add(monster.SpawnGCType);
-                    if (!string.IsNullOrEmpty(monster.GCType))
-                        if (!questDropCandidates.Contains(monster.GCType, StringComparer.OrdinalIgnoreCase))
-                            questDropCandidates.Add(monster.GCType);
-
+                    int questPlayerLevel = GetPlayerState(conn.ConnId.ToString())?.Level ?? 1;
                     var activeQuestsById = new System.Collections.Generic.Dictionary<string, ActiveQuest>(StringComparer.OrdinalIgnoreCase);
                     foreach (var activeQuest in questState.ActiveQuests)
                         if (!string.IsNullOrEmpty(activeQuest.QuestId) && !activeQuestsById.ContainsKey(activeQuest.QuestId))
@@ -1393,8 +1388,6 @@ public partial class GameServer
             {
                 Debug.LogError($"[QUEST-DROP] state=failed message='{questDropEx.Message}' stack='{questDropEx.StackTrace}'");
             }
-
-            Debug.LogError($"[KILL] ");
         }
 
         private bool SpawnQuestKillDropItem(RRConnection conn, Monster monster, QuestKillDropEntry rule, GCObject item, int itemLevel, int itemIndex)

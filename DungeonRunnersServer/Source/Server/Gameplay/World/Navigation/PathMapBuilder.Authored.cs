@@ -44,19 +44,20 @@ namespace DungeonRunners.Utilities
             return layout.Build(false, new HashSet<(int, int, int)>());
         }
 
-        // A generated room chooses its loot after building the terrain. Attach only
-        // the placements in this snapshot, preserving the terrain for later removal.
-        internal static PathMap ApplyGeneratedLootBlockers(PathMap terrain, IEnumerable<WorldEntityData> entities)
+        // The layout selects these objects after terrain generation. Keep the
+        // cached geometry immutable and preserve the boss gate's paired maps.
+        internal static PathMap ApplyPlacementBlockers(PathMap terrain, IEnumerable<WorldEntityData> entities)
         {
+            if (terrain == null || terrain.Blockers != null) return terrain;
             RoomBlockers layout = null;
             foreach (var entity in entities)
             {
-                if (!entity.IsChest || string.IsNullOrEmpty(entity.GCType)
+                if ((!entity.IsChest && !entity.IsShrine) || string.IsNullOrEmpty(entity.GCType)
                     || !AuthoredEntityCollision.TryResolve(GCDatabase.Instance.GetNode(entity.GCType), out var bounds))
                     continue;
 
                 layout ??= new RoomBlockers(terrain);
-                var cells = layout.Chest(entity.PosFixedX, entity.PosFixedY, entity.PosFixedZ);
+                var cells = entity.IsChest ? layout.Chest(entity.PosFixedX, entity.PosFixedY, entity.PosFixedZ) : layout.Permanent;
                 CollectBlockedCells(terrain, cells, bounds, entity.PosFixedX, entity.PosFixedY, entity.PosFixedZ, entity.HeadingFixed);
             }
             return layout?.Build(false, new HashSet<(int, int, int)>()) ?? terrain;

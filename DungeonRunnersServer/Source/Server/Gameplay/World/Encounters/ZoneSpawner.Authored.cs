@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using DungeonRunners.Core;
 
 namespace DungeonRunners.Gameplay
 {
@@ -47,6 +48,11 @@ namespace DungeonRunners.Gameplay
                     return existing;
                 }
                 var snapshot = DungeonMazeSpawner.GenerateStaticSnapshot(zoneName, seed, instanceKey, GetLayoutGeneratorLevel(instanceKey));
+                if (snapshot.PathMap?.Blockers != null && instanceKey.Contains("_inst", StringComparison.OrdinalIgnoreCase))
+                {
+                    PathMapCatalog.Instance.RegisterInstancePathMap(instanceKey, snapshot.PathMap);
+                    _instancePathMapsBuilt.Add(instanceKey);
+                }
                 _staticSnapshots.Add(instanceKey, snapshot);
                 return snapshot;
             }

@@ -1216,6 +1216,7 @@ namespace DungeonRunners.Networking
                     DrainWeaponUseStateKills("PlayerWeaponManipulator-child");
                     DrainPendingWeaponControlReleases("PlayerWeaponManipulator-child-release");
                     CombatRuntime.Instance.AdvanceCombatModifiersChild(entityId, simulationTick);
+                    ProcessPendingPvpDamageModifiers(playerConnection, simulationTick);
                     player.PlayerState?.AdvanceModifiersChild("ClientEntityManager.updateEntities-player-modifiers");
                     ProcessPendingSpellProjectilesForPlayerEntity(entityId, simulationTick);
                     ProcessPendingSpellsForPlayerEntity(entityId, simulationTick);
@@ -1822,6 +1823,13 @@ namespace DungeonRunners.Networking
             int targetFixedX = pending.AimFixedX;
             int targetFixedY = pending.AimFixedY;
             int headingFixed = conn.PlayerHeadingFixed;
+            ApplyAvatarRelocation(conn, targetFixedX, targetFixedY, targetFixedZ, headingFixed, simulationTick);
+            Debug.LogError($"[SPELL-TELEPORT] state=applied player={conn.LoginName} entity={conn.Avatar.Id} spell={pending.Spell.SkillId} targetFixed=({targetFixedX},{targetFixedY},{targetFixedZ}) headingFixed={headingFixed} tick={simulationTick} sourceFunction=ActiveSkill::doSkillEffect@0x00539630 SpellSnapToGroundEffect::doEffect@0x0055AE40 SpellTeleportEffect::doEffect@0x0055C5B0 Unit::setPosition@0x00508DF0 UnitBehavior::OnSetPosition@0x005201A0");
+        }
+
+        private void ApplyAvatarRelocation(RRConnection conn, int targetFixedX, int targetFixedY, int targetFixedZ, int headingFixed, uint simulationTick)
+        {
+            conn.PlayerHeadingFixed = headingFixed;
             conn.PlayerPosFixedX = targetFixedX;
             conn.PlayerPosFixedY = targetFixedY;
             conn.PlayerPosFixedZ = targetFixedZ;
@@ -1847,10 +1855,10 @@ namespace DungeonRunners.Networking
                 targetFixedY,
                 targetFixedZ,
                 headingFixed,
-                "SpellTeleportEffect::doEffect@0x0055C5B0->Unit::setPosition@0x00508DF0");
+                "Unit::setPosition@0x00508DF0");
+            SetUnitFollowClientPosition(conn, targetFixedX, targetFixedY, targetFixedZ, headingFixed, true);
             MarkPeerUsePositionStoppedFollowingClient(conn, simulationTick);
             SyncReflectedAvatarCombatPosition(conn);
-            Debug.LogError($"[SPELL-TELEPORT] state=applied player={conn.LoginName} entity={conn.Avatar.Id} spell={pending.Spell.SkillId} targetFixed=({targetFixedX},{targetFixedY},{targetFixedZ}) headingFixed={headingFixed} tick={simulationTick} sourceFunction=ActiveSkill::doSkillEffect@0x00539630 SpellSnapToGroundEffect::doEffect@0x0055AE40 SpellTeleportEffect::doEffect@0x0055C5B0 Unit::setPosition@0x00508DF0 UnitBehavior::OnSetPosition@0x005201A0");
         }
 
         private void ProcessPendingChainSpellSubEntity(long sequence, string instanceKey, uint simulationTick)
@@ -2173,38 +2181,39 @@ namespace DungeonRunners.Networking
                 pending.LastUpdateTick = updateTick;
 
                 if (TryResolvePendingSpellTargetAlongSegment(ref pending, beforeDistanceF32, afterDistanceF32,
-                    out Combat.Monster target, out int hitDistanceF32, out bool worldBlocked, out bool expired))
+                    out CombatTarget target, out int hitDistanceF32, out bool worldBlocked, out bool expired))
                 {
                     if (expired)
                     {
                         Debug.LogError($"[SPELL-PROJECTILE] expired no-hit spell={spell.DisplayName ?? spell.SkillId ?? "spell"} seq={pending.Sequence} tick={updateTick} updates={pending.UpdatesCompleted}/{pending.MaxLifetimeTicks} sourceFunction=Projectile::update lifetime-zero-before-unit-check");
                         return true;
                     }
-                    if (worldBlocked && target == null)
-                    {
-                        pending.ProjectileHitDistanceF32 = Math.Max(0, hitDistanceF32);
-                        pending.ProjectileDelayTicks = Math.Max(0, updateTick - pending.FireTick);
-                        pending.DueTick = updateTick;
-                        pending.CurrentDistanceF32 = pending.ProjectileHitDistanceF32;
-                        Debug.LogError($"[SPELL-PROJECTILE] world impact spell={spell.DisplayName ?? spell.SkillId ?? "spell"} seq={pending.Sequence} segmentF32={beforeDistanceF32}->{afterDistanceF32} hitDistF32={hitDistanceF32} tick={updateTick} updates={pending.UpdatesCompleted}/{pending.MaxLifetimeTicks} source={source ?? "unknown"} sourceFunction=SpellProjectile::update@0x00555790->ProjectileChecker::testFirstTime@0x0059A490");
-                        return true;
-                    }
-                    pending.Monster = target;
                     pending.ProjectileHitDistanceF32 = Math.Max(0, hitDistanceF32);
                     pending.ProjectileDelayTicks = Math.Max(0, updateTick - pending.FireTick);
                     pending.DueTick = updateTick;
                     pending.CurrentDistanceF32 = pending.ProjectileHitDistanceF32;
-                    int targetRadiusF32 = CombatRuntime.ResolveProjectileUnitCollisionRadiusF32(target);
-                    int hitRadiusF32 = WeaponUseRuntime.ProjectileCollisionRadiusF32(targetRadiusF32, pending.ProjectileSizeF32);
-                    int projectileRadiusF32 = WeaponUseRuntime.ProjectileRadiusFromAuthoredSizeF32(pending.ProjectileSizeF32);
-                    Debug.LogError($"[SPELL-PROJECTILE] subentity impact spell={spell.DisplayName ?? spell.SkillId ?? "spell"} seq={pending.Sequence} target={target.Name}#{target.EntityId} segmentF32={beforeDistanceF32}->{afterDistanceF32} hitDistF32={hitDistanceF32} tick={updateTick} updates={pending.UpdatesCompleted}/{pending.MaxLifetimeTicks} radiusF32={hitRadiusF32} projectileRadiusF32={projectileRadiusF32} worldBlocked={worldBlocked} source={source ?? "unknown"}");
-                    if (target.IsAlive && CombatRuntime.Instance.PeekMonsterCurrentHPWire(target) != 0)
-                        ApplySpellDamageToMonster(pending.Conn, pending.State, spell, target,
-                            CombatRuntime.Instance.GetRoomRngForMonster(target),
-                            pending.EffectLevel > 0 ? pending.EffectLevel : GetPlayerSkillLevel(pending.Conn, spell),
-                            false, "SpellProjectile");
-                    if (!pending.WeaponProjectileRuntime && !string.IsNullOrWhiteSpace(spell.ProjectileObjectPath))
-                        CombatRuntime.Instance.DispatchMonsterProjectileHitProcs(target, spell.ProjectileObjectPath, null);
+                    if (worldBlocked)
+                    {
+                        Debug.LogError($"[SPELL-PROJECTILE] world impact spell={spell.DisplayName ?? spell.SkillId ?? "spell"} seq={pending.Sequence} segmentF32={beforeDistanceF32}->{afterDistanceF32} hitDistF32={hitDistanceF32} tick={updateTick} updates={pending.UpdatesCompleted}/{pending.MaxLifetimeTicks} source={source ?? "unknown"} sourceFunction=SpellProjectile::update@0x00555790->ProjectileChecker::testFirstTime@0x0059A490");
+                        return true;
+                    }
+                    Debug.LogError($"[SPELL-PROJECTILE] subentity impact spell={spell.DisplayName ?? spell.SkillId ?? "spell"} seq={pending.Sequence} target={target.Name}#{target.EntityId} segmentF32={beforeDistanceF32}->{afterDistanceF32} hitDistF32={hitDistanceF32} tick={updateTick} updates={pending.UpdatesCompleted}/{pending.MaxLifetimeTicks} source={source ?? "unknown"}");
+                    int level = pending.EffectLevel > 0 ? pending.EffectLevel : GetPlayerSkillLevel(pending.Conn, spell);
+                    if (target.Monster is { } monster)
+                    {
+                        pending.Monster = monster;
+                        if (monster.IsAlive && CombatRuntime.Instance.PeekMonsterCurrentHPWire(monster) != 0)
+                            ApplySpellDamageToMonster(pending.Conn, pending.State, spell, monster,
+                                CombatRuntime.Instance.GetRoomRngForMonster(monster), level, false, "SpellProjectile");
+                        if (!pending.WeaponProjectileRuntime && !string.IsNullOrWhiteSpace(spell.ProjectileObjectPath))
+                            CombatRuntime.Instance.DispatchMonsterProjectileHitProcs(monster, spell.ProjectileObjectPath, null);
+                    }
+                    else
+                    {
+                        ApplyPvpSkillCast(pending.Conn, FindConnectionByAvatarEntityId(target.EntityId),
+                            new PendingPvpSkillCast { Sequence = pending.Sequence, Spell = spell, SkillLevel = level, ActionId = 10 },
+                            (uint)updateTick);
+                    }
                     if (spell.ShortName == "PenetrateKnockdownShot")
                     {
                         (pending.PiercedTargets ??= new()).Add(target.EntityId);
@@ -2227,9 +2236,9 @@ namespace DungeonRunners.Networking
         }
 
         private bool TryResolvePendingSpellTargetAlongSegment(ref PendingSpell pending, int segmentStartF32, int segmentEndF32,
-            out Combat.Monster hitMonster, out int hitDistanceF32, out bool worldBlocked, out bool expired)
+            out CombatTarget best, out int hitDistanceF32, out bool worldBlocked, out bool expired)
         {
-            hitMonster = null;
+            best = null;
             hitDistanceF32 = Math.Max(0, segmentEndF32);
             worldBlocked = false;
             expired = false;
@@ -2314,41 +2323,37 @@ namespace DungeonRunners.Networking
             // ProjectileChecker::testFirstTime searches around the new point. The
             // finder ranks in 3D before the point test checks horizontal overlap.
             int scanRangeFixed = (int)Math.Min(int.MaxValue, (long)projectileRadiusFixed + 30L * UnitMover.Fixed);
-            Combat.Monster best = null;
-            uint projectileViewerEntityId = pending.Conn?.Avatar != null ? (uint)pending.Conn.Avatar.Id : 0u;
-            var nativeOrderedCandidates = CombatRuntime.Instance.GetProjectileHittableMonstersInNativeDistanceOrder(
-                segmentEndFixedX,
-                segmentEndFixedY,
-                segmentEndFixedZ,
-                instanceKey,
-                zoneName,
-                scanRangeFixed,
-                playerEntityId: projectileViewerEntityId,
-                useClientVisiblePosition: true);
-            foreach (var candidate in nativeOrderedCandidates)
+            long bestRank = long.MaxValue;
+            var runtime = CombatRuntime.Instance;
+            uint viewer = (uint)(pending.Conn.Avatar?.Id ?? 0);
+            string login = pending.Conn.LoginName;
+            bool pvp = !string.IsNullOrEmpty(login) && (_pvpControllerIdByLogin.ContainsKey(login) || _duelRuntime.IsInDuel(login));
+            foreach (CombatTarget candidate in runtime.GetCombatTargetsInEntityOrder())
             {
                 if (pending.PiercedTargets?.Contains(candidate.EntityId) == true) continue;
-                if (!CombatRuntime.Instance.IsProjectileHittableMonster(candidate, instanceKey, zoneName))
-                    continue;
-
-                if (!CombatRuntime.Instance.TryGetMonsterClientVisiblePositionFixed(candidate, projectileViewerEntityId, out int candidateFixedX, out int candidateFixedY))
-                    continue;
-
-                int candidateRadiusF32 = CombatRuntime.ResolveProjectileUnitCollisionRadiusF32(candidate);
-                int hitRadiusFixed = WeaponUseRuntime.ProjectileCollisionRadiusF32(candidateRadiusF32, projectileSizeF32);
-                if (!WeaponUseRuntime.TestProjectilePointUnitCollisionFixed(
-                    segmentEndFixedX,
-                    segmentEndFixedY,
-                    candidateFixedX,
-                    candidateFixedY,
-                    hitRadiusFixed,
-                    out _))
-                    continue;
-
-                if (RngLedger.TraceHealthTicks)
-                    Console.WriteLine($"[HEALTH-SPELL-CONTACT] tick={CombatRuntime.Instance.CombatTick} seq={pending.Sequence} entity={candidate.EntityId} endpoint={segmentEndFixedX},{segmentEndFixedY} center={candidateFixedX},{candidateFixedY} radius={hitRadiusFixed}");
+                int x, y, z, radius;
+                if (candidate.Monster is { } monster)
+                {
+                    if (!runtime.IsProjectileHittableMonster(monster, instanceKey, zoneName)
+                        || !runtime.TryGetMonsterClientVisiblePositionFixed(monster, viewer, out x, out y, out z))
+                        continue;
+                    radius = CombatRuntime.ResolveProjectileUnitCollisionRadiusF32(monster);
+                }
+                else
+                {
+                    if (!pvp || candidate.EntityId == viewer) continue;
+                    var peer = FindConnectionByAvatarEntityId(candidate.EntityId);
+                    if (!TryAuthorizePvpUseTarget(pending.Conn, peer, 10, out _)) continue;
+                    ResolvePvpTargetPosition(peer, out x, out y, out z);
+                    radius = runtime.ResolvePlayerUnitBehaviorRadiusF32(candidate.PlayerState);
+                }
+                int contact = WeaponUseRuntime.ProjectileCollisionRadiusF32(radius, projectileSizeF32);
+                long rank = HealthWire.ImpactRank(segmentEndFixedX, segmentEndFixedY, segmentEndFixedZ, x, y, z, scanRangeFixed, contact);
+                if (!HealthWire.PreferImpact(rank, candidate.EntityId, bestRank, best?.EntityId ?? uint.MaxValue)) continue;
                 best = candidate;
-                break;
+                bestRank = rank;
+                if (RngLedger.TraceHealthTicks)
+                    Console.WriteLine($"[HEALTH-SPELL-CANDIDATE] tick={runtime.CombatTick} seq={pending.Sequence} entity={candidate.EntityId} endpoint={segmentEndFixedX},{segmentEndFixedY} center={x},{y} radius={contact} rank={rank}");
             }
 
             if (best == null)
@@ -2390,8 +2395,10 @@ namespace DungeonRunners.Networking
             pending.CurrentFixedX = segmentEndFixedX;
             pending.CurrentFixedY = segmentEndFixedY;
             pending.CurrentFixedZ = segmentEndFixedZ;
-            CombatRuntime.Instance.ApplyMonsterWanderClientVisiblePosition(best, "SpellProjectileChecker-subentity-hit");
-            hitMonster = best;
+            if (best.Monster != null)
+                runtime.ApplyMonsterWanderClientVisiblePosition(best.Monster, "SpellProjectileChecker-subentity-hit");
+            if (RngLedger.TraceHealthTicks)
+                Console.WriteLine($"[HEALTH-SPELL-CONTACT] tick={runtime.CombatTick} seq={pending.Sequence} entity={best.EntityId} endpoint={segmentEndFixedX},{segmentEndFixedY} rank={bestRank}");
             hitDistanceF32 = segmentEndFixed;
             return true;
         }

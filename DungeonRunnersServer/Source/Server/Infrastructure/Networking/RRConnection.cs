@@ -334,7 +334,7 @@ namespace DungeonRunners.Networking
         public bool RespawnFullHPPending { get; set; } = false;
         public bool AllowFlush { get; set; } = false;
         public ushort ZoneSourceAddressId { get; private set; } = 0x000F;
-        public ushort? CompletedZoneErrorRespawnAddress { get; set; }
+        public ushort PendingReviveAddress { get; set; }
         public bool CanAdvanceZoneSourceAddress => ZoneSourceAddressId < ushort.MaxValue;
 
         public void AdvanceZoneSourceAddress()

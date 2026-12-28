@@ -32,8 +32,8 @@ namespace DungeonRunners.Combat
             byte damageKind,
             MersenneTwister rng,
             string source,
-            bool invokeAttackerDamageCallback,
-            bool physicalWeaponHit)
+            bool resistable,
+            bool reactToHit)
         {
             var result = new PvpDamageResolution
             {
@@ -56,7 +56,7 @@ namespace DungeonRunners.Combat
                 source ?? "PVP-DAMAGE",
                 attackerLevel,
                 rng,
-                true);
+                resistable);
             result.AdjustedDamageWire = query.AdjustedDamageWire;
             result.ResistRaw = query.ResistRaw;
             result.ResistChanceWire = query.ResistChanceWire;
@@ -72,7 +72,7 @@ namespace DungeonRunners.Combat
                     : 0;
                 result.Damaged = result.AppliedDamageWire > 0;
                 result.Died = result.OldHPWire > 0 && result.NewHPWire == 0;
-                if (invokeAttackerDamageCallback && result.AppliedDamageWire > 0)
+                if (result.AppliedDamageWire > 0)
                     attacker.PlayerState.ApplyOnDamageCallback(result.AppliedDamageWire, source ?? "PVP-DAMAGE");
                 ConsumeOnApplyDamageEffectRng(
                     rng,
@@ -84,7 +84,7 @@ namespace DungeonRunners.Combat
                     target.PlayerState.MaxHPWire,
                     result.AppliedDamageWire,
                     source ?? "PVP-DAMAGE",
-                    physicalWeaponHit);
+                    reactToHit);
             }
 
             target.PlayerState.DoAttributeModifierDamageEvent(rng, target.EntityId, target.Name, source ?? "PVP-DAMAGE");

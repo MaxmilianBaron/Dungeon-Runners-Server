@@ -196,8 +196,8 @@ public partial class CombatRuntime
 
         public void EngageMonsterFromClientAction(Monster monster, uint playerEntityId, bool clientWeaponUseStarted = false)
         {
-            if (monster == null || !monster.IsAlive) return;
-            if (!IsMonsterEnemyOfPlayer(monster)) return;
+            if (monster == null || !monster.IsAlive || !IsMonsterEnemyOfPlayer(monster)) return;
+            if (monster.TargetId != playerEntityId && IsMonsterBehaviorPrimaryTargetValid(monster, monster.Behavior?.PrimaryTargetEntityId ?? 0)) return;
             if (!_players.TryGetValue(playerEntityId, out var player) || player == null) return;
             if (!MatchesInstance(monster, player.InstanceKey)) return;
             int allowedRangeF32 = ResolveMonsterEffectiveAttackRangeFixed(monster);
@@ -1227,10 +1227,10 @@ public partial class CombatRuntime
 
         public void NotifyMonsterOnAttackedAdmission(Monster monster, uint playerEntityId, string reason)
         {
-            if (monster == null || playerEntityId == 0) return;
-            if (!TryGetCombatTarget(playerEntityId, out CombatTarget player) || !player.IsAlive || !IsMonsterEnemyOfTarget(monster, player)) return;
+            if (monster == null || !monster.IsAlive || playerEntityId == 0) return;
+            if (!TryGetCombatTarget(playerEntityId, out CombatTarget player) || !player.IsAlive || !IsMonsterTargetEnemy(monster, player)) return;
             if (!MatchesInstance(monster, player.InstanceKey)) return;
-            if (!monster.IsAlive) return;
+            if (IsMonsterBehaviorPrimaryTargetValid(monster, monster.Behavior?.PrimaryTargetEntityId ?? 0)) return;
             Debug.LogError($"[MON-ONATTACKED-ADMISSION] monster={monster.Name}#{monster.EntityId} player={player.Name}#{player.EntityId} source={reason ?? "unknown"} rangeGate=False smmsg=0x09 sourceFunction=Damage::apply@0x004F6580->MonsterBehavior2::onAttacked@0x0051B550");
             AggroMonster(monster, player, reason);
             NotifyMonsterBehaviorThreatInput(monster, player, false);

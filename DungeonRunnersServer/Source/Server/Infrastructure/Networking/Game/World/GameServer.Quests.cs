@@ -198,7 +198,7 @@ namespace DungeonRunners.Networking
             if (permanent)
             {
                 state.CompletedQuests.Add(quest.QuestId);
-                state.CompletedAtUnixSeconds[quest.QuestId] = new DateTimeOffset(quest.AcceptedAt).ToUnixTimeSeconds();
+                state.CompletedAtUnixSeconds[quest.QuestId] = Infrastructure.ServerRuntime.ReadUnixTimeSeconds();
             }
             if (!SavePlayerQuests(conn))
             {
@@ -264,18 +264,18 @@ namespace DungeonRunners.Networking
             PlayerQuestState state = QuestManager.Instance.GetPlayerState(conn.ConnId.ToString());
             if (state == null || state.CompletedAtUnixSeconds.Count == 0)
                 return;
-            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            List<(int Index, string QuestId, long AcceptedAt)> expired = null;
+            long now = Infrastructure.ServerRuntime.ReadUnixTimeSeconds();
+            List<(int Index, string QuestId, long CompletedAt)> expired = null;
             for (int index = state.CompletedQuests.Count - 1; index >= 0; index--)
             {
                 string questId = state.CompletedQuests[index];
                 QuestData definition = QuestManager.FindDefinition(questId);
                 if (definition?.repeatable != true || definition.minRepeatTimeSeconds == 0
-                    || !state.CompletedAtUnixSeconds.TryGetValue(questId, out long acceptedAt)
-                    || !QuestRules.RepeatWaitElapsed(now, acceptedAt, definition.minRepeatTimeSeconds))
+                    || !state.CompletedAtUnixSeconds.TryGetValue(questId, out long completedAt)
+                    || !QuestRules.RepeatWaitElapsed(now, completedAt, definition.minRepeatTimeSeconds))
                     continue;
                 expired ??= new List<(int, string, long)>();
-                expired.Add((index, questId, acceptedAt));
+                expired.Add((index, questId, completedAt));
                 state.CompletedQuests.RemoveAt(index);
                 state.CompletedAtUnixSeconds.Remove(questId);
             }
@@ -287,7 +287,7 @@ namespace DungeonRunners.Networking
                 {
                     var entry = expired[index];
                     state.CompletedQuests.Insert(entry.Index, entry.QuestId);
-                    state.CompletedAtUnixSeconds[entry.QuestId] = entry.AcceptedAt;
+                    state.CompletedAtUnixSeconds[entry.QuestId] = entry.CompletedAt;
                 }
                 return;
             }

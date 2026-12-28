@@ -206,10 +206,10 @@ namespace DungeonRunners.Networking
                 {
                     int offsetFixedX = (50 + barrelIndex * 30) << 8;
                     string gcType = barrelGcType;
-                    var monster = CombatRuntime.Instance.SpawnMonsterFixed(gcType, baseFixedX + offsetFixedX, baseFixedY, baseFixedZ, 0, GetZoneName(conn));
+                    var monster = CombatRuntime.Instance.SpawnMonsterFixed(gcType, baseFixedX + offsetFixedX, baseFixedY, baseFixedZ, 0, conn.CurrentZoneName, instanceKey: _server.GetInstanceZoneKey(conn));
                     if (monster != null)
                     {
-                        _server.SendMonsterToClient(conn, monster);
+                        _server.SendMonsterToInstance(monster);
                         spawned++;
                     }
                 }
@@ -233,9 +233,9 @@ namespace DungeonRunners.Networking
                     string faction = spawnGroupParts[0];
                     int count = int.TryParse(spawnGroupParts[1], out int parsedCount) ? parsedCount : 3;
                     string tier = spawnGroupParts[2];
-                    var monsters = CombatRuntime.Instance.SpawnFactionGroupFixed(faction, tier, conn.PlayerPosFixedX, conn.PlayerPosFixedY, conn.PlayerPosFixedZ, count, 10 << 8, GetZoneName(conn));
+                    var monsters = CombatRuntime.Instance.SpawnFactionGroupFixed(faction, tier, conn.PlayerPosFixedX, conn.PlayerPosFixedY, conn.PlayerPosFixedZ, count, 10 << 8, _server.GetInstanceZoneKey(conn));
                     foreach (var monster in monsters)
-                        _server.SendMonsterToClient(conn, monster);
+                        _server.SendMonsterToInstance(monster);
                     sendMessage(conn, $"[SPAWN] count={monsters.Count} tier={tier} faction={faction}");
                 }
                 else
@@ -462,7 +462,7 @@ namespace DungeonRunners.Networking
                 sendMessage(conn, $"[PLAYER] name={conn.LoginName}");
                 if (savedChar != null)
                 {
-                    sendMessage(conn, $"  {savedChar.name} | {savedChar.className} Lv{savedChar.level}");
+                    sendMessage(conn, $"  {savedChar.name} | {savedChar.className} Lv{SavedCharacterLevel.ResolveRuntimeLevel(savedChar)}");
                     sendMessage(conn, $"  Gold: {savedChar.gold:N0} | XP: {savedChar.experience:N0}");
                 }
                 if (playerState != null)
@@ -852,30 +852,16 @@ namespace DungeonRunners.Networking
             int spawnFixedY = combatPlayer?.PosFixedY ?? conn.PlayerPosFixedY;
             int spawnFixedZ = conn.PlayerPosFixedZ;
 
-            var monster = CombatRuntime.Instance.SpawnMonsterFixed(gcType, spawnFixedX, spawnFixedY, spawnFixedZ, 0, GetZoneName(conn));
+            var monster = CombatRuntime.Instance.SpawnMonsterFixed(gcType, spawnFixedX, spawnFixedY, spawnFixedZ, 0, conn.CurrentZoneName, instanceKey: _server.GetInstanceZoneKey(conn));
             if (monster != null)
             {
-                _server.SendMonsterToClient(conn, monster);
+                _server.SendMonsterToInstance(monster);
                 sendMessage(conn, $"[SPAWN] name='{monster.Name}' hp={monster.MaxHP} damage={monster.BaseDamage}");
             }
             else
             {
                 sendMessage(conn, $"[SPAWN] state=missing gcType={gcType}");
             }
-        }
-
-        private string GetZoneName(RRConnection conn)
-        {
-            string baseName = !string.IsNullOrEmpty(conn.CurrentZoneName)
-                ? conn.CurrentZoneName
-                : conn.CurrentZoneGcType?.Replace("world.", "") ?? "dungeon00_level01";
-
-            string lower = baseName.ToLower();
-            bool isPublic = lower.Contains("town") || lower.Contains("tutorial") ||
-                            lower.Contains("dew") || lower.Contains("valley");
-            if (isPublic) return baseName;
-
-            return $"{baseName}_inst{conn.InstanceId}";
         }
 
         private void GiveAnyItem(RRConnection conn, string gcType, Action<RRConnection, string> sendMessage)
@@ -1016,12 +1002,12 @@ namespace DungeonRunners.Networking
 
             byte[] givePacket = giveItemMessage.ToArray();
             Debug.LogError($"[GIVE] gcType={packetGcType}, modSlots={modSlots}, slot={slot}, pos=({slotX},{slotY}), packetBytes={givePacket.Length}");
-            Debug.LogError($"[GIVE] packet={BitConverter.ToString(givePacket)}");
             _server.SendToClient(conn, givePacket);
 
             _server.TrackInventoryItem(connId, slot, newItem, slotX, slotY);
             _server.OccupyInventorySlots(connId, slotX, slotY, itemWidth, itemHeight);
             _server.SetStackCount(connId, slot, 1);
+            _server.NotifyQuestItemAcquired(conn, newItem.GCClass);
 
             string itemLabel = genItem?.Label ?? itemData?.name ?? gcType;
             sendMessage(conn, $"[GIVE] item='{itemLabel}' size={itemWidth}x{itemHeight}");
@@ -1188,43 +1174,23 @@ namespace DungeonRunners.Networking
                         return true;
                 }
 
-                int rating = DungeonRunners.Data.SavedCharacter.DefaultPvpRating;
-                byte ratingFraction = 0;
-                try
-                {
-                    var ch = _server.GetSavedCharacterForConn(conn);
-                    if (ch == null)
-                    {
-                        sendMessage(conn, "[PVP] Character rating is unavailable.");
-                        return true;
-                    }
-                    ch.GetPvpRatingFixed32();
-                    rating = ch.pvpRating;
-                    ratingFraction = ch.pvpRatingFraction;
-                }
-                catch
-                {
-                    sendMessage(conn, "[PVP] Character rating is invalid.");
-                    return true;
-                }
-
-                bool ok = Gameplay.PVPMatchmaking.Instance.EnqueuePlayer(conn.LoginName, conn.CharSqlId, atype, rating, "solo:" + conn.LoginName, SimulationClock.SimulationTick, ratingFraction);
+                bool ok = _server.QueuePvpGroup(conn, atype);
                 sendMessage(conn, ok
-                    ? $"[PVP] Queued for {atype} (rating {rating}). Need {Gameplay.PVPMatchmaking.MinGroupCount(atype)} teams."
-                    : "[PVP] Could not queue (already queued or in match).");
+                    ? $"[PVP] Group entered {atype}."
+                    : "[PVP] Group unavailable or already queued.");
                 return true;
             }
 
             if (sub == "cancel" || sub == "c")
             {
-                bool removed = Gameplay.PVPMatchmaking.Instance.DequeuePlayer(conn.LoginName);
+                bool removed = _server.HandleCancelPvpMatch(conn);
                 sendMessage(conn, removed ? "[PVP] Removed from queue." : "[PVP] You weren't queued.");
                 return true;
             }
 
             if (sub == "leave")
             {
-                Gameplay.PVPMatchmaking.Instance.DequeuePlayer(conn.LoginName);
+                _server.HandleCancelPvpMatch(conn);
                 var match = Gameplay.PVPMatchmaking.Instance.HandleDisconnect(conn.LoginName, SimulationClock.SimulationTick);
                 sendMessage(conn, match != null
                     ? $"[PVP] Forfeited match {match.MatchId}."

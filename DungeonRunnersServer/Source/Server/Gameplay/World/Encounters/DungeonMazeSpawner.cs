@@ -876,7 +876,7 @@ namespace DungeonRunners.Gameplay
             {
                 bool matches = playerSpawn
                     ? AuthoredWorldLayout.IsKindOf(entity, "Waypoint") && (entity.GetString("Name", "").Equals("SpawnPoint", StringComparison.OrdinalIgnoreCase)
-                        || entity.GetString("Name", "").Equals("Start", StringComparison.OrdinalIgnoreCase))
+                        || entity.GetString("Name", "").Equals(AuthoredGameplayCatalog.Entrances.GetString(AuthoredWorldLayout.FindTile(tileType).CanonicalPath, true) ?? "Start", StringComparison.OrdinalIgnoreCase))
                     : AuthoredWorldLayout.IsKindOf(entity, "ZonePortal");
                 if (matches && AuthoredWorldLayout.TryPosition(entity, out int x, out int y, out int z))
                 {
@@ -1144,7 +1144,7 @@ namespace DungeonRunners.Gameplay
             ResolveSnapshotAnchors(snapshot, level, mazePathMap, cells);
             PopulateAuthoredSpawns(snapshot, level, rng);
             snapshot.LayoutRandomCalls = rng.CallsSinceReseed;
-            snapshot.PathMap = PathMapBuilder.ApplyGeneratedLootBlockers(mazePathMap, snapshot.WorldEntities);
+            snapshot.PathMap = PathMapBuilder.ApplyPlacementBlockers(mazePathMap, snapshot.WorldEntities);
             int totalRegular = snapshot.Spawns.Count;
             int totalLeaders = snapshot.EncounterObjects.Count;
             Debug.LogError($"[MAZE-SPAWNER] total={spawns.Count} regular={totalRegular} leaders={totalLeaders} zone={baseZone}");

@@ -8,9 +8,13 @@ From the repository root, build the Rust 2024 CLI with `cargo build --manifest-p
 | `test` | Rust tests and both C# suites on the default backend |
 | `matrix` | Rust tests plus isolated managed and native Windows x64 suites |
 | `architecture` | Project reference cycles and namespace imports in protected folders |
+| `catalog [ZONES.json]` | Check zone entries, team starts and respawn points against packaged data |
+| `generate-entries` | Rebuild the zone resource after a catalog change |
+| `quests [QUESTS.json]` | Inspect inherited objectives, offer sources, level limits and missing references |
+| `benchmark-saves` | Compare SQLite writes on synthetic quest histories in memory |
 | `coverage` | Build all catalog units and validate skill plans. Accepts an existing catalog dump |
 | `verify` | Prove arithmetic, check generated code and run the bounded protocol models |
-| `check` | Run doctor, architecture, matrix, coverage, verify and the full world comparison |
+| `check` | Check tools, architecture, catalogs, both backends, proofs and world parity |
 | `clean` | Run the SDK cleaner for the two matrix builds |
 | `package` | Publish and replace both Windows executables. Stop them first |
 
@@ -18,7 +22,7 @@ The test fixture reads both authored databases from `Database/data.zip` and crea
 
 ## Arithmetic and protocols
 
-Set `TLA2TOOLS_JAR` to the 1.8.0 JAR and put Dafny on PATH or set `DAFNY`. After editing `HealthWire.dfy`, run `dr-tools generate`, review the generated C# and rerun `dr-tools verify`. The rules cover fixed-point damage, HP, elapsed ticks and periodic effects with exclusive expiration.
+Set `TLA2TOOLS_JAR` to the 1.8.0 JAR and put Dafny on PATH or set `DAFNY`. After editing `HealthWire.dfy` or `CombatAdmission.dfy`, run `dr-tools generate`, review the generated C# and run `dr-tools verify`. The rules cover damage, HP, timing, action decoding and packet fields.
 
 | Model | Bounds and focus |
 |---|---|
@@ -34,6 +38,10 @@ Set `TLA2TOOLS_JAR` to the 1.8.0 JAR and put Dafny on PATH or set `DAFNY`. After
 | QuestProgress | Two objectives, duplicate credit and turn-in |
 | InventoryTransaction | Two items, two sale channels and retries |
 | PartyReplication | Three ticks, a disconnected peer and one rejoin |
+| RoomLeases | Two members, four party rooms, one solo room and two retention steps |
+| MatchRevive | Two viewers, four spawn choices, repeated requests and a zone change |
+| PeerAction | Two rooms, two viewers, queued stops and interrupted actions |
+| PeerHealth | Two queued commands, three simulation steps and HP at packet delivery |
 
 These bounded models describe protocol expectations. Validate their assumptions against executable regressions and recordings.
 

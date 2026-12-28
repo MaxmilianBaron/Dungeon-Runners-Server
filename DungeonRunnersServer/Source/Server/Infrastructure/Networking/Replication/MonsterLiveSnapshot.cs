@@ -1,15 +1,8 @@
 using DungeonRunners.Combat.Behavior;
+using MonsterLiveActionKind = DungeonRunners.Combat.Behavior.MonsterBehavior2.ActionSlot;
 
 namespace DungeonRunners.Combat
 {
-    public enum MonsterLiveActionKind : byte
-    {
-        None,
-        Spawn,
-        Wander,
-        Follow,
-        MoveTo
-    }
 
     public sealed class MonsterLiveSnapshot
     {

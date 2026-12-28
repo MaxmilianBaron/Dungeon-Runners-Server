@@ -33,16 +33,7 @@ internal static class DamageMath
         => HealthWire.SpellRoll(minDmg, maxDmg, raw);
 
     internal static int ResolveHitThreshold(int attackRating, int defenseRating, int attackerLevel, int defenderLevel)
-    {
-        int attack = Math.Max(0, attackRating);
-        int defense = Math.Max(0, defenseRating);
-        int chancePercent = attack + defense == 0 ? 0 : (attack * 100) / (attack + defense);
-        int threshold = chancePercent << 8;
-        int levelDelta = Math.Max(0, Math.Min(110, defenderLevel)) - Math.Max(0, Math.Min(110, attackerLevel));
-        threshold -= levelDelta * 0x500;
-        if (threshold < 0x0A00) threshold = 0x0A00;
-        return threshold;
-    }
+        => HealthWire.ContactThreshold(attackRating, defenseRating, attackerLevel, defenderLevel, false);
 
     internal static void ComputeWeaponDamageRange(int damageLevel, int damageBonus, int damageMod, int weaponDamageF32, int volatilityF32, out int minDamage, out int maxDamage)
     {

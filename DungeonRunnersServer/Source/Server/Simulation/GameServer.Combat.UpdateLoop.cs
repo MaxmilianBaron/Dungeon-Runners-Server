@@ -195,6 +195,7 @@ namespace DungeonRunners.Networking
             {
                 _nextDroppedItemCleanupTick = AdvanceMaintenanceDueTick(_nextDroppedItemCleanupTick, DROPPED_ITEM_CLEANUP_INTERVAL_TICKS, tickIndex);
                 CleanupExpiredDroppedItems();
+                SweepSoloDungeons(null);
             }
 
             if (HasReachedSimulationTick(tickIndex, _nextGroupHealthBroadcastTick))

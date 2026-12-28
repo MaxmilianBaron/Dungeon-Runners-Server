@@ -39,11 +39,11 @@ namespace DungeonRunners.Networking
             return component;
         }
 
-        public static void WriteSnapshot(LEWriter writer, IReadOnlyList<ClientEntityRootRecord> roots)
+        public static void WriteSnapshot(LEWriter writer, IReadOnlyList<ClientEntityRootRecord> roots, Action<byte[]> emit = null)
         {
             if (!Validate(writer, roots))
                 return;
-            WriteSnapshotRecords(writer, roots, roots);
+            WriteSnapshotRecords(writer, roots, roots, emit);
         }
 
         public static void WriteSnapshotInInitializationOrder(LEWriter writer, IReadOnlyList<ClientEntityRootRecord> roots, IReadOnlyList<ClientEntityRootRecord> initializationRoots)
@@ -69,14 +69,17 @@ namespace DungeonRunners.Networking
             WriteSnapshotRecords(writer, roots, initializationRoots);
         }
 
-        private static void WriteSnapshotRecords(LEWriter writer, IReadOnlyList<ClientEntityRootRecord> roots, IReadOnlyList<ClientEntityRootRecord> initializationRoots)
+        private static void WriteSnapshotRecords(LEWriter writer, IReadOnlyList<ClientEntityRootRecord> roots, IReadOnlyList<ClientEntityRootRecord> initializationRoots, Action<byte[]> emit = null)
         {
             foreach (ClientEntityRootRecord root in roots)
-            {
                 root.WriteCreate(writer, 0x01);
-            }
             foreach (ClientEntityRootRecord root in initializationRoots)
             {
+                if (emit != null)
+                {
+                    emit(writer.ToArray());
+                    writer.Clear();
+                }
                 writer.WriteByte(0x02);
                 writer.WriteUInt16(root.Id);
                 writer.WriteBytes(root.Initialize.ToArray());

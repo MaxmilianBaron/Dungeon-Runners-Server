@@ -71,7 +71,7 @@ namespace DungeonRunners.Database
                 using (var connection = OpenConnection())
                 {
                     ValidateTopology(connection);
-                    ExecuteNonQuery(connection, "PRAGMA optimize");
+                    ExecuteNonQuery(connection, "PRAGMA main.optimize");
                 }
                 _initialized = true;
                 Debug.LogError("[DB] SQLite initialized stores=runtime,authored,cache");

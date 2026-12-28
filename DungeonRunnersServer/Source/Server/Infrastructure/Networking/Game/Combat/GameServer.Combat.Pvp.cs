@@ -83,8 +83,8 @@ namespace DungeonRunners.Networking
             public string InstanceKey;
             public SpellData Spell;
             public int SkillLevel;
-            public uint NextTick;
-            public uint EndTick;
+            public uint Age;
+            public ushort DurationTicks;
             public ushort FrequencyTicks;
         }
 
@@ -611,7 +611,6 @@ namespace DungeonRunners.Networking
         private void TickPvpWeaponUse(uint sourceEntityId, uint simulationTick)
         {
             ProcessPendingPvpSkills(sourceEntityId, simulationTick);
-            ProcessPendingPvpDamageModifiers(sourceEntityId, simulationTick);
             if (!_pvpWeaponUses.TryGetValue(sourceEntityId, out PvpWeaponUseState use) || use == null || use.LastTick == simulationTick)
                 return;
             use.LastTick = simulationTick;
@@ -840,12 +839,12 @@ namespace DungeonRunners.Networking
                 DamageTypeId = DamageResolver.ResolveDamageTypeId(state),
                 WeaponDamageF32 = DamageResolver.GetWeaponBaseDamageF32(state),
                 WeaponVolatilityF32 = DamageResolver.GetWeaponVolatilityF32(state),
-                CritThreshold = DamageResolver.ResolveCriticalThreshold(state, defenderLevel),
+                CritThreshold = HealthWire.PvpCrit(DamageResolver.ResolveCriticalThreshold(state, attackerLevel)),
                 CritDamagePercent = DamageResolver.ResolveCriticalDamagePercent(state),
                 AttackerState = state,
                 IncludeWeaponDamageAdds = true
             };
-            WeaponDamageResult damageResult = DamageResolver.ResolveWeaponDamage(damageInput);
+            WeaponDamageResult damageResult = DamageResolver.ResolveWeaponDamage(damageInput, pvp: true);
             if (!damageResult.IsHit || damageResult.IsBlocked || damageResult.DamageWire == 0)
             {
                 Debug.LogError($"[PVP-WEAPON-HIT] source={source.LoginName} target={target.LoginName} result={damageResult.ResultName} hitRaw=0x{damageResult.HitRaw:X8} blockRaw=0x{damageResult.BlockRaw:X8} hitRoll={damageResult.HitRoll} hitThreshold={damageResult.HitThreshold} blockRoll={damageResult.BlockRoll} blockChance={damageInput.BlockChance} ar={damageInput.AttackRating} dr={damageInput.DefenseRating} levels={attackerLevel}->{defenderLevel} tick={simulationTick}");
@@ -1074,7 +1073,9 @@ namespace DungeonRunners.Networking
             string tag = $"PVP-SKILL:{spell.SkillId}:seq={sequence}";
             if (spell.HasImmediateWeaponDamageEffect)
                 totalAppliedWire = SaturatingWireAdd(totalAppliedWire, ApplyPvpImmediateWeaponSkillDamage(attacker, defender, spell, skillLevel, rng, tag));
-            if (defender.PlayerState.CurrentHPWire > 0 && spell.HasDirectDamageEffect)
+            if (defender.PlayerState.CurrentHPWire > 0 && spell.HasDirectDamageEffect &&
+                CombatRuntime.Instance.ResolveSpellDamageResistance(defender, DamageResolver.ResolveDamageTypeId(spell.DamageType),
+                    attacker.PlayerState.Level, tag, out bool vulnerable, rng))
             {
                 SpellAttackResult spellDamage = DamageResolver.ProcessSpellAttack(
                     rng,
@@ -1086,7 +1087,7 @@ namespace DungeonRunners.Networking
                     DamageResolver.ResolveCriticalDamagePercent(attacker.PlayerState),
                     attacker.PlayerState,
                     DamageResolver.ResolveSpellCriticalThreshold(attacker.PlayerState, null, spell),
-                    false);
+                    vulnerable);
                 if (spellDamage.Type != AttackResultType.Miss && spellDamage.DamageF32 > 0)
                 {
                     CombatRuntime.PvpDamageResolution damage = CombatRuntime.Instance.ApplyPvpDamageQueryWire(
@@ -1098,8 +1099,7 @@ namespace DungeonRunners.Networking
                         spellDamage.DamageKind,
                         rng,
                         tag,
-                        true,
-                        false);
+                        resistable: false, reactToHit: true);
                     totalAppliedWire = SaturatingWireAdd(totalAppliedWire, damage.AppliedDamageWire);
                 }
             }
@@ -1148,12 +1148,12 @@ namespace DungeonRunners.Networking
                 DamageTypeId = DamageResolver.ResolveDamageTypeId(state),
                 WeaponDamageF32 = DamageResolver.GetWeaponBaseDamageF32(state),
                 WeaponVolatilityF32 = DamageResolver.GetWeaponVolatilityF32(state),
-                CritThreshold = DamageResolver.ResolveCriticalThreshold(state, defender.PlayerState.Level),
+                CritThreshold = HealthWire.PvpCrit(DamageResolver.ResolveCriticalThreshold(state, state.Level)),
                 CritDamagePercent = DamageResolver.ResolveCriticalDamagePercent(state),
                 AttackerState = state,
                 IncludeWeaponDamageAdds = true
             };
-            WeaponDamageResult result = DamageResolver.ResolveWeaponDamage(input, isSpellEffect: true);
+            WeaponDamageResult result = DamageResolver.ResolveWeaponDamage(input, isSpellEffect: true, pvp: true);
             if (!result.IsHit || result.IsBlocked || result.DamageWire == 0)
                 return 0;
             CombatRuntime.PvpDamageResolution damage = CombatRuntime.Instance.ApplyPvpDamageQueryWire(
@@ -1162,7 +1162,7 @@ namespace DungeonRunners.Networking
                 result.DamageWire,
                 remapDamageMod,
                 result.DamageTypeId,
-                ranged ? (byte)2 : (byte)1,
+                3,
                 rng,
                 input.Source,
                 true,
@@ -1193,8 +1193,8 @@ namespace DungeonRunners.Networking
 
         private void AttachPvpDamageModifier(RRConnection source, RRConnection target, SpellData spell, int skillLevel, uint simulationTick)
         {
-            ushort frequencyTicks = ResolvePvpEffectTicks(spell.ProjectileModifierFrequencyF32);
-            ushort durationTicks = ResolvePvpEffectTicks(spell.ProjectileModifierDurationF32);
+            ushort frequencyTicks = CombatRuntime.ComputeEffectModFrequencyTicks(spell.ProjectileModifierFrequencyF32);
+            ushort durationTicks = CombatRuntime.ComputeSpellModDurationTicks(spell.ProjectileModifierDurationF32);
             if (frequencyTicks == 0 || durationTicks == 0)
                 return;
             _pendingPvpDamageModifiers.RemoveAll(modifier => modifier.SourceConnId == source.ConnId
@@ -1209,43 +1209,35 @@ namespace DungeonRunners.Networking
                 Spell = spell,
                 SkillLevel = skillLevel,
                 FrequencyTicks = frequencyTicks,
-                NextTick = unchecked(simulationTick + frequencyTicks),
-                EndTick = unchecked(simulationTick + durationTicks)
+                DurationTicks = durationTicks
             };
             _pendingPvpDamageModifiers.Add(pending);
-            Debug.LogError($"[PVP-DOT] source={source.LoginName} target={target.LoginName} spell={spell.SkillId} sequence={pending.Sequence} frequencyTicks={frequencyTicks} durationTicks={durationTicks} nextTick={pending.NextTick} endTick={pending.EndTick}");
+            Debug.LogError($"[PVP-DOT] source={source.LoginName} target={target.LoginName} spell={spell.SkillId} sequence={pending.Sequence} frequencyTicks={frequencyTicks} durationTicks={durationTicks} attachedTick={simulationTick}");
         }
 
-        private static ushort ResolvePvpEffectTicks(int fixedSeconds)
+        private void ProcessPendingPvpDamageModifiers(RRConnection entityOwner, uint simulationTick)
         {
-            long ticks = ((long)Math.Max(0, fixedSeconds) * SimulationClock.TicksPerSecond + 0x100L) >> 8;
-            return ticks <= 0 ? (ushort)0 : ticks >= ushort.MaxValue ? ushort.MaxValue : (ushort)ticks;
-        }
-
-        private void ProcessPendingPvpDamageModifiers(uint sourceEntityId, uint simulationTick)
-        {
-            RRConnection entityOwner = FindConnectionByAvatarEntityId(sourceEntityId);
             if (entityOwner == null)
                 return;
             for (int modifierIndex = 0; modifierIndex < _pendingPvpDamageModifiers.Count;)
             {
                 PendingPvpDamageModifier modifier = _pendingPvpDamageModifiers[modifierIndex];
-                if (modifier.SourceConnId != entityOwner.ConnId)
+                if (modifier.TargetConnId != entityOwner.ConnId)
                 {
                     modifierIndex++;
                     continue;
                 }
-                if (unchecked((int)(simulationTick - modifier.EndTick)) >= 0)
+                int step = HealthWire.EffectStep(++modifier.Age, modifier.DurationTicks, modifier.FrequencyTicks);
+                if (step < 0)
                 {
                     _pendingPvpDamageModifiers.RemoveAt(modifierIndex);
                     continue;
                 }
-                if (unchecked((int)(simulationTick - modifier.NextTick)) < 0)
+                if (step == 0)
                 {
                     modifierIndex++;
                     continue;
                 }
-                modifier.NextTick = unchecked(modifier.NextTick + modifier.FrequencyTicks);
                 if (!_connections.TryGetValue(modifier.SourceConnId, out RRConnection source)
                     || !_connections.TryGetValue(modifier.TargetConnId, out RRConnection target)
                     || !TryAuthorizePvpUseTarget(source, target, 10, out _))
@@ -1273,6 +1265,10 @@ namespace DungeonRunners.Networking
             MersenneTwister rng = CombatRuntime.Instance.GetRoomRngForInstance(modifier.InstanceKey);
             if (attacker?.PlayerState == null || defender?.PlayerState == null || rng == null)
                 return;
+            string tag = $"PVP-DOT:{modifier.Spell.SkillId}:seq={modifier.Sequence}";
+            if (!CombatRuntime.Instance.ResolveSpellDamageResistance(defender,
+                DamageResolver.ResolveDamageTypeId(modifier.Spell.EffectiveProjectileModifierDamageType),
+                attacker.PlayerState.Level, tag, out bool vulnerable, rng)) return;
             SpellAttackResult result = DamageResolver.ProcessProjectileModifierTick(
                 rng,
                 attacker.PlayerState.ClientSpellIntellect,
@@ -1281,11 +1277,10 @@ namespace DungeonRunners.Networking
                 modifier.SkillLevel,
                 DamageResolver.ResolveCriticalDamagePercent(attacker.PlayerState),
                 attacker.PlayerState,
-                DamageResolver.ResolveSpellCriticalThreshold(attacker.PlayerState, null, modifier.Spell),
-                false);
+                DamageResolver.ResolveSpellCriticalThresholdF32(attacker.PlayerState, null, modifier.Spell.ProjectileModifierCriticalChanceF32),
+                vulnerable);
             if (result.Type == AttackResultType.Miss || result.DamageF32 <= 0)
                 return;
-            string tag = $"PVP-DOT:{modifier.Spell.SkillId}:seq={modifier.Sequence}";
             CombatRuntime.PvpDamageResolution damage = CombatRuntime.Instance.ApplyPvpDamageQueryWire(
                 attacker,
                 defender,
@@ -1295,8 +1290,7 @@ namespace DungeonRunners.Networking
                 result.DamageKind,
                 rng,
                 tag,
-                true,
-                false);
+                resistable: false, reactToHit: true);
             if (damage.AppliedDamageWire > 0)
                 HandlePlayerDamageResolved(null, defender, true, damage.NewHPWire, tag);
             Debug.LogError($"[PVP-DOT-TICK] source={source.LoginName} target={target.LoginName} spell={modifier.Spell.SkillId} sequence={modifier.Sequence} rawWire={result.DamageF32} appliedWire={damage.AppliedDamageWire} hp={damage.OldHPWire}->{damage.NewHPWire} tick={simulationTick}");
