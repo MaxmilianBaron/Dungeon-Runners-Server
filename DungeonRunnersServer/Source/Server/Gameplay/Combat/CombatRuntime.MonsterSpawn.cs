@@ -263,6 +263,8 @@ public partial class CombatRuntime
             WeaponDamageType = GetAuthoredString(authoredWeapon, "DamageType", "CRUSHING"),
             WeaponUsesProjectile = weaponUsesProjectile,
             WeaponShotType = weaponShotType,
+            WeaponBurstCount = weaponUsesProjectile && weaponShotType == 1
+                ? unchecked((byte)GetAuthoredInt(authoredWeapon, "BurstCount", 1)) : 1,
             WeaponProjectileSpeedF32 = weaponProjectileSpeedF32,
             WeaponProjectileSizeF32 = weaponProjectileSizeF32,
             WeaponProjectileSourceOffsetX = attackTiming.ProjectileSourceOffsetX,

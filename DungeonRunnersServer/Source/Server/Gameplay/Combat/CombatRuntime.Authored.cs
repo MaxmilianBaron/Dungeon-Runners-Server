@@ -1030,7 +1030,7 @@ public partial class CombatRuntime
 
         private AttackTiming ResolveAttackTiming(GCNode authoredDesc, int weaponClassId, bool projectile, int shotType, string source)
         {
-            bool singleShot = projectile && shotType == 0;
+            bool rangedShot = projectile && shotType is 0 or 1;
             var timing = new AttackTiming
             {
                 TotalFrames = new[] { 0, 0, 0 },
@@ -1048,7 +1048,7 @@ public partial class CombatRuntime
                 : GCDatabase.Instance.ResolveWithInheritance(animationsPath)?.AnonymousChildren;
             // A single-shot attack uses the same default timing for an empty list
             // as it does for a list without a matching animation.
-            if (!singleShot && (rows == null || rows.Count == 0))
+            if (!rangedShot && (rows == null || rows.Count == 0))
             {
                 timing.Reason = string.IsNullOrEmpty(animationsPath) ? "missing-animations-path" : "empty-animation-node";
                 Debug.LogError($"[ATTACK-TIMING] source='{source ?? "unknown"}' path='{animationsPath}' reason={timing.Reason} sourceKind={timing.Source} sourceFunction=MeleeWeapon::computeAttackTicks@0x00592520");
@@ -1078,16 +1078,20 @@ public partial class CombatRuntime
             }
 
             // RangedWeapon::update takes duration, trigger and sound from
-            // the same class-specific row as its source position. The
-            // built-in single-shot timing applies when that row is absent.
-            if (singleShot)
+            // the same class-specific row as its source position. A burst
+            // uses the shorter repeat animation once per projectile.
+            if (rangedShot)
             {
-                timing.TotalFrames[0] = projectileAnimation?.GetInt("NumFrames", 30) ?? 30;
-                timing.HitFrames[0] = projectileAnimation?.GetInt("TriggerTime", 15) ?? 15;
-                timing.SoundFrames[0] = projectileAnimation?.GetInt("SoundTriggerTime", 15) ?? 15;
+                int frames = shotType == 0 ? 30 : 10;
+                int trigger = shotType == 0 ? 15 : 5;
+                timing.TotalFrames[0] = projectileAnimation?.GetInt("NumFrames", frames) ?? frames;
+                timing.HitFrames[0] = Math.Max(1, projectileAnimation?.GetInt("TriggerTime", trigger) ?? trigger);
+                timing.SoundFrames[0] = Math.Max(1, projectileAnimation?.GetInt("SoundTriggerTime", trigger) ?? trigger);
                 timing.VariantResolved[0] = timing.TotalFrames[0] > 0;
                 timing.Source = timing.VariantResolved[0] ? ResolutionSource.Client : ResolutionSource.Blocked;
-                timing.Reason = projectileAnimation == null ? "ranged-single-default" : "ranged-single-animation";
+                timing.Reason = shotType == 0
+                    ? (projectileAnimation == null ? "ranged-single-default" : "ranged-single-animation")
+                    : (projectileAnimation == null ? "ranged-burst-default" : "ranged-burst-animation");
                 return timing;
             }
 

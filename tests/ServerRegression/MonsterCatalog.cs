@@ -146,6 +146,40 @@ internal static class MonsterCatalog
         }
     }
 
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "ArmMonsterRuntimeAttack")]
+    private static extern void Arm(CombatRuntime runtime, Monster monster, CombatTarget target, string marker, uint tick);
+
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "RefreshWeaponTriggers")]
+    private static extern void Refresh(CombatRuntime runtime, Monster monster, int tick);
+
+    internal static void WriteBurstSample(TextWriter output)
+    {
+        const string key = "ranged-burst";
+        var runtime = new CombatRuntime();
+        runtime.GetRoomRuntime(key).Initialize(0x71B3);
+        var state = new PlayerState();
+        state.InitializeStats("Ranger", 99, "avatar.classes.RangerFemale");
+        var target = runtime.RegisterPlayer(999, "demo", state, 38400, 303397, 2560, key);
+        var gunner = runtime.SpawnMonsterFixed("world.dungeon04.mob.upper.raceB.base2", 53973, 288259, 2560,
+            11776, zoneName: "dungeon04_level03", instanceKey: key)
+            ?? throw new InvalidDataException("Missing Divine Devastator");
+        gunner.AttackSpeedF32 = 0x100;
+        gunner.AttackPending = true;
+        gunner.TargetId = target.EntityId;
+        Arm(runtime, gunner, target, "weapon", 100);
+        var shots = new List<int>();
+        for (int tick = 100; tick <= gunner.WeaponCountdownEndTick; tick++)
+        {
+            Refresh(runtime, gunner, tick);
+            if (gunner.AttackHitResolved || tick != gunner.AttackCommitTick) continue;
+            shots.Add(tick);
+            gunner.AttackHitResolved = true;
+        }
+        output.WriteLine($"BURST {gunner.WeaponBurstCount} {gunner.WeaponCountdownEndTick} {string.Join(',', shots)}");
+    }
+
     // Replay the first unanchored walk of a Seer Brood on the static room mesh.
     internal static void WriteWanderSamples(TextWriter output)
     {

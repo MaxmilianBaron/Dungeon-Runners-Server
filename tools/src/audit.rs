@@ -75,6 +75,11 @@ fn catalog(input: impl BufRead) -> Result<Catalog> {
 
 fn check_encounters(output: &[u8]) -> Result<()> {
     let text = std::str::from_utf8(output)?;
+    // Animation 315 has seven frames and fires on frame two of each repeat.
+    let burst = text.lines().find(|line| line.starts_with("BURST "));
+    if burst != Some("BURST 3 120 102,109,116") {
+        return Err(format!("Divine Devastator burst timing mismatch: {burst:?}").into());
+    }
     // The returned hit consumes resistance and reaction draws before the player's reaction.
     for expected in ["REFLECT 0 16526 142336 390", "REFLECT 29 16526 137544 392"] {
         if !text.lines().any(|line| line == expected) {

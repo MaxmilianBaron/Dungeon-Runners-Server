@@ -111,6 +111,7 @@ namespace DungeonRunners.Combat
         public string WeaponDamageType = "CRUSHING";
         public bool WeaponUsesProjectile = false;
         public int WeaponShotType;
+        public int WeaponBurstCount = 1;
         public int WeaponProjectileSpeedF32;
         public int WeaponProjectileSizeF32;
         public int WeaponProjectileSourceOffsetX;

@@ -857,6 +857,8 @@ public partial class CombatRuntime
             int hitTicks = ResolveMonsterAttackWindupTicks(monster);
             ResolveMonsterAttackAnimationFrames(monster, out int totalFrames, out int hitFrame, out int soundFrame);
             int totalTicks = ResolveMonsterAttackTotalTicks(monster);
+            if (IsRangedWeaponShot(monster))
+                totalTicks = unchecked((ushort)(totalTicks * monster.WeaponBurstCount));
             if (hitTicks <= 0 || totalTicks <= 0 || soundFrame <= 0)
             {
                 CancelMonsterPendingAttack(monster, "attack-timing-unresolved");
@@ -868,7 +870,7 @@ public partial class CombatRuntime
             int cooldownTicks = ResolveMonsterAttackCooldownTicks(monster);
             // RangedWeapon::update decrements the timer and compares the
             // trigger to duration - (remaining % duration + 1), starting at zero.
-            int firstFrameTick = IsSingleWeaponShot(monster) ? startTick + 1 : startTick;
+            int firstFrameTick = IsRangedWeaponShot(monster) ? startTick + 1 : startTick;
             monster.AttackCommitTick = ResolveWeaponUpdateTick(firstFrameTick, hitTicks);
             monster.AttackSoundTick = ResolveWeaponUpdateTick(firstFrameTick, soundTicks);
             monster.WeaponCountdownEndTick = ResolveWeaponUpdateTick(startTick, totalTicks);
@@ -881,23 +883,33 @@ public partial class CombatRuntime
             TraceMonsterState(monster, "attack-arm", target, -1, ResolveMonsterEffectiveAttackRangeFixed(monster), marker);
         }
 
-        private static bool IsSingleWeaponShot(Monster monster) =>
-            monster.WeaponUsesProjectile && monster.WeaponShotType == 0 && !monster.UsePrimaryActiveSkillThisAttack;
+        private static bool IsRangedWeaponShot(Monster monster) =>
+            monster.WeaponUsesProjectile && monster.WeaponShotType is 0 or 1 && !monster.UsePrimaryActiveSkillThisAttack;
 
         private void RefreshWeaponTriggers(Monster monster, int tick)
         {
-            bool singleShot = IsSingleWeaponShot(monster);
-            if (monster.WeaponUsesProjectile && !singleShot)
+            bool ranged = IsRangedWeaponShot(monster);
+            if (monster.WeaponUsesProjectile && !ranged)
                 return;
             int speedModifier = monster.GetActiveAttributeModifierValue("ATTACKSPEEDMOD");
-            if (speedModifier == monster.WeaponAttackSpeedModifier || monster.WeaponCountdownEndTick <= 0)
+            bool burst = ranged && monster.WeaponShotType == 1;
+            if (monster.WeaponCountdownEndTick <= 0 || (!burst && speedModifier == monster.WeaponAttackSpeedModifier))
                 return;
 
             // Preserve the original countdown. Both weapons compare the remaining
-            // time to the rescaled frames. Single shots count their first frame as zero.
+            // time to the rescaled frames. Ranged weapons count from zero
+            // and restart the triggers at each period of a burst.
+            int period = ResolveMonsterAttackTotalTicks(monster);
+            if (period <= 0) return;
+            int end = monster.WeaponCountdownEndTick;
+            if (burst)
+            {
+                end = tick + (end - tick) % period;
+                if (end - tick != period - 1 && speedModifier == monster.WeaponAttackSpeedModifier)
+                    return;
+            }
             monster.WeaponAttackSpeedModifier = speedModifier;
-            int firstFrame = monster.WeaponCountdownEndTick - ResolveMonsterAttackTotalTicks(monster) + 1;
-            if (singleShot) firstFrame++;
+            int firstFrame = end - period + (ranged ? 2 : 1);
             int windup = ResolveMonsterAttackWindupTicks(monster);
             monster.AttackCommitTick = ResolveWeaponUpdateTick(firstFrame, windup);
             monster.AttackHitResolved = monster.AttackCommitTick < tick;
