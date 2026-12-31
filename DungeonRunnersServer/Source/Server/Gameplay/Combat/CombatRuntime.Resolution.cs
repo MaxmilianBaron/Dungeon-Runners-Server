@@ -467,7 +467,7 @@ public partial class CombatRuntime
             int blockChance = damageResult.BlockChance;
             bool hit = damageResult.IsHit;
             bool blocked = damageResult.IsBlocked;
-            if (blocked) HandlePlayerMeleeDefense(monster, target, rng, true, 0);
+            if (blocked) HandlePlayerMeleeBlock(monster, target, rng);
             if (hit && !blocked)
             {
                 uint damageRaw = damageResult.DamageRaw;
@@ -781,7 +781,7 @@ public partial class CombatRuntime
 
             WeaponDamageResult damageResult = DamageResolver.ResolveWeaponDamage(damageInput, isSpellEffect: true);
             landed = damageResult.IsHit && !damageResult.IsBlocked;
-            if (damageResult.IsBlocked) HandlePlayerMeleeDefense(monster, target, rng, true, 0);
+            if (damageResult.IsBlocked) HandlePlayerMeleeBlock(monster, target, rng);
             bool hpShifted = false;
             uint beforeHP = target.CurrentHPWire;
             if (damageResult.IsHit && !damageResult.IsBlocked)
@@ -836,10 +836,10 @@ public partial class CombatRuntime
             uint before, uint damage, string source, bool isSkill)
         {
             ApplyCombatTargetQueriedDamage(monster, target, damage, source);
-            HandlePlayerMeleeDefense(monster, target, rng, false, damage);
             uint after = target.CurrentHPWire;
             target.IsAlive = after > 0;
             uint lost = HealthWire.Lost(before, after);
+            ReflectPlayerWeaponDamage(monster, target, rng, damageTypeId, lost);
             string origin = source ?? (isSkill ? "SpellWeaponDamageEffect" : "Weapon::applyDamage");
             DispatchCombatTargetDamageEvent(target, rng, target.EntityId, target.Name, origin);
             uint effectRaw = ConsumeOnApplyDamageEffectRng(rng, isSkill ? "monster-skill" : "monster",

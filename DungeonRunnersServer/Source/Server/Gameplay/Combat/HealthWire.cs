@@ -343,6 +343,14 @@ internal static class HealthWire
       uint _0_width = (uint)((((long)(high)) - ((long)(low))) + (1L));
       return (int)(((long)(low)) + ((long)((raw) % (_0_width))));
     }
+    public static uint ReflectedDamage(uint lost, int percent)
+    {
+      if ((percent) <= (0)) {
+        return 0U;
+      } else {
+        return (uint)(((HealthWire.WidenProduct(lost, (uint)(percent))) % (4294967296UL)) / (100UL));
+      }
+    }
     public static uint AfterDamage(uint hp, uint damage)
     {
       if ((hp) > (damage)) {

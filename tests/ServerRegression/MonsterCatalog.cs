@@ -116,6 +116,36 @@ internal static class MonsterCatalog
         Console.WriteLine("PASS DarkAngelBolts");
     }
 
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "ApplyMonsterWeaponHit")]
+    private static extern (uint, uint) WeaponHit(CombatRuntime runtime, Monster monster, CombatTarget target,
+        MersenneTwister rng, int damageTypeId, uint before, uint damage, string source, bool isSkill);
+
+    internal static void WriteReflectionSamples(TextWriter output)
+    {
+        const string key = "weapon-reflection";
+        foreach (int percent in new[] { 0, 29 })
+        {
+            var runtime = new CombatRuntime();
+            var room = runtime.GetRoomRuntime(key);
+            room.Initialize(0x9EFFDAC5);
+            var state = new PlayerState();
+            state.InitializeStats("Ranger", 99, "avatar.classes.RangerFemale");
+            var owner = runtime.RegisterPlayer(999, "demo", state, 12800, 4327, 10240, key);
+            state.EquipmentStats["MELEE_DAMAGE_REFLECT"] = percent;
+            var rng = room.RoomRng;
+            var attacker = new Monster
+            {
+                EntityId = 33001, InstanceKey = key, Level = 5, Rng = rng,
+                MaxHPWire = 142336, CurrentHPWire = 142336
+            };
+            while (rng.CallsSinceReseed < 389) rng.Generate();
+            uint before = state.CurrentHPWire;
+            WeaponHit(runtime, attacker, owner, rng, 0, before, 16526, "weapon", false);
+            output.WriteLine($"REFLECT {percent} {before - state.CurrentHPWire} {attacker.CurrentHPWire} {rng.CallsSinceReseed}");
+        }
+    }
+
     // Replay the first unanchored walk of a Seer Brood on the static room mesh.
     internal static void WriteWanderSamples(TextWriter output)
     {

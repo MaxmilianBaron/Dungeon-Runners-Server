@@ -79,22 +79,34 @@ namespace DungeonRunners.Combat
             }
         }
 
-        private void HandlePlayerMeleeDefense(Monster attacker, CombatTarget target, MersenneTwister rng,
-            bool blocked, uint damage)
+        private void ReflectPlayerWeaponDamage(Monster attacker, CombatTarget target, MersenneTwister rng,
+            int damageTypeId, uint lost)
+        {
+            var state = target?.PlayerState;
+            if (state == null || attacker == null || !attacker.IsAlive || lost == 0) return;
+
+            int Attribute(string name) => GetEquipmentStatSum(state, name) + state.GetActiveAttributeModifierValue(name);
+            int percent = Attribute("DAMAGE_REFLECT") +
+                Attribute(MonsterUsesProjectileWeapon(attacker) ? "RANGE_DAMAGE_REFLECT" : "MELEE_DAMAGE_REFLECT");
+            uint reflected = HealthWire.ReflectedDamage(lost, percent);
+            if (reflected == 0) return;
+
+            // Unit::onApplyDamage dispatches the reflected hit before the defender's
+            // reaction. Kind 4 keeps the damage type, with no weapon stun or further reflection.
+            const string source = "DamageReflect";
+            if (ApplyPlayerDamageToMonsterWire(attacker, reflected, source, out uint before, out uint after,
+                out _, damageTypeId: damageTypeId, rawDamageWire: reflected, attackerLevel: state.Level,
+                damageKind: 4, sourceEntityId: target.EntityId))
+            {
+                ResolvePlayerHitEvents(rng, "player-reflect", attacker, before, after, HealthWire.Lost(before, after),
+                    0, state.Level, target.EntityId, source);
+            }
+        }
+
+        private void HandlePlayerMeleeBlock(Monster attacker, CombatTarget target, MersenneTwister rng)
         {
             var state = target?.PlayerState;
             if (state == null || attacker == null || !attacker.IsAlive || MonsterUsesProjectileWeapon(attacker)) return;
-            if (!blocked)
-            {
-                if (damage == 0) return;
-                int percent = state.GetActiveAttributeModifierValue("MELEE_DAMAGE_REFLECT");
-                if (percent <= 0) return;
-                uint reflected = (uint)Math.Min(uint.MaxValue, (long)damage * percent / 100);
-                if (reflected > 0)
-                    ApplyPlayerDamageToMonsterWire(attacker, reflected, "MeleeDamageReflectionBuff",
-                        out _, out _, out _, rawDamageWire: reflected, attackerLevel: state.Level, sourceEntityId: target.EntityId);
-                return;
-            }
             foreach (var trigger in state.SkillTriggers)
             {
                 if (trigger.Event != "ON_BLOCK" || !PlayerEffectValues.Proc(rng, trigger.ChanceDivisor, trigger.Effect.SkillId, target.EntityId))

@@ -18,7 +18,11 @@ if (args is ["--monster-catalog" or "--encounter-coverage", var dataRoot])
 {
     CatalogFixture.Run(dataRoot, () =>
     {
-        if (args[0] == "--encounter-coverage") MonsterCatalog.WriteWanderSamples(Console.Out);
+        if (args[0] == "--encounter-coverage")
+        {
+            MonsterCatalog.WriteReflectionSamples(Console.Out);
+            MonsterCatalog.WriteWanderSamples(Console.Out);
+        }
         MonsterCatalog.Write(Console.Out);
     });
     return;

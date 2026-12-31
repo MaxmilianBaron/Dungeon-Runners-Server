@@ -544,6 +544,18 @@ module VerifiedHealth {
       ((low as Offset) + ((raw % width) as Offset)) as Signed
     }
 
+    // Apply reflection to the actual loss. The client's multiply retains
+    // the low 32 bits before the unsigned percentage division.
+    static function ReflectedDamage(lost: Wire, percent: Signed): Wire
+      ensures percent <= 0 ==> ReflectedDamage(lost,percent) == 0
+      ensures percent > 0 ==> (ReflectedDamage(lost,percent) as int ==
+        ((lost as int) * (percent as int)) % 0x100000000 / 100)
+      ensures ReflectedDamage(lost,percent) <= 42949672
+    {
+      if percent <= 0 then 0 else
+        (WidenProduct(lost,percent as Wire) % 0x100000000 / 100) as Wire
+    }
+
     static function AfterDamage(hp: Wire, damage: Wire): Wire
       ensures AfterDamage(hp, damage) <= hp
       ensures (AfterDamage(hp, damage) == 0) <==> (damage >= hp)

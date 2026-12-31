@@ -73,10 +73,17 @@ fn catalog(input: impl BufRead) -> Result<Catalog> {
     Ok(stats)
 }
 
-fn check_brood_paths(output: &[u8]) -> Result<()> {
+fn check_encounters(output: &[u8]) -> Result<()> {
+    let text = std::str::from_utf8(output)?;
+    // The returned hit consumes resistance and reaction draws before the player's reaction.
+    for expected in ["REFLECT 0 16526 142336 390", "REFLECT 29 16526 137544 392"] {
+        if !text.lines().any(|line| line == expected) {
+            let actual: Vec<_> = text.lines().filter(|s| s.starts_with("REFLECT ")).collect();
+            return Err(format!("Expected {expected}, got {actual:?}").into());
+        }
+    }
     // Room seed, relative tick, fixed-point position and room draw count.
     // One route turns at a wall. The other must wait for the first waypoint.
-    let text = std::str::from_utf8(output)?;
     let samples: BTreeSet<_> = text.lines().filter(|s| s.starts_with("WANDER ")).collect();
     for expected in [
         "WANDER FA6A9B8D 105 -175832 41219 131",
@@ -105,7 +112,7 @@ pub fn coverage(file: Option<&str>) -> Result<()> {
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).to_string().into());
         }
-        check_brood_paths(&output.stdout)?;
+        check_encounters(&output.stdout)?;
         // The placed encounter overrides the creature template with a volley,
         // a summoning skill and two distinct guard buffs.
         let stats = catalog(output.stdout.as_slice())?;
