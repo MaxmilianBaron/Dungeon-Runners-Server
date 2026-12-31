@@ -16,15 +16,13 @@ Dungeon Runners server for Windows x64. The included executables bundle the .NET
 
 Accounts are created on first local login.
 
-To rebuild the server, install the [**.NET 11 SDK**](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) for Windows x64 and run `DungeonRunnersServer/Build.exe`. The server uses C# 15. Windows x64 builds can use Rust for terrain sampling, navigation graphs and obstacle updates. A managed fallback is included.
-
-See [Verification](verification/README.md) for the Rust CLI, regression tests, benchmarks and HP proofs.
-
----
-
 <div align="center">
 
 [![Dungeon Runners Reborn website](https://img.shields.io/badge/Dungeon_Runners_Reborn-Website-994618?style=for-the-badge&labelColor=39251A)](https://dungeonrunnersreborn.com/)
 [![Dungeon Runners Community — Discord](https://img.shields.io/badge/Dungeon_Runners_Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/hpXWhuS9Yj)
 
 </div>
+
+To rebuild the server, install the [**.NET 11 SDK**](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) for Windows x64 and run `DungeonRunnersServer/Build.exe`. The server uses C# 15. Windows x64 builds can use Rust for terrain sampling, navigation graphs and obstacle updates. A managed fallback is included.
+
+See [Verification](verification/README.md) for the Rust CLI, regression tests, benchmarks and HP proofs.
