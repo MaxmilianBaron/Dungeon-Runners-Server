@@ -800,7 +800,7 @@ namespace DungeonRunners.Combat
 
         internal static string MapToBaseGCType(string gcType)
         {
-            switch (gcType.ToLower())
+            switch (gcType.ToLowerInvariant())
             {
                 case "creatures.forestcreatures.warg.basic.pup":
                     return "world.dungeon00.mob.melee01.rank1";

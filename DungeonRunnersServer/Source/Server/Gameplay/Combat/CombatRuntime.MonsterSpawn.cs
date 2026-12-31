@@ -37,6 +37,10 @@ public partial class CombatRuntime
         string spawnGcType = !string.IsNullOrEmpty(spawnGcTypeOverride)
             ? spawnGcTypeOverride
             : summonData != null ? creatureData.gcType : ResolveDungeonCreaturePath(zoneName, creatureData.gcType);
+        // The client loads the entity's description, including rank-specific combat modifiers.
+        string entityType = CombatPackets.MapToBaseGCType(spawnGcType ?? creatureData.gcType);
+        if (entityType != creatureData.gcType)
+            spawnGcType = entityType;
         GCNode authoredCreature = ResolveAuthoredCreatureNode(spawnGcType, creatureData.gcType);
         string spawnBehaviourType = ResolveSpawnBehaviourType(spawnGcType, creatureData.gcType);
         GCNode authoredDesc = authoredCreature?.GetChild("Description") ?? authoredCreature;

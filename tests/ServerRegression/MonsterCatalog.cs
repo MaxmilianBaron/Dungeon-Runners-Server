@@ -2,6 +2,7 @@ using System.Text.Json;
 using DungeonRunners.Combat;
 using DungeonRunners.Core;
 using DungeonRunners.Data;
+using DungeonRunners.Gameplay;
 using DungeonRunners.Networking;
 
 internal static class MonsterCatalog
@@ -153,6 +154,38 @@ internal static class MonsterCatalog
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
         Name = "RefreshWeaponTriggers")]
     private static extern void Refresh(CombatRuntime runtime, Monster monster, int tick);
+
+    internal static void WriteSpawnSamples(TextWriter output)
+    {
+        const string zone = "dungeon03_level08_boss";
+        const string key = zone + "_inst91235";
+        const string baseType = "creatures.whiskers.broodling.Basic.Grunt";
+        const string rank = "world.dungeon00.mob.melee03.rank";
+        var runtime = new CombatRuntime();
+        runtime.GetRoomRuntime(key).Initialize(0x71B3);
+        var spawner = ZoneSpawner.Instance;
+        spawner.FreezeScaling(key, DungeonScaling.Resolve(zone, 100).Value);
+        try
+        {
+            Write(baseType);
+            Write(rank + "1");
+            Write(baseType, rank + "2");
+        }
+        finally
+        {
+            spawner.ResetZone(key);
+        }
+
+        void Write(string type, string variant = null)
+        {
+            var unit = runtime.SpawnMonsterFixed(type, 20480, 27648, 10240,
+                zoneName: zone, spawnGcTypeOverride: variant, instanceKey: key)
+                ?? throw new InvalidDataException($"Missing creature {type}");
+            output.WriteLine($"SPAWN {unit.SpawnGCType ?? unit.GCType} {unit.Level} " +
+                $"{DamageResolver.ResolveMonsterAttackRating(unit)} {DamageResolver.ResolveMonsterWeaponDamageMod(unit)} " +
+                $"{DamageResolver.ResolveMonsterCriticalThreshold(unit, 100)}");
+        }
+    }
 
     internal static void WriteBurstSample(TextWriter output)
     {

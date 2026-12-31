@@ -75,6 +75,13 @@ fn catalog(input: impl BufRead) -> Result<Catalog> {
 
 fn check_encounters(output: &[u8]) -> Result<()> {
     let text = std::str::from_utf8(output)?;
+    // Generic and explicit Ratlings share the first rank. A dungeon override keeps its own rank.
+    let spawns: Vec<_> = text.lines().filter(|s| s.starts_with("SPAWN ")).collect();
+    let first = "SPAWN world.dungeon00.mob.melee03.rank1 30 1340 50 0";
+    let second = "SPAWN world.dungeon00.mob.melee03.rank2 30 1340 75 0";
+    if spawns != [first, first, second] {
+        return Err(format!("Ratling spawn attributes mismatch: {spawns:?}").into());
+    }
     // A closer ally must not take the second player's place or receive a later bounce.
     let chain = text.lines().find(|line| line.starts_with("CHAIN "));
     if chain != Some("CHAIN 999,1000") {
