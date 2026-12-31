@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DungeonRunners.Combat;
+using DungeonRunners.Core;
 using DungeonRunners.Data;
 using DungeonRunners.Networking;
 
@@ -115,12 +116,54 @@ internal static class MonsterCatalog
         Console.WriteLine("PASS DarkAngelBolts");
     }
 
+    // Replay the first unanchored walk of a Seer Brood on the static room mesh.
+    internal static void WriteWanderSamples(TextWriter output)
+    {
+        const string room = "dungeon03_level08_boss", key = "dungeon03_level08_boss_inst10007";
+        var maps = PathMapCatalog.Instance;
+        var map = maps.GetPathMap(room);
+        maps.RegisterInstancePathMap(key, map ?? throw new InvalidDataException("Missing boss room"));
+        try
+        {
+            Sample(0xFA6A9B8D, 87, 129, -174592, 40959);
+            Sample(0x47BFC10D, 69, 155, -182015, 26368);
+        }
+        finally { maps.UnregisterInstancePathMap(key); }
+
+        void Sample(uint seed, int beforeTimer, int beforeTarget, int x, int y)
+        {
+            var rng = new MersenneTwister(seed);
+            var unit = new Monster
+            {
+                EntityId = 33001, ZoneName = room, InstanceKey = key, IsAlive = true, State = MonsterState.Idle,
+                PosFixedX = x, PosFixedY = y, PosFixedZ = 12800, SpawnPosFixedX = x, SpawnPosFixedY = y,
+                MoveSpeedF32 = 75 << 8, WalkSpeedF32 = 25 << 8, SpeedMod = 100, TurnRateDegrees = 360,
+                WanderRangeF32 = 150 << 8
+            };
+            var wander = new WanderSimulator();
+            wander.RegisterMonster(unit, canWander: false, initialUpdateCompleted: true);
+            while (rng.CallsSinceReseed < beforeTimer) rng.Generate();
+            for (int tick = 0; tick <= 156; tick++)
+            {
+                // Other entities consume room draws between this unit's timer and destination.
+                if (tick == 1)
+                    while (rng.CallsSinceReseed < beforeTarget) rng.Generate();
+                wander.TickEntity(unit.EntityId, rng);
+                CombatRuntime.Instance.UpdateMoveToPointPathRequests((uint)tick);
+                if (tick < 100) continue;
+                wander.TryGetSnapshot(unit.EntityId, out var state);
+                output.WriteLine($"WANDER {seed:X8} {tick} {state.FixedX} {state.FixedY} {rng.CallsSinceReseed}");
+            }
+        }
+    }
+
     // Construction and effect classification only. Execution requires combat fixtures.
     internal static void Write(TextWriter output)
     {
         var db = GCDatabase.Instance;
         int count = 0;
         foreach (var path in db.RegisteredPaths.Where(p => p.StartsWith("creatures.", StringComparison.OrdinalIgnoreCase))
+                     .Append("world.dungeon03.mob.boss")
                      .Order(StringComparer.OrdinalIgnoreCase))
         {
             var chain = db.GetInheritanceChainPaths(path);

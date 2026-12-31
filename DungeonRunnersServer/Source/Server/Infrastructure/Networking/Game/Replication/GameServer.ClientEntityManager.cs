@@ -1450,6 +1450,7 @@ namespace DungeonRunners.Networking
             _unitContainer = new UnitContainer(this);
             _equipment = new Equipment(this);
             CombatRuntime.Instance.OnMonsterSpawned += OnMonsterSpawned;
+            CombatRuntime.Instance.OnHostileSummon += SendMonsterToInstance;
             CombatRuntime.Instance.ResolveMonsterDifficulty = ResolveSpawnDifficulty;
             CombatRuntime.Instance.ArePvpOpponents = (a, b) => IsPvpActionTargetAvailable(
                 FindConnectionByAvatarEntityId(a), FindConnectionByAvatarEntityId(b), 10);
@@ -1502,6 +1503,7 @@ namespace DungeonRunners.Networking
                 CombatRuntime.Instance.ArePvpOpponents = null;
             }
             CombatRuntime.Instance.OnMonsterSpawned -= OnMonsterSpawned;
+            CombatRuntime.Instance.OnHostileSummon -= SendMonsterToInstance;
             CombatRuntime.Instance.OnMonsterDespawned -= OnMonsterDespawned;
             DungeonRunners.Talkback.TalkbackServer.Instance.ResolveMemberFlag = null;
             CombatRuntime.Instance.OnMonsterAttackStarted -= OnMonsterAttackStarted;
@@ -1590,7 +1592,7 @@ namespace DungeonRunners.Networking
             Debug.LogError($"[PORTAL] Transition scheduled after owner activation response target={portal.TargetZone} spawn={portal.SpawnPoint}");
         }
 
-        private void SendMonsterLiveSnapshotToClient(RRConnection conn, Monster monster)
+        private void SendMonsterLiveSnapshotToClient(RRConnection conn, Monster monster, List<byte[]> initializations)
         {
             if (conn == null || monster == null || !conn.IsConnected || !conn.IsSpawned)
                 return;
@@ -1612,15 +1614,26 @@ namespace DungeonRunners.Networking
             ushort summonOwnerId = ResolveCombatSummonOwnerForViewer(conn, monster);
             if (monster.Summoner != null && summonOwnerId == 0)
                 return;
-            byte[] packet = CombatPackets.BuildMonsterLiveSnapshotPacket(
-                monster,
-                monster.BehaviorId,
-                monster.SkillsId,
-                monster.ManipulatorsId,
-                monster.ModifiersId,
-                snapshot,
-                decision.ToResolved(monster.EntityId, monster.BehaviorId, 0x04, "MON-LIVE-SNAPSHOT"), summonOwnerId);
-            if (!QueueClientEntityStream(conn, packet))
+            // Modifier::readInit resolves its caster immediately. Preserve creation order,
+            // but split the rest of the snapshot if a later monster is referenced.
+            var sync = decision.ToResolved(monster.EntityId, monster.BehaviorId, 0x04, "MON-LIVE-SNAPSHOT");
+            if (initializations.Count != 0 || monster.AttributeModifiers?.Any(mod =>
+                mod != null && mod.SourceEntityId != monster.EntityId && !sentMonsters.Contains(mod.SourceEntityId)
+                && CombatRuntime.Instance.IsMonsterEntity(mod.SourceEntityId)) == true)
+            {
+                if (conn.PortalClientEntityEpochClosing) return;
+                var root = CombatPackets.BuildMonsterRootRecord(monster, monster.BehaviorId, monster.SkillsId,
+                    monster.ManipulatorsId, monster.ModifiersId, 0, summonOwnerId, snapshot, sync, out _);
+                var writer = new LEWriter();
+                byte[] create = null;
+                ClientEntityRootRecord.WriteSnapshot(writer, new[] { root }, bytes => create = bytes);
+                if (writer.Aborted || create == null) return;
+                conn.MessageQueue.Enqueue(create);
+                initializations.Add(writer.ToArray());
+            }
+            else if (!QueueClientEntityStream(conn, CombatPackets.BuildMonsterLiveSnapshotPacket(
+                monster, monster.BehaviorId, monster.SkillsId, monster.ManipulatorsId, monster.ModifiersId,
+                snapshot, sync, summonOwnerId)))
                 return;
 
             sentMonsters.Add(monster.EntityId);

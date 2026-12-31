@@ -75,6 +75,7 @@ fn verify_in(dir: &std::path::Path, update: bool) -> Result<()> {
         "CombatSync",
         "FollowClientSync",
         "ProjectileSync",
+        "SkillSpawn",
         "EffectLifecycle",
         "MonsterAggro",
         "DungeonInstance",

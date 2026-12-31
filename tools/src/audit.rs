@@ -26,6 +26,8 @@ struct Catalog {
     prepared: usize,
     blocked: usize,
     rejected: usize,
+    #[serde(skip)]
+    vergrim: BTreeSet<String>,
 }
 fn catalog(input: impl BufRead) -> Result<Catalog> {
     let mut found = BTreeSet::new();
@@ -57,6 +59,9 @@ fn catalog(input: impl BufRead) -> Result<Catalog> {
             paths.insert(key.to_string());
             if skill["plan"] == "prepared" {
                 stats.prepared += 1;
+                if path.eq_ignore_ascii_case("world.dungeon03.mob.boss") {
+                    stats.vergrim.insert(key.to_ascii_lowercase());
+                }
             } else {
                 eprintln!("{path} {key} {}", skill["plan"]);
                 stats.rejected += 1;
@@ -68,17 +73,54 @@ fn catalog(input: impl BufRead) -> Result<Catalog> {
     Ok(stats)
 }
 
+fn check_brood_paths(output: &[u8]) -> Result<()> {
+    // Room seed, relative tick, fixed-point position and room draw count.
+    // One route turns at a wall. The other must wait for the first waypoint.
+    let text = std::str::from_utf8(output)?;
+    let samples: BTreeSet<_> = text.lines().filter(|s| s.starts_with("WANDER ")).collect();
+    for expected in [
+        "WANDER FA6A9B8D 105 -175832 41219 131",
+        "WANDER FA6A9B8D 106 -176470 41176 131",
+        "WANDER FA6A9B8D 107 -176640 40696 131",
+        "WANDER FA6A9B8D 128 -190038 40003 131",
+        "WANDER 47BFC10D 144 -182015 26368 157",
+        "WANDER 47BFC10D 145 -182015 26368 157",
+        "WANDER 47BFC10D 146 -181382 26303 157",
+        "WANDER 47BFC10D 149 -179607 25606 157",
+    ] {
+        if !samples.contains(expected) {
+            return Err(format!("Seer Brood path mismatch, expected {expected}").into());
+        }
+    }
+    Ok(())
+}
+
 pub fn coverage(file: Option<&str>) -> Result<()> {
     let stats = if let Some(path) = file {
         catalog(BufReader::new(File::open(path)?))?
     } else {
         let output =
-            runtime::regression_command(&["--monster-catalog", "DungeonRunnersServer"], None)
+            runtime::regression_command(&["--encounter-coverage", "DungeonRunnersServer"], None)
                 .output()?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).to_string().into());
         }
-        catalog(output.stdout.as_slice())?
+        check_brood_paths(&output.stdout)?;
+        // The placed encounter overrides the creature template with a volley,
+        // a summoning skill and two distinct guard buffs.
+        let stats = catalog(output.stdout.as_slice())?;
+        for slot in [
+            "creaturebolt",
+            "creatureskill1",
+            "creatureskill3",
+            "creatureskill4",
+        ] {
+            let key = format!("world.dungeon03.mob.boss.manipulators.{slot}");
+            if !stats.vergrim.contains(&key) {
+                return Err(format!("Missing prepared skill: {key}").into());
+            }
+        }
+        stats
     };
     println!("{}", serde_json::to_string(&stats)?);
     if stats.units == 0 || stats.prepared == 0 || stats.rejected + stats.blocked > 0 {

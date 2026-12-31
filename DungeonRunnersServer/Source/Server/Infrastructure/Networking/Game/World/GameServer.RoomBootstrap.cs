@@ -355,6 +355,7 @@ namespace DungeonRunners.Networking
             foreach (RRConnection viewer in participants)
             {
                 string instance = RoomRuntime.NormalizeInstanceKey(viewer.RuntimeInstanceKey);
+                var monsterInitializations = new List<byte[]>();
                 foreach (uint entityId in entityOrder)
                 {
                     if (excludedEntityIds != null && excludedEntityIds.Contains(entityId))
@@ -390,7 +391,7 @@ namespace DungeonRunners.Networking
                         Monster monster = CombatRuntime.Instance.GetMonster(entityId);
                         if (monster != null
                             && string.Equals(RoomRuntime.NormalizeInstanceKey(monster.InstanceKey), instance, StringComparison.OrdinalIgnoreCase))
-                            SendMonsterLiveSnapshotToClient(viewer, monster);
+                            SendMonsterLiveSnapshotToClient(viewer, monster, monsterInitializations);
                         continue;
                     }
                     if (CombatRuntime.Instance.TryGetEncounterObjectInstanceKey(entityId, out string encounterInstanceKey))
@@ -410,6 +411,8 @@ namespace DungeonRunners.Networking
                         continue;
                     }
                 }
+                foreach (byte[] initialization in monsterInitializations)
+                    viewer.MessageQueue.Enqueue(initialization);
             }
         }
 

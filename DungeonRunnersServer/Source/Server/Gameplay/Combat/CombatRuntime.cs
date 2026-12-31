@@ -478,6 +478,7 @@ namespace DungeonRunners.Combat
         private int? _avatarCollisionPriority;
 
         public event Action<Monster> OnMonsterSpawned;
+        internal event Action<Monster> OnHostileSummon;
         public Func<Monster, byte> ResolveMonsterDifficulty { get; set; }
         internal Func<uint, uint, bool> ArePvpOpponents { get; set; }
         public event Action<Monster> OnMonsterDespawned;

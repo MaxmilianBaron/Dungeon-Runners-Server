@@ -2,6 +2,7 @@
 //! Coordinates use eight fractional bits. Match the rounding of GetHeight.
 mod blockers;
 mod navigation;
+mod projectiles;
 mod regions;
 use std::slice;
 

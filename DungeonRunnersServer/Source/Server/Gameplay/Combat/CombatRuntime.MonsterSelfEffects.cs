@@ -508,6 +508,9 @@ namespace DungeonRunners.Combat
             {
                 case "HITPOINTREGENBONUS":
                 case "DAMAGEIMMUNITY":
+                case "DAMAGERESIST":
+                case "FIREDAMAGERESIST":
+                case "POISONDAMAGERESIST":
                 case "SPEED":
                 case "ATTACKRATING":
                 case "MINSPEEDMOD":

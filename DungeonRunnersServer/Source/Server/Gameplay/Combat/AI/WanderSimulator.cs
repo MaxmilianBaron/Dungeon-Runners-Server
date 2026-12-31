@@ -449,6 +449,10 @@ namespace DungeonRunners.Combat
                         ws.TargetFixedY = tgtFixedY;
                         ws.TargetHeadingWire = (UnitMover.FullCircleFixed - headingFixed) % UnitMover.FullCircleFixed;
                         ws.MoveCommand++;
+                        // Unleashed units skip the direct reachability test. MoveToPoint
+                        // still requests a path before the first steering update.
+                        if (!ws.CanWander && pathMap != null)
+                            RequestWanderPath(ws, pathMap);
                     }
                     else
                     {

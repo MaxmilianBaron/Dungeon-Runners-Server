@@ -101,6 +101,8 @@ namespace DungeonRunners.Combat
         private sealed class MonsterProjectilePlan
         {
             public string ProjectilePath;
+            public int BurstCount = 1;
+            public int BurstArcF32;
             public int SpeedF32;
             public int SizeF32;
             public int OffsetF32;
@@ -355,17 +357,47 @@ namespace DungeonRunners.Combat
             {
                 int countMinF32 = node.GetFixed32("BurstCountMin", 0x100);
                 int countMaxF32 = node.GetFixed32("BurstCountMax", countMinF32);
-                if (countMinF32 != 0x100 || countMaxF32 != 0x100)
+                int arc = node.GetFixed32("ArcMin", 0);
+                bool multiple = countMinF32 > 0x100;
+                if (countMinF32 != countMaxF32 || countMinF32 is < 0x100 or > 0x1000 || (countMinF32 & 255) != 0
+                    || multiple && (arc < 0 || arc > 360 * 256 || node.GetFixed32("ArcMax", arc) != arc
+                        || node.GetBool("TargetBurst", false) || node.GetInt("BurstAngle", 0) != 0
+                        || node.GetInt("BurstOffset", 10) != 10 || node.GetInt("BurstDistance", 100) != 100
+                        || !string.Equals(node.GetString("BurstLocation", "SOURCE"), "SOURCE", StringComparison.OrdinalIgnoreCase)))
                 {
-                    reason = $"unsupported-burst-count:{countMinF32}:{countMaxF32}";
+                    reason = $"unsupported-burst-geometry:{countMinF32}:{countMaxF32}";
                     return false;
                 }
                 plan = new MonsterTargetEffectNode
                 {
                     Kind = MonsterTargetEffectNodeKind.Sequence,
-                    EffectPath = nodePath
+                    EffectPath = nodePath,
+                    ChanceWire = ResolveSpellEffectChanceWire(node)
                 };
-                return TryBuildMonsterTargetEffectChildren(node, nodePath, skillContext, skillPath, skillLevel, powerLevel, plan, out reason);
+                if (!TryBuildMonsterTargetEffectChildren(node, nodePath, skillContext, skillPath, skillLevel, powerLevel, plan, out reason))
+                    return false;
+                if (!multiple) return true;
+                // A fixed fan has one projectile per ray. Extra effects would have to
+                // be evaluated inside the ray loop to preserve their draw order.
+                MonsterProjectilePlan shot = null;
+                foreach (var child in plan.Children)
+                {
+                    if (child.Kind == MonsterTargetEffectNodeKind.VisualOnly && child.ChanceWire == 0x6400) continue;
+                    if (child.Kind != MonsterTargetEffectNodeKind.Projectile || shot != null || child.ChanceWire != 0x6400)
+                    {
+                        reason = "unsupported-burst-child";
+                        return false;
+                    }
+                    shot = child.Projectile;
+                }
+                if (shot == null)
+                {
+                    reason = "missing-burst-projectile";
+                    return false;
+                }
+                shot.BurstCount = countMinF32 >> 8;
+                shot.BurstArcF32 = arc;
+                return true;
             }
             if (AuthoredExtends(node, "SpellSpawnEffect"))
             {
@@ -1017,18 +1049,24 @@ namespace DungeonRunners.Combat
             return true;
         }
 
+        internal bool SpawnSkillUnit(Monster source, string unit, int x, int y, int z, bool summoned = false)
+        {
+            var spawned = SpawnMonsterFixed(unit, x, y, z, source.HeadingFixed, source.ZoneName,
+                encounterDifficultyF32: source.DifficultyF32, instanceKey: source.InstanceKey,
+                summoner: summoned ? source.Summoner : null, summonLevel: summoned ? (byte)source.Level : null);
+            if (spawned == null) return false;
+            // Player-owned summons are already published by the regular spawn handler.
+            if (spawned.Summoner == null) OnHostileSummon?.Invoke(spawned);
+            return true;
+        }
+
         private bool SpawnEffectUnits(MonsterTargetEffectNode plan, Monster source, int x, int y, int z)
         {
             bool summoned = AuthoredGameplayCatalog.FindSummonedUnit(plan.SpawnUnitPath) != null;
             if (plan.SpawnCount <= 0 || plan.SpawnCount > byte.MaxValue || (summoned && source.Summoner == null))
                 return false;
             for (int i = 0; i < plan.SpawnCount; i++)
-            {
-                var spawned = SpawnMonsterFixed(plan.SpawnUnitPath, x, y, z, source.HeadingFixed,
-                    source.ZoneName, null, source.DifficultyF32, null, source.InstanceKey,
-                    summoner: summoned ? source.Summoner : null, summonLevel: summoned ? (byte)source.Level : null);
-                if (spawned == null) return false;
-            }
+                if (!SpawnSkillUnit(source, plan.SpawnUnitPath, x, y, z, summoned)) return false;
             return true;
         }
 
@@ -1050,6 +1088,25 @@ namespace DungeonRunners.Combat
                 ? ResolveMonsterSkillOrigin(monster, sourceFixedX, sourceFixedY, sourceFixedZ)
                 : (sourceFixedX, sourceFixedY, sourceFixedZ);
             int aimZ = unchecked(targetFixedZ + (launch.Z - sourceFixedZ));
+            if (projectile.BurstCount > 1)
+            {
+                int heading = UnitMover.VectorToHeadingFixed(targetFixedX - launch.X, targetFixedY - launch.Y);
+                var map = PathMapCatalog.Instance.GetPathMap(ResolveMonsterPathMapKey(monster));
+                bool queued = true;
+                for (int i = 0; i < projectile.BurstCount; i++)
+                {
+                    int angle = ProjectileSpread.Direction(heading, projectile.BurstArcF32, projectile.BurstCount, i);
+                    var vector = VectorType2D.FromHeading(new Fixed32(angle));
+                    if (!PathMap.TryBuildNativeRayDirectionFixed(vector.X.RawValue, vector.Y.RawValue, out int x, out int y, out _))
+                        return false;
+                    // doBurst displaces each endpoint from its own original position.
+                    int sx = launch.X + 10 * x, sy = launch.Y + 10 * y;
+                    map?.CastGroundRayFixed(sourceFixedX, sourceFixedY, sourceFixedZ, sx, sy, out sx, out sy, out _);
+                    queued &= EnqueueMonsterActiveSkillProjectile(monster, target, projectile, marker, source,
+                        (sx, sy, launch.Z), (targetFixedX + 100 * x, targetFixedY + 100 * y, aimZ));
+                }
+                return queued;
+            }
             return EnqueueMonsterActiveSkillProjectile(monster, target, projectile, marker, source,
                 launch, (targetFixedX, targetFixedY, aimZ));
         }

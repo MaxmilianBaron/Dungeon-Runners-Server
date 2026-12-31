@@ -302,6 +302,12 @@ public partial class CombatRuntime
                 return;
             if (owner != 0 && monster.UnitMoverPathOwner != owner)
                 return;
+            // UnitMover::ClearMoveState drops the turn towards the old path, too.
+            if (monster.UnitMoverPathOwner == MONSTER_MOVE_TO_POINT_USE_TARGET)
+            {
+                monster.UnitMoverDesiredHeadingFixed = monster.HeadingFixed;
+                monster.UnitMoverDesiredHeadingInit = true;
+            }
             if (monster.UnitMoverPathOwner == MONSTER_MOVE_TO_POINT_RETURN)
                 monster.ReturnMoveActive = false;
             if (monster.UnitMoverPathRequestId > 0)

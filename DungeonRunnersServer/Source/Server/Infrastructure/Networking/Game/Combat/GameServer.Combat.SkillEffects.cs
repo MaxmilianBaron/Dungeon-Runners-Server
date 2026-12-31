@@ -147,7 +147,12 @@ namespace DungeonRunners.Networking
                     cast.State.ShadowRageUntil = _combatTick + cast.Spell.ModifierEffects[0].ResolveDurationTicks(cast.Level);
                     break;
                 case PlayerEffectKind.Burst:
-                    FireSkillBurst(cast, point);
+                    // A self cast uses the same animation socket for both ends of the burst.
+                    // Delayed pulses already have a world-space center.
+                    ResolveSpellSourcePoint(point.X, point.Y, point.Z, ResolveSpellSourceHeadingFixed(cast.Conn),
+                        cast.Spell, cast.State, out int sourceX, out int sourceY, out int sourceZ,
+                        out _, out _, out _, out _, out _);
+                    FireSkillBurst(cast, new SkillPoint(sourceX, sourceY, sourceZ));
                     break;
                 case PlayerEffectKind.Trail:
                     var trail = cast.Spell.ModifierEffects[0];

@@ -102,7 +102,7 @@ public partial class CombatRuntime
             return DamageResistResult.Immune;
         }
 
-        int resistWire = monster.Slots.Get(UnitSlot.DamageResist) * 0x100;
+        int resistWire = (monster.Slots.Get(UnitSlot.DamageResist) + monster.GetActiveAttributeModifierValue("DAMAGE_RESIST")) * 0x100;
         if (damageKind == 3)
             resistWire += monster.Slots.Get(UnitSlot.MagicResist) * 0x100;
         resistWire += ResolveMonsterDamageTypeResist(monster, damageTypeId) * 0x100;
@@ -134,9 +134,9 @@ public partial class CombatRuntime
             0 => monster.Slots.Get(UnitSlot.CrushingResist),
             1 => monster.Slots.Get(UnitSlot.PiercingResist),
             2 => monster.Slots.Get(UnitSlot.SlashingResist),
-            3 => monster.Slots.Get(UnitSlot.FireResist),
+            3 => monster.Slots.Get(UnitSlot.FireResist) + monster.GetActiveAttributeModifierValue("FIRE_DAMAGE_RESIST"),
             4 => monster.Slots.Get(UnitSlot.IceResist),
-            5 => monster.Slots.Get(UnitSlot.PoisonResist),
+            5 => monster.Slots.Get(UnitSlot.PoisonResist) + monster.GetActiveAttributeModifierValue("POISON_DAMAGE_RESIST"),
             6 => monster.Slots.Get(UnitSlot.ShadowResist),
             7 => monster.Slots.Get(UnitSlot.DivineResist),
             _ => 0

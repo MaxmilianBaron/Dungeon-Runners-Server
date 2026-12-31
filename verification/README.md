@@ -31,6 +31,7 @@ Set `TLA2TOOLS_JAR` to the 1.8.0 JAR and put Dafny on PATH or set `DAFNY`. After
 | CombatSync | Three pending impacts, two heals, interruption and respawn |
 | FollowClientSync | Four interruptions, byte wrap and delayed input |
 | ProjectileSync | Two target epochs, one projectile per epoch, repeated impacts |
+| SkillSpawn | Three summons, one viewer, one room change, ordered delivery before the first random draw |
 | EffectLifecycle | Six ticks, one refresh and a two-tick period |
 | MonsterAggro | One target, death, poison, two scan steps and respawn |
 | DungeonInstance | Two epochs, three entrant levels and delayed map completion |

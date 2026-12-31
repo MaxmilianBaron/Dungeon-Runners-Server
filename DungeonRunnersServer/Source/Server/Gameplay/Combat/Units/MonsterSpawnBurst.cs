@@ -50,11 +50,7 @@ internal sealed class MonsterSpawnBurst(int count, int arc, int distance, string
             int x = center.X + direction.X.RawValue * distance;
             int y = center.Y + direction.Y.RawValue * distance;
             foreach (string unit in units)
-            {
-                var spawned = runtime.SpawnMonsterFixed(unit, x, y, center.Z, source.HeadingFixed,
-                    source.ZoneName, encounterDifficultyF32: source.DifficultyF32, instanceKey: source.InstanceKey);
-                complete &= spawned != null;
-            }
+                complete &= runtime.SpawnSkillUnit(source, unit, x, y, center.Z);
         }
         return complete;
     }

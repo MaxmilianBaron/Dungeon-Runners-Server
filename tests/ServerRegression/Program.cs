@@ -14,9 +14,13 @@ if (bool.TryParse(Environment.GetEnvironmentVariable("DR_EXPECT_NATIVE"), out bo
     && File.Exists(Path.Combine(AppContext.BaseDirectory, "dr_terrain.dll")) != expectedNative)
     throw new InvalidOperationException("Unexpected navigation backend in regression output");
 
-if (args is ["--monster-catalog", var dataRoot])
+if (args is ["--monster-catalog" or "--encounter-coverage", var dataRoot])
 {
-    CatalogFixture.Run(dataRoot, () => MonsterCatalog.Write(Console.Out));
+    CatalogFixture.Run(dataRoot, () =>
+    {
+        if (args[0] == "--encounter-coverage") MonsterCatalog.WriteWanderSamples(Console.Out);
+        MonsterCatalog.Write(Console.Out);
+    });
     return;
 }
 
