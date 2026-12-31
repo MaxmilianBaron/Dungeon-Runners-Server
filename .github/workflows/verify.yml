@@ -29,7 +29,7 @@ jobs:
           curl -fsSL --retry 3 https://github.com/dafny-lang/dafny/releases/download/v4.11.0/dafny-4.11.0-x64-windows-2022.zip -o dafny.zip
           curl -fsSL --retry 3 https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o tla2tools.jar
           echo "3653f05a111ca21e234709ea7b25ce96083fd6c6f10484256ba54110dbc0654d  dafny.zip" | sha256sum -c -
-          echo "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8  tla2tools.jar" | sha256sum -c -
+          echo "649f217632db06cd5ae2f6e4fc82a0ea0872e6471f7b6b59fe19a3e02db5abdf  tla2tools.jar" | sha256sum -c -
           jar -xf dafny.zip
           test -f dafny/Dafny.exe
           echo "DAFNY=$(cygpath -w "$PWD/dafny/Dafny.exe")" >> "$GITHUB_ENV"
