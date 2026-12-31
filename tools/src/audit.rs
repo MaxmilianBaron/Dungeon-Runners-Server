@@ -75,6 +75,11 @@ fn catalog(input: impl BufRead) -> Result<Catalog> {
 
 fn check_encounters(output: &[u8]) -> Result<()> {
     let text = std::str::from_utf8(output)?;
+    // A closer ally must not take the second player's place or receive a later bounce.
+    let chain = text.lines().find(|line| line.starts_with("CHAIN "));
+    if chain != Some("CHAIN 999,1000") {
+        return Err(format!("Forked Lightning target order mismatch: {chain:?}").into());
+    }
     // Animation 315 has seven frames and fires on frame two of each repeat.
     let burst = text.lines().find(|line| line.starts_with("BURST "));
     if burst != Some("BURST 3 120 102,109,116") {

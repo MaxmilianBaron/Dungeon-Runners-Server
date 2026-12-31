@@ -180,6 +180,40 @@ internal static class MonsterCatalog
         output.WriteLine($"BURST {gunner.WeaponBurstCount} {gunner.WeaponCountdownEndTick} {string.Join(',', shots)}");
     }
 
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "TryExecuteMonsterTargetActiveSkillEffect")]
+    private static extern bool Cast(CombatRuntime runtime, Monster monster, CombatTarget target, int distance,
+        string marker, string source, out bool handled, out bool shifted, out bool deferred);
+
+    internal static void WriteChainTargets(TextWriter output)
+    {
+        const string key = "chain-targets";
+        var runtime = new CombatRuntime();
+        runtime.GetRoomRuntime(key).Initialize(2212198759);
+        CombatPlayer Player(uint id, int x)
+        {
+            var state = new PlayerState();
+            state.InitializeStats("Mage", 99, "avatar.classes.WarlockMale");
+            return runtime.RegisterPlayer(id, $"demo{id}", state, x, 27648, 12785, key);
+        }
+        Monster Lich(int x) => runtime.SpawnMonsterFixed("creatures.fade.lichLord.Fire.Grunt", x, 27648,
+            12785, 0, zoneName: "dungeon03_level08_boss", instanceKey: key)
+            ?? throw new InvalidDataException("Missing Lichlord");
+        var caster = Lich(-140352);
+        Lich(-138304);
+        var first = Player(999, -137280);
+        Player(1000, -132160);
+        var skill = caster.ActiveSkillInstances.Values.Single(s =>
+            s.Path.EndsWith(".FadeCryptLordForkedLightning", StringComparison.OrdinalIgnoreCase));
+        caster.SelectSkill(skill);
+        var targets = new List<uint>();
+        runtime.OnMonsterAttackResolved += (_, target, _, _) => targets.Add(target.EntityId);
+        Cast(runtime, caster, first, 3072, "spell", "chain", out _, out _, out _);
+        for (uint tick = 1; tick <= 12; tick++)
+            runtime.TickMonsterChainSubEntity(1, key, tick);
+        output.WriteLine($"CHAIN {string.Join(',', targets)}");
+    }
+
     // Replay the first unanchored walk of a Seer Brood on the static room mesh.
     internal static void WriteWanderSamples(TextWriter output)
     {

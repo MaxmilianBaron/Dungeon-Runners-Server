@@ -1577,6 +1577,7 @@ namespace DungeonRunners.Combat
                 if (candidate == null
                     || !candidate.IsAlive
                     || !candidate.HasUnitState
+                    || !IsMonsterEnemyOfTarget(pending.SourceMonster, candidate)
                     || activeTargets.Contains(candidate.EntityId)
                     || !string.Equals(RoomRuntime.NormalizeInstanceKey(candidate.InstanceKey), pending.InstanceKey, StringComparison.OrdinalIgnoreCase))
                     continue;

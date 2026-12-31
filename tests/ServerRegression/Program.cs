@@ -22,6 +22,7 @@ if (args is ["--monster-catalog" or "--encounter-coverage", var dataRoot])
         {
             MonsterCatalog.WriteReflectionSamples(Console.Out);
             MonsterCatalog.WriteBurstSample(Console.Out);
+            MonsterCatalog.WriteChainTargets(Console.Out);
             MonsterCatalog.WriteWanderSamples(Console.Out);
         }
         MonsterCatalog.Write(Console.Out);
