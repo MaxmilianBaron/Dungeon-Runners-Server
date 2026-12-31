@@ -1,13 +1,13 @@
-# DRS-NET
-
-Dungeon Runners server for Windows x64. The included executables bundle the .NET 11 runtime.
-
 <div align="center">
 
 [![Dungeon Runners Reborn website](https://img.shields.io/badge/Dungeon_Runners_Reborn-Website-994618?style=for-the-badge&labelColor=39251A)](https://dungeonrunnersreborn.com/)
 [![Dungeon Runners Community — Discord](https://img.shields.io/badge/Dungeon_Runners_Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/hpXWhuS9Yj)
 
 </div>
+
+# Dungeon Runners Server
+
+Dungeon Runners server for Windows x64. The included executables bundle the .NET 11 runtime.
 
 1. Download and extract **Code → Download ZIP**.
 2. Extract `DungeonRunnersServer/Database/data.zip` into `DungeonRunnersServer/Database` and run `Server.exe`.
